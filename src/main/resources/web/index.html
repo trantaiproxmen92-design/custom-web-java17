@@ -1,0 +1,895 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MusePortal Việt Nam — Java 17 &amp; Lõi Python muse2api</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Thanh điều hướng bên trái -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">M</div>
+        <div class="brand-text">
+          <div class="brand-title">MusePortal</div>
+          <div class="brand-sub">Java 17 × Python Core</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="navList">
+        <button class="nav-item active" data-tab="dashboard">
+          <span class="nav-icon">📊</span>
+          <span>Tổng quan</span>
+        </button>
+        <button class="nav-item" data-tab="chat">
+          <span class="nav-icon">💬</span>
+          <span>Trò chuyện AI</span>
+        </button>
+        <button class="nav-item" data-tab="image">
+          <span class="nav-icon">🎨</span>
+          <span>Tạo Ảnh AI</span>
+        </button>
+        <button class="nav-item" data-tab="video">
+          <span class="nav-icon">🎬</span>
+          <span>Tạo Video AI</span>
+        </button>
+        <button class="nav-item" data-tab="script-video">
+          <span class="nav-icon">🎞️</span>
+          <span>Video Kịch Bản</span>
+        </button>
+        <button class="nav-item" data-tab="characters">
+          <span class="nav-icon">🎭</span>
+          <span>Kho Nhân Vật</span>
+        </button>
+        <button class="nav-item" data-tab="tts">
+          <span class="nav-icon">🎙️</span>
+          <span>Giọng nói TTS</span>
+        </button>
+        <div class="nav-divider">Quản trị hệ thống</div>
+        <button class="nav-item" data-tab="accounts">
+          <span class="nav-icon">🔑</span>
+          <span>Tài khoản &amp; Proxy</span>
+        </button>
+        <button class="nav-item" data-tab="tasks">
+          <span class="nav-icon">🗂️</span>
+          <span>Tác vụ &amp; Media</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-icon">⚙️</span>
+          <span>Cài đặt</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="sidebarPythonStatus">
+          <span class="dot dot-warn" id="pyDot"></span>
+          <span id="pyStatusLabel">Đang kiểm tra lõi Python...</span>
+        </div>
+        <button class="btn btn-ghost btn-sm w-full" id="themeToggleBtn" type="button">
+          🌓 Đổi giao diện Sáng / Tối
+        </button>
+      </div>
+    </aside>
+
+    <!-- Nội dung chính -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="mobile-menu-btn" id="mobileMenuBtn" type="button">☰</button>
+          <div>
+            <h1 class="page-title" id="pageTitle">Tổng quan hệ thống</h1>
+            <p class="page-subtitle" id="pageSubtitle">Giám sát cầu nối Java 17 và lõi Python muse2api</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="badge badge-java" id="javaBadge">Java 17</span>
+          <button class="btn btn-primary btn-sm" id="quickStartPythonBtn" type="button">
+            ▶ Khởi động Lõi Python
+          </button>
+        </div>
+      </header>
+
+      <div class="content-scroll">
+        <!-- TAB 1: TỔNG QUAN -->
+        <section class="tab-panel active" id="tab-dashboard">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Trạng thái Lõi Python</div>
+              <div class="stat-value" id="statPyHealth">Đang kiểm tra...</div>
+              <div class="stat-meta" id="statPyUrl">http://127.0.0.1:18610</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Máy chủ Java 17</div>
+              <div class="stat-value" id="statJavaHeap">-- MB</div>
+              <div class="stat-meta" id="statJavaUptime">Thời gian chạy: --</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Tài khoản Muse</div>
+              <div class="stat-value" id="statAccounts">--</div>
+              <div class="stat-meta" id="statAccountsSub">Sẵn sàng / Tổng số</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Tác vụ &amp; Proxy</div>
+              <div class="stat-value" id="statTasks">--</div>
+              <div class="stat-meta" id="statProxies">Proxy hoạt động: --</div>
+            </div>
+          </div>
+
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>Điều khiển Lõi Python (muse2api)</h3>
+                <div class="btn-group">
+                  <button class="btn btn-primary btn-sm" id="btnPyStart" type="button">Khởi động</button>
+                  <button class="btn btn-secondary btn-sm" id="btnPyRestart" type="button">Khởi động lại</button>
+                  <button class="btn btn-danger btn-sm" id="btnPyStop" type="button">Dừng</button>
+                </div>
+              </div>
+              <p class="muted">
+                Giao diện Web này chạy trên <strong>Java 17</strong> và giao tiếp trực tiếp với lõi xử lý Python từ repo
+                <code>D:\Project\muse2api</code> qua giao thức HTTP/SSE tốc độ cao.
+              </p>
+              <div class="info-list" id="systemInfoList"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Nhật ký Lõi Python (Trực tiếp)</h3>
+                <button class="btn btn-ghost btn-sm" id="btnRefreshLogs" type="button">↻ Làm mới</button>
+              </div>
+              <pre class="log-box" id="pythonLogBox">Chưa có nhật ký...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 2: TRÒ CHUYỆN AI -->
+        <section class="tab-panel" id="tab-chat">
+          <div class="chat-layout">
+            <div class="card chat-sidebar">
+              <h3>Cấu hình hội thoại</h3>
+              <div class="form-group">
+                <label for="chatModel">Mô hình AI</label>
+                <select id="chatModel">
+                  <option value="muse-spark">muse-spark (Mặc định)</option>
+                  <option value="gpt-4o">gpt-4o</option>
+                  <option value="claude-3-7-sonnet">claude-3-7-sonnet</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="chatSystemPrompt">Chỉ dẫn hệ thống (System Prompt)</label>
+                <textarea id="chatSystemPrompt" rows="4" placeholder="Ví dụ: Bạn là trợ lý AI nói tiếng Việt tự nhiên, ngắn gọn và chính xác."></textarea>
+              </div>
+              <div class="form-group">
+                <label for="chatTemp">Độ sáng tạo (Temperature): <span id="chatTempVal">0.7</span></label>
+                <input type="range" id="chatTemp" min="0" max="1.5" step="0.1" value="0.7" />
+              </div>
+              <label class="checkbox-row">
+                <input type="checkbox" id="chatStream" checked />
+                <span>Phản hồi trực tiếp (Streaming SSE)</span>
+              </label>
+              <button class="btn btn-secondary w-full" id="btnClearChat" type="button">🗑️ Tạo cuộc trò chuyện mới</button>
+            </div>
+
+            <div class="card chat-main">
+              <div class="chat-messages" id="chatMessages">
+                <div class="chat-empty">
+                  <div class="chat-empty-icon">✨</div>
+                  <h3>Xin chào! Bạn muốn hỏi gì hôm nay?</h3>
+                  <p class="muted">Chọn mô hình AI bên trái và nhập câu hỏi tiếng Việt ở bên dưới.</p>
+                </div>
+              </div>
+              <form class="chat-input-bar" id="chatForm">
+                <textarea id="chatInput" rows="2" placeholder="Nhập tin nhắn của bạn... (Enter để gửi, Shift+Enter để xuống dòng)"></textarea>
+                <button class="btn btn-primary" id="chatSendBtn" type="submit">Gửi</button>
+              </form>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: TẠO ẢNH AI -->
+        <section class="tab-panel" id="tab-image">
+          <div class="grid-2-asym">
+            <div class="card">
+              <h3>Thông số tạo ảnh</h3>
+              <form id="imageForm">
+                <div class="form-group">
+                  <label for="imgPrompt">Mô tả hình ảnh (Prompt)</label>
+                  <textarea id="imgPrompt" rows="4" required placeholder="Ví dụ: Một quán cà phê nhỏ ấm cúng ở Hà Nội vào buổi sáng mùa thu, ánh nắng vàng dịu, phong cách điện ảnh..."></textarea>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="imgSize">Tỉ lệ / Kích thước</label>
+                    <select id="imgSize">
+                      <option value="1:1">Vuông (1:1)</option>
+                      <option value="16:9">Ngang rộng (16:9)</option>
+                      <option value="9:16">Dọc (9:16)</option>
+                      <option value="4:3">Cổ điển (4:3)</option>
+                      <option value="3:4">Chân dung (3:4)</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="imgCount">Số lượng ảnh</label>
+                    <select id="imgCount">
+                      <option value="1">1 ảnh</option>
+                      <option value="2">2 ảnh</option>
+                      <option value="4">4 ảnh</option>
+                    </select>
+                  </div>
+                </div>
+                <button class="btn btn-primary w-full" id="imgSubmitBtn" type="submit">🎨 Tạo ảnh ngay</button>
+              </form>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3>Kết quả hình ảnh</h3>
+                <span class="muted" id="imgStatusText">Sẵn sàng</span>
+              </div>
+              <div class="media-gallery" id="imgGallery">
+                <div class="empty-state">Hình ảnh tạo ra sẽ hiển thị tại đây.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4: TẠO VIDEO AI -->
+        <section class="tab-panel" id="tab-video">
+          <div class="grid-2-asym">
+            <div class="card">
+              <h3>Thông số tạo Video</h3>
+              <form id="videoForm">
+                <div class="form-group">
+                  <label for="vidPrompt">Mô tả cảnh quay (Prompt)</label>
+                  <textarea id="vidPrompt" rows="4" required placeholder="Ví dụ: Flycam bay chậm qua vịnh Hạ Long lúc bình minh, sương mù nhẹ trên mặt nước..."></textarea>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="vidDuration">Thời lượng (giây)</label>
+                    <select id="vidDuration">
+                      <option value="5">5 giây</option>
+                      <option value="10">10 giây</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="vidAspect">Tỉ lệ khung hình</label>
+                    <select id="vidAspect">
+                      <option value="16:9">Ngang (16:9)</option>
+                      <option value="9:16">Dọc (9:16)</option>
+                      <option value="1:1">Vuông (1:1)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="vidAccountSelect">Tài khoản Muse</label>
+                    <select id="vidAccountSelect">
+                      <option value="">Tự động (khuyên dùng)</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="vidProxySelect">Proxy sử dụng</label>
+                    <select id="vidProxySelect">
+                      <option value="">Tự động (rảnh + nhanh nhất)</option>
+                    </select>
+                  </div>
+                </div>
+                <button class="btn btn-primary w-full" id="vidSubmitBtn" type="submit">🎬 Bắt đầu tạo Video</button>
+              </form>
+              <div class="input-row" style="margin-top:10px;">
+                <input type="text" id="vidBrowserPort" value="9222" style="width:90px;" title="Cổng Remote Debugging" placeholder="Port" />
+                <button class="btn btn-secondary w-full" id="btnVidOpenBrowser" type="button">🌐 Browser (Proxy + Antidetect)</button>
+              </div>
+              <div class="progress-box hidden" id="vidProgressBox">
+                <div class="progress-label">
+                  <span id="vidProgressText">Đang xử lý...</span>
+                  <span id="vidProgressPct">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="vidProgressFill" style="width: 0%"></div>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-header">
+                <h3>Trình phát Video</h3>
+                <div class="btn-group hidden" id="vidSessionActions">
+                  <button class="btn btn-secondary btn-sm" id="btnVidOpenChatSession" type="button">🌐 Mở đoạn chat trên Browser</button>
+                  <button class="btn btn-primary btn-sm" id="btnVidRetry" type="button">↻ Tạo lại (Retry)</button>
+                </div>
+              </div>
+              <div class="muted hidden" id="vidSessionMeta" style="margin-bottom:10px;"></div>
+              <div class="video-stage" id="vidStage">
+                <div class="empty-state">Video sau khi hoàn tất sẽ tự động phát tại đây.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4b: KHO NHÂN VẬT -->
+        <section class="tab-panel" id="tab-characters">
+          <div class="grid-2-asym">
+            <div class="card">
+              <div class="card-header">
+                <h3 id="chrFormTitle">Thêm Nhân Vật / Tài Nguyên</h3>
+                <button class="btn btn-ghost btn-sm" id="btnChrResetForm" type="button">+ Tạo mới</button>
+              </div>
+              <form id="characterForm">
+                <input type="hidden" id="chrId" />
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="chrName">Tên gợi nhớ</label>
+                    <input type="text" id="chrName" required placeholder="Ví dụ: Tâm" />
+                  </div>
+                  <div class="form-group">
+                    <label for="chrTag">Tag nhân vật</label>
+                    <input type="text" id="chrTag" required placeholder="Ví dụ: @tam" />
+                  </div>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="chrCategory">Phân loại</label>
+                    <select id="chrCategory">
+                      <option value="Nhân vật" selected>Nhân vật</option>
+                      <option value="Đồ vật">Đồ vật</option>
+                      <option value="Con vật">Con vật</option>
+                      <option value="Bối cảnh">Bối cảnh</option>
+                      <option value="Khác">Khác</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="chrGroup">Nhóm kịch bản</label>
+                    <input type="text" id="chrGroup" list="chrGroupList" value="Phim ngắn" placeholder="Phim ngắn (tự tạo)..." />
+                    <datalist id="chrGroupList">
+                      <option value="Phim ngắn"></option>
+                    </datalist>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="chrDescription">Giới thiệu chi tiết (tuổi, giới tính, trang phục, tính cách...)</label>
+                  <textarea id="chrDescription" rows="5" required placeholder="Ví dụ: Tâm, 32 tuổi, tài xế xe ôm công nghệ ở Sài Gòn, quê Quảng Ngãi. Dáng gầy, da rám nắng, tóc ngắn, áo khoác gió xám, mũ bảo hiểm trắng, xe số cũ màu đen. Ít nói, hay cười."></textarea>
+                </div>
+                <div class="form-group">
+                  <label for="chrImageFile">Ảnh tham chiếu (nếu không upload, bấm Lưu sẽ tự tạo bằng Muse AI)</label>
+                  <div class="input-row">
+                    <input type="file" id="chrImageFile" accept="image/*" />
+                    <button class="btn btn-secondary btn-sm" id="btnChrGenImage" type="button" style="white-space:nowrap;">🎨 Tạo ảnh Muse</button>
+                  </div>
+                  <img id="chrImagePreview" class="hidden" style="margin-top:8px;max-height:160px;border-radius:10px;object-fit:cover;" alt="Xem trước" />
+                </div>
+                <button class="btn btn-primary w-full" id="btnChrSave" type="submit">💾 Lưu vào Kho Nhân Vật</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Danh sách Kho Nhân Vật (<span id="chrTotalCount">0</span>)</h3>
+                <button class="btn btn-ghost btn-sm" id="btnReloadChars" type="button">↻ Làm mới</button>
+              </div>
+              <div class="form-row" style="margin-bottom:12px;">
+                <input type="text" id="chrSearch" placeholder="Tìm theo @tag, tên, mô tả..." />
+                <div class="btn-group">
+                  <select id="chrFilterGroup" style="width:auto;padding:8px 10px;">
+                    <option value="">Tất cả nhóm kịch bản</option>
+                  </select>
+                  <select id="chrFilterCategory" style="width:auto;padding:8px 10px;">
+                    <option value="">Tất cả phân loại</option>
+                  </select>
+                </div>
+              </div>
+              <div class="char-grid" id="chrGrid">
+                <div class="empty-state">Chưa có nhân vật nào trong kho.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4c: TẠO VIDEO BẰNG KỊCH BẢN -->
+        <section class="tab-panel" id="tab-script-video">
+          <div class="card">
+            <div class="card-header">
+              <h3>Kịch bản đã lưu</h3>
+              <button class="btn btn-ghost btn-sm" id="btnSvReloadSaved" type="button">↻ Làm mới</button>
+            </div>
+            <div class="tag-picker" id="svSavedList">
+              <span class="muted">Chưa có kịch bản nào được lưu.</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Thiết lập Kịch bản Phim Ngắn</h3>
+              <span class="muted">Muse AI tự lên kịch bản 6 cảnh × 10s, tạo ảnh nhân vật thiếu &amp; chờ bạn duyệt</span>
+            </div>
+            <form id="scriptVideoForm">
+              <input type="hidden" id="svSavedId" />
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="svMovieTitle">TÊN PHIM</label>
+                  <input type="text" id="svMovieTitle" required placeholder="Ví dụ: Chuyến Xe Cuối Ngày" />
+                </div>
+                <div class="form-group">
+                  <label for="svGenre">Thể loại kịch bản</label>
+                  <select id="svGenre">
+                    <option value="Chính kịch (Đời thường)" selected>Chính kịch (Đời thường)</option>
+                    <option value="Hài hước">Hài hước</option>
+                    <option value="Kinh dị / Tâm linh">Kinh dị / Tâm linh</option>
+                    <option value="Lịch sử / Cổ trang">Lịch sử / Cổ trang</option>
+                    <option value="Hoạt hình 3D / Anime">Hoạt hình 3D / Anime</option>
+                    <option value="Tình cảm / Lãng mạn">Tình cảm / Lãng mạn</option>
+                    <option value="Hành động / Kịch tính">Hành động / Kịch tính</option>
+                    <option value="Trinh thám / Bí ẩn">Trinh thám / Bí ẩn</option>
+                    <option value="Khoa học viễn tưởng (Sci-Fi)">Khoa học viễn tưởng (Sci-Fi)</option>
+                    <option value="Gia đình / Chữa lành">Gia đình / Chữa lành</option>
+                    <option value="Phiêu lưu / Kỳ ảo">Phiêu lưu / Kỳ ảo</option>
+                    <option value="Tài liệu / Truyền cảm hứng">Tài liệu / Truyền cảm hứng</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="svEpisodeCount">Số lượng tập</label>
+                    <select id="svEpisodeCount">
+                      <option value="1" selected>1 tập</option>
+                      <option value="2">2 tập</option>
+                      <option value="3">3 tập</option>
+                      <option value="5">5 tập</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="svEpDuration">Thời lượng / tập</label>
+                    <select id="svEpDuration">
+                      <option value="20s">20 giây (2 cảnh × 10s)</option>
+                      <option value="30s">30 giây (3 cảnh × 10s)</option>
+                      <option value="1p" selected>1 phút (6 cảnh × 10s)</option>
+                      <option value="2p">2 phút (12 cảnh × 10s)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="svAspectRatio">Tỉ lệ khung hình</label>
+                  <select id="svAspectRatio">
+                    <option value="9:16" selected>Dọc (9:16 — TikTok/Reels/Shorts)</option>
+                    <option value="16:9">Ngang (16:9 — YouTube)</option>
+                    <option value="1:1">Vuông (1:1)</option>
+                  </select>
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="svAccountSelect">Tài khoản Muse</label>
+                    <select id="svAccountSelect">
+                      <option value="">Tự động (khuyên dùng)</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="svProxySelect">Proxy sử dụng</label>
+                    <select id="svProxySelect">
+                      <option value="">Tự động (rảnh + nhanh nhất)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <label for="svMessage" style="margin:0;">Thông điệp phim</label>
+                  <button class="btn btn-secondary btn-sm" id="btnSvSuggestMsg" type="button">✨ AI viết thông điệp</button>
+                </div>
+                <textarea id="svMessage" rows="2" placeholder="Ví dụ: Mỗi chuyến xe chở một người, nhưng người chạy xe cũng đang trên đường về nhà. Phim ấm, đời thường, không bi lụy, không sến, không ai làm từ thiện ồn ào."></textarea>
+              </div>
+
+              <div class="form-group">
+                <label>Nhân vật (chọn 1 hoặc nhiều từ Kho Nhân Vật theo @tag)</label>
+                <div class="tag-picker" id="svTagPicker">
+                  <span class="muted">Đang tải Kho Nhân Vật...</span>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="svCustomChars">Tự nhập thêm nhân vật (nếu chưa có trong kho)</label>
+                  <textarea id="svCustomChars" rows="3" placeholder="Nếu bỏ trống hoặc thiếu, Muse AI sẽ tự sáng tạo thêm nhân vật &amp; ảnh phù hợp..."></textarea>
+                </div>
+                <div class="form-group">
+                  <label for="svConsistencyGuide">CÁCH LÀM ĐỂ GIỮ NHÂN VẬT (tự động lấy theo @tag hoặc tự sửa)</label>
+                  <textarea id="svConsistencyGuide" rows="3" placeholder="Chọn @tag ở trên để tự động điền giới thiệu giữ đồng nhất nhân vật..."></textarea>
+                </div>
+              </div>
+
+              <label class="checkbox-row">
+                <input type="checkbox" id="svAutoGenImages" checked />
+                <span>Tự động tạo ảnh chân dung cho nhân vật mới hoặc chưa có ảnh trước khi duyệt</span>
+              </label>
+
+              <div class="btn-group">
+                <button class="btn btn-primary" id="svPlanBtn" type="submit">✨ Lên Kịch Bản &amp; Chuẩn Bị Duyệt</button>
+                <button class="btn btn-secondary" id="btnSvSaveScript" type="button">💾 Lưu kịch bản đã nhập</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Khu vực Chờ người dùng duyệt kịch bản & Tạo Video -->
+          <div class="card hidden" id="svReviewSection">
+            <div class="card-header">
+              <div>
+                <h3 id="svReviewTitle">Duyệt Kịch Bản &amp; Nhân Vật</h3>
+                <p class="muted" style="margin:0;">Bạn có thể chỉnh sửa trực tiếp lời thoại, phụ đề, mô tả cảnh trước khi bấm Tạo Video.</p>
+              </div>
+              <span class="badge badge-warn" id="svReviewBadge">Chờ duyệt</span>
+            </div>
+
+            <div class="form-group">
+              <label>Nhân vật trong phim (kèm ảnh tham chiếu)</label>
+              <div class="char-grid" id="svReviewChars"></div>
+            </div>
+
+            <div id="svEpisodesContainer" style="display:flex;flex-direction:column;gap:18px;"></div>
+          </div>
+        </section>
+
+        <!-- TAB 5: GIỌNG NÓI TTS -->
+        <section class="tab-panel" id="tab-tts">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <h3>Danh mục giọng đọc</h3>
+                <button class="btn btn-ghost btn-sm" id="btnReloadVoices" type="button">↻ Tải lại</button>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="voiceSearch">Tìm giọng đọc</label>
+                  <input type="text" id="voiceSearch" placeholder="Tên giọng, ngôn ngữ..." />
+                </div>
+                <div class="form-group">
+                  <label for="voiceGender">Giới tính</label>
+                  <select id="voiceGender">
+                    <option value="">Tất cả</option>
+                    <option value="female">Nữ</option>
+                    <option value="male">Nam</option>
+                  </select>
+                </div>
+              </div>
+              <div class="voice-list" id="voiceList">
+                <div class="empty-state">Nhấn "Tải lại" hoặc khởi động lõi Python để xem danh sách giọng đọc.</div>
+              </div>
+            </div>
+
+            <div class="card">
+              <h3>Chuyển văn bản thành giọng nói</h3>
+              <form id="ttsForm">
+                <div class="form-group">
+                  <label for="ttsVoiceId">Giọng đọc đã chọn</label>
+                  <input type="text" id="ttsVoiceId" required placeholder="Chọn từ danh sách bên trái hoặc nhập ID giọng..." />
+                </div>
+                <div class="form-group">
+                  <label for="ttsInput">Nội dung văn bản (tối đa 4096 ký tự)</label>
+                  <textarea id="ttsInput" rows="5" required placeholder="Nhập đoạn văn bản cần đọc thành tiếng..."></textarea>
+                </div>
+                <div class="form-group">
+                  <label for="ttsInstructions">Chỉ dẫn cảm xúc / ngữ điệu (tuỳ chọn)</label>
+                  <input type="text" id="ttsInstructions" placeholder="Ví dụ: Đọc truyền cảm, tốc độ vừa phải, vui vẻ..." />
+                </div>
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="ttsSpeed">Tốc độ đọc: <span id="ttsSpeedVal">1.0</span>x</label>
+                    <input type="range" id="ttsSpeed" min="0.5" max="2.0" step="0.1" value="1.0" />
+                  </div>
+                  <div class="form-group">
+                    <label for="ttsFormat">Định dạng âm thanh</label>
+                    <select id="ttsFormat">
+                      <option value="mp3">MP3</option>
+                      <option value="wav">WAV</option>
+                    </select>
+                  </div>
+                </div>
+                <button class="btn btn-primary w-full" id="ttsSubmitBtn" type="submit">🔊 Tạo giọng nói</button>
+              </form>
+              <div class="audio-result hidden" id="ttsResultBox">
+                <audio controls id="ttsAudioPlayer" class="w-full"></audio>
+                <a class="btn btn-secondary btn-sm" id="ttsDownloadLink" download="speech.mp3">⬇ Tải file âm thanh</a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 6: TÀI KHOẢN & PROXY -->
+        <section class="tab-panel" id="tab-accounts">
+          <div class="card">
+            <div class="card-header">
+              <h3>Quản lý Tài khoản Muse</h3>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnRefreshAllQuota" type="button">↻ Cập nhật Quota</button>
+                <button class="btn btn-primary btn-sm" id="btnOpenAddAccount" type="button">+ Thêm tài khoản</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Tên / Nhãn</th>
+                    <th>Trạng thái</th>
+                    <th>Quota tuần</th>
+                    <th>Token phụ</th>
+                    <th>Proxy</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="accountsTableBody">
+                  <tr><td colspan="6" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Quản lý Proxy</h3>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnCheckAllProxies" type="button">⚡ Kiểm tra tất cả</button>
+                <button class="btn btn-primary btn-sm" id="btnOpenImportProxy" type="button">+ Nhập Proxy</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Địa chỉ Proxy</th>
+                    <th>Quốc gia / IP</th>
+                    <th>Độ trễ</th>
+                    <th>Trạng thái</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="proxiesTableBody">
+                  <tr><td colspan="5" class="empty-cell">Chưa có proxy nào.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Kho Proxy Miễn Phí (Public Sources)</h3>
+                <div class="btn-group" style="margin-top:8px;">
+                  <span class="badge badge-java" id="fpTotalBadge">Tổng lấy: 0</span>
+                  <span class="badge badge-ok" id="fpAliveBadge">0 sống</span>
+                  <span class="badge badge-err" id="fpDeadBadge">0 chết</span>
+                  <span class="badge badge-warn" id="fpUncheckedBadge">0 chưa check</span>
+                </div>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-primary btn-sm" id="btnFpOneForAll" type="button" title="Tự động chạy 3 vòng: Cập nhật mới -> Check sống/chết -> Xóa proxy chết">🔥 One For All (3 vòng)</button>
+                <button class="btn btn-secondary btn-sm" id="btnFpFetch" type="button">🔄 Cập nhật mới</button>
+                <button class="btn btn-secondary btn-sm" id="btnFpCheck" type="button">⚡ Check sống / chết</button>
+                <button class="btn btn-danger btn-sm" id="btnFpClearDead" type="button">🗑️ Xóa proxy chết</button>
+                <select id="fpPromoteCount" style="width:auto;padding:6px 10px;font-size:12px;">
+                  <option value="1">Top 1 nhanh nhất</option>
+                  <option value="3" selected>Top 3 nhanh nhất</option>
+                  <option value="5">Top 5 nhanh nhất</option>
+                  <option value="10">Top 10 nhanh nhất</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="btnFpPromoteBest" type="button">🚀 Thêm IP lên Quản lý Proxy</button>
+              </div>
+            </div>
+
+            <div class="progress-box hidden" id="fpProgressBox" style="margin-top:0;margin-bottom:12px;">
+              <div class="progress-label">
+                <span id="fpProgressText">Đang kiểm tra sống/chết...</span>
+                <span id="fpProgressPct">0%</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" id="fpProgressFill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="form-row" style="margin-bottom:12px;align-items:center;">
+              <div class="btn-group">
+                <select id="fpStatusFilter" style="width:auto;padding:6px 10px;font-size:12px;">
+                  <option value="">Tất cả trạng thái</option>
+                  <option value="alive">Chỉ hiện còn sống</option>
+                  <option value="dead">Chỉ hiện đã chết</option>
+                  <option value="unchecked">Chưa kiểm tra</option>
+                </select>
+                <select id="fpCountryFilter" style="width:auto;padding:6px 10px;font-size:12px;">
+                  <option value="">Tất cả quốc gia</option>
+                  <option value="US">US</option>
+                  <option value="CA">CA</option>
+                  <option value="GB">GB</option>
+                  <option value="DE">DE</option>
+                  <option value="SG">SG</option>
+                  <option value="JP">JP</option>
+                  <option value="VN">VN</option>
+                </select>
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="fpOnlyNew" />
+                  <span>Chỉ hiện mới sinh</span>
+                </label>
+              </div>
+              <div class="muted" id="fpMessageText" style="text-align:right;">Bấm "Cập nhật mới" để lấy proxy từ 15 nguồn công khai.</div>
+            </div>
+
+            <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Địa chỉ Proxy</th>
+                    <th>Nguồn</th>
+                    <th>Quốc gia</th>
+                    <th>Độ trễ</th>
+                    <th>Trạng thái</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="freeProxiesTableBody">
+                  <tr><td colspan="6" class="empty-cell">Chưa có dữ liệu. Bấm "Cập nhật mới" để tải danh sách proxy miễn phí.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 7: TÁC VỤ & MEDIA -->
+        <section class="tab-panel" id="tab-tasks">
+          <div class="card">
+            <div class="card-header">
+              <h3>Lịch sử Tác vụ</h3>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnReloadTasks" type="button">↻ Làm mới</button>
+                <button class="btn btn-danger btn-sm" id="btnClearTasks" type="button">🗑️ Xóa toàn bộ</button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Mã tác vụ</th>
+                    <th>Loại</th>
+                    <th>Trạng thái</th>
+                    <th>Thời gian</th>
+                    <th>Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody id="tasksTableBody">
+                  <tr><td colspan="5" class="empty-cell">Chưa có tác vụ nào.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Thư viện Media đã tạo</h3>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnReloadMedia" type="button">↻ Làm mới</button>
+                <button class="btn btn-ghost btn-sm" id="btnRunCleanup" type="button">🧹 Dọn dẹp file cũ</button>
+              </div>
+            </div>
+            <div class="media-gallery" id="mediaLibraryGrid">
+              <div class="empty-state">Chưa có tệp media nào.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 8: CÀI ĐẶT -->
+        <section class="tab-panel" id="tab-settings">
+          <div class="grid-2">
+            <div class="card">
+              <h3>Kết nối Cầu nối Java 17 ↔ Lõi Python</h3>
+              <form id="portalConfigForm">
+                <div class="form-group">
+                  <label for="cfgPythonUrl">Địa chỉ Lõi Python (muse2api)</label>
+                  <input type="text" id="cfgPythonUrl" placeholder="http://127.0.0.1:18610" />
+                </div>
+                <div class="form-group">
+                  <label for="cfgRepoPath">Thư mục repo muse2api</label>
+                  <input type="text" id="cfgRepoPath" placeholder="D:\Project\muse2api" />
+                </div>
+                <label class="checkbox-row">
+                  <input type="checkbox" id="cfgAutoStart" />
+                  <span>Tự động khởi chạy lõi Python khi bật máy chủ Java 17</span>
+                </label>
+                <button class="btn btn-primary" type="submit">💾 Lưu cấu hình cầu nối</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>API Key nội bộ (muse2api)</h3>
+              <p class="muted">Java 17 tự động lấy và đính kèm Bearer Key này cho mọi yêu cầu Chat, Ảnh, Video và TTS.</p>
+              <div class="form-group">
+                <label for="cfgApiKeyDisplay">API Key hiện tại</label>
+                <div class="input-row">
+                  <input type="text" id="cfgApiKeyDisplay" readonly />
+                  <button class="btn btn-secondary btn-sm" id="btnCopyApiKey" type="button">Sao chép</button>
+                  <button class="btn btn-danger btn-sm" id="btnRotateApiKey" type="button">Đổi Key</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal thêm tài khoản -->
+  <div class="modal-backdrop hidden" id="accountModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Thêm tài khoản Muse</h3>
+        <button class="btn btn-ghost btn-sm" id="closeAccountModal" type="button">✕</button>
+      </div>
+      <form id="addAccountForm">
+        <div class="form-group">
+          <label for="accLabel">Tên gợi nhớ</label>
+          <input type="text" id="accLabel" placeholder="Ví dụ: Tài khoản chính" />
+        </div>
+        <div class="form-group">
+          <label for="accCookie">Cookie Header (từ muse.ai)</label>
+          <textarea id="accCookie" rows="4" required placeholder="Dán chuỗi Cookie Header tại đây..."></textarea>
+        </div>
+        <div class="form-group">
+          <label for="accProxyId">Gắn Proxy</label>
+          <select id="accProxyId">
+            <option value="">Tự động (dùng Proxy xịn nhất)</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="cancelAccountModal" type="button">Hủy</button>
+          <button class="btn btn-primary" type="submit">Lưu tài khoản</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal nhập Proxy -->
+  <div class="modal-backdrop hidden" id="proxyModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Nhập danh sách Proxy</h3>
+        <button class="btn btn-ghost btn-sm" id="closeProxyModal" type="button">✕</button>
+      </div>
+      <form id="importProxyForm">
+        <div class="form-group">
+          <label for="proxyLines">Mỗi dòng 1 proxy (http://, socks5://...)</label>
+          <textarea id="proxyLines" rows="5" required placeholder="http://user:pass@1.2.3.4:8080"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="accProxyId">Gắn Proxy</label>
+          <select id="accProxyId">
+            <option value="">Tự động (dùng Proxy xịn nhất)</option>
+          </select>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="cancelProxyModal" type="button">Hủy</button>
+          <button class="btn btn-primary" type="submit">Nhập Proxy</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal xem chi tiết Nhân vật -->
+  <div class="modal-backdrop hidden" id="charDetailModal">
+    <div class="modal" style="width:min(680px, 94vw);max-height:90vh;overflow-y:auto;">
+      <div class="modal-header">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <h3 id="cdModalTitle" style="margin:0;">Chi tiết nhân vật</h3>
+          <span class="badge badge-java" id="cdModalTag"></span>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCharDetailModal" type="button">✕</button>
+      </div>
+      <div id="cdModalImgWrap" style="text-align:center;margin-bottom:14px;">
+        <img id="cdModalImg" src="" alt="" style="max-width:100%;max-height:55vh;border-radius:12px;object-fit:contain;background:#000;" />
+      </div>
+      <div class="muted" id="cdModalMeta" style="margin-bottom:8px;"></div>
+      <div id="cdModalDesc" style="white-space:pre-wrap;line-height:1.6;background:var(--bg-input);padding:12px;border-radius:10px;border:1px solid var(--border);"></div>
+    </div>
+  </div>
+
+  <!-- Thông báo nổi (Toast) -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

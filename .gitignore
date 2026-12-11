@@ -1,0 +1,24 @@
+# Java / Maven build outputs
+target/
+*.class
+*.jar
+*.log
+
+# Local environment & IDE
+.env
+.idea/
+.vscode/
+*.iml
+
+# Runtime data (browser profiles, characters, scripts, merged videos, sqlite db, media)
+data/
+muse2api/data/
+muse2api/*.db
+muse2api/*.db-*
+
+# Python virtualenvs & caches
+.venv/
+**/.venv/
+**/__pycache__/
+*.pyc
+muse2api/packages/frontend/node_modules/
