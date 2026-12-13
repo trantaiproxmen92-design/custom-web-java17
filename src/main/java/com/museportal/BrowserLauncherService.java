@@ -74,7 +74,9 @@ public final class BrowserLauncherService {
         LaunchContext ctx = resolveLaunchContext(explicitProxy, explicitAccountId, explicitProxyId);
         ProxyParts proxyParts = parseProxyParts(ctx.proxyUrl());
 
-        String profileKey = !ctx.accountId().isEmpty() ? sanitizeId(ctx.accountId()) : ("port-" + safePort);
+        String profileKey = !ctx.accountId().isEmpty()
+                ? (sanitizeId(ctx.accountId()) + "-port-" + safePort)
+                : ("port-" + safePort);
         Path profileDir = Paths.get("data", "browser-profiles", profileKey).toAbsolutePath();
         Path extDir = Paths.get("data", "browser-profiles", "ext-" + profileKey).toAbsolutePath();
         Files.createDirectories(profileDir);

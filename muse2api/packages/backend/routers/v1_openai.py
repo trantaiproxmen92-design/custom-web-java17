@@ -115,6 +115,7 @@ class ImageGenReq(BaseModel):
     audios: list[Any] | None = None
     files: list[Any] | None = None
     reference_image: str | None = None
+    account_id: str | None = None
     async_: bool = Field(False, alias="async")
 
 
@@ -327,18 +328,21 @@ def _safe_fail_task(db: Any, task_id: str, error_message: str, latency_ms: int) 
 
 
 def _run_async_media(db, pool, task_id: str, prompt: str, expect_kind: str,
-                     refs: list[tuple[bytes, str]] | None, timeout: float) -> None:
+                     refs: list[tuple[bytes, str]] | None, timeout: float,
+                     preferred_account_id: str | None = None) -> None:
     t0 = time.time()
     try:
-        res = pool.generate_media(
-            prompt,
-            expect_kind=expect_kind,
-            images=refs,
-            timeout=timeout,
-            on_account_selected=lambda aid, sid: db.update_task(
+        gen_kwargs: dict[str, Any] = {
+            "expect_kind": expect_kind,
+            "images": refs,
+            "timeout": timeout,
+            "on_account_selected": lambda aid, sid: db.update_task(
                 task_id, status="running", account_id=aid, session_id=sid
             ),
-        )
+        }
+        if preferred_account_id:
+            gen_kwargs["preferred_account_id"] = preferred_account_id
+        res = pool.generate_media(prompt, **gen_kwargs)
         db.update_task(
             task_id,
             status="completed",
@@ -531,21 +535,24 @@ def images_generations(body: ImageGenReq, request: Request):
     task_id = f"img_{secrets.token_hex(6)}"
     input_payload = body.model_dump(by_alias=True, exclude_none=True)
 
+    pref_acc = (body.account_id or "").strip() or None
     if body.async_:
         db.create_task(task_id, "image", status="queued", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
-        threading.Thread(target=_run_async_media, args=(db, pool, task_id, prompt, "image", refs, timeout), daemon=True).start()
+        threading.Thread(target=_run_async_media, args=(db, pool, task_id, prompt, "image", refs, timeout, pref_acc), daemon=True).start()
         return {"id": task_id, "status": "queued", "progress": 10}
 
     db.create_task(task_id, "image", status="running", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
     t0 = time.time()
     try:
-        res = pool.generate_media(
-            prompt,
-            expect_kind="image",
-            images=refs,
-            timeout=timeout,
-            on_account_selected=lambda aid, sid: db.update_task(task_id, account_id=aid, session_id=sid),
-        )
+        gen_kwargs: dict[str, Any] = {
+            "expect_kind": "image",
+            "images": refs,
+            "timeout": timeout,
+            "on_account_selected": lambda aid, sid: db.update_task(task_id, account_id=aid, session_id=sid),
+        }
+        if pref_acc:
+            gen_kwargs["preferred_account_id"] = pref_acc
+        res = pool.generate_media(prompt, **gen_kwargs)
         db.update_task(
             task_id,
             status="completed",

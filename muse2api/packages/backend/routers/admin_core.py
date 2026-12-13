@@ -49,8 +49,10 @@ def get_dashboard(request: Request):
     pool = request.app.state.wss_pool
     cleanup = request.app.state.cleanup
     accounts = db.list_accounts()
+    proxies = db.list_proxies()
     healthy = sum(1 for a in accounts if a["enabled"] and a["status"] == "healthy")
     enabled_cnt = sum(1 for a in accounts if a["enabled"])
+    alive_proxies = sum(1 for p in proxies if p.get("status") == "alive")
     serialized_accounts = [_serialize_account(a, pool.is_connected(a["id"])) for a in accounts]
     return {
         "pool": {
@@ -58,6 +60,16 @@ def get_dashboard(request: Request):
             "enabled_accounts": enabled_cnt,
             "healthy_accounts": healthy,
             "active_wss_tunnels": pool.active_count(),
+        },
+        "total_accounts": len(accounts),
+        "enabled_accounts": enabled_cnt,
+        "healthy_accounts": healthy,
+        "proxies": {
+            "total": len(proxies),
+            "alive": alive_proxies,
+        },
+        "tasks": {
+            "total": db.count_tasks(),
         },
         "storage": {
             "usage_bytes": cleanup.storage_usage_bytes(),

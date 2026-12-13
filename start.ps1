@@ -2,6 +2,18 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
+$PortalPort = if ($env:PORTAL_PORT) { [int]$env:PORTAL_PORT } else { 8080 }
+$ExistingConns = Get-NetTCPConnection -LocalPort $PortalPort -State Listen -ErrorAction SilentlyContinue
+if ($ExistingConns) {
+    foreach ($c in $ExistingConns) {
+        if ($c.OwningProcess -gt 0 -and $c.OwningProcess -ne $PID) {
+            Write-Host "Phat hien tien trinh cu dang chiem cong $PortalPort (PID $($c.OwningProcess)). Dang tat..." -ForegroundColor Yellow
+            Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Start-Sleep -Milliseconds 800
+}
+
 $JavaExe = "C:\Program Files\Java\jdk-17\bin\java.exe"
 $JavacExe = "C:\Program Files\Java\jdk-17\bin\javac.exe"
 if (-not (Test-Path $JavaExe)) {

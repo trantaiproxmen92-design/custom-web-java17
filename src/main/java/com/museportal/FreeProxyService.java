@@ -1,6 +1,7 @@
 package com.museportal;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
@@ -11,6 +12,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -129,11 +133,90 @@ public final class FreeProxyService {
     private final AtomicBoolean oneForAllRunning = new AtomicBoolean(false);
     private final AtomicInteger checkDone = new AtomicInteger(0);
     private final AtomicInteger checkTotal = new AtomicInteger(0);
+    private final Path runtimeCacheFile = Paths.get("data", "state", "free_proxies_runtime.json").toAbsolutePath();
+    private final Object diskLock = new Object();
     private volatile String lastMessage = "Chưa lấy danh sách proxy miễn phí.";
+    private volatile Runnable onChangeCallback;
+    private volatile long lastNotifyAt = 0L;
 
     public FreeProxyService(PortalConfig config, HttpClient httpClient) {
         this.config = config;
         this.httpClient = httpClient;
+        loadRuntimePoolFromDisk();
+    }
+
+    public void setOnChangeCallback(Runnable callback) {
+        this.onChangeCallback = callback;
+    }
+
+    private void notifyChanged(boolean force) {
+        Runnable cb = this.onChangeCallback;
+        if (cb == null) return;
+        long now = System.currentTimeMillis();
+        if (!force && (now - lastNotifyAt) < 400L) return;
+        lastNotifyAt = now;
+        try {
+            cb.run();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void loadRuntimePoolFromDisk() {
+        synchronized (diskLock) {
+            try {
+                if (!Files.isRegularFile(runtimeCacheFile)) return;
+                Map<String, Object> root = LocalJson.parseObject(Files.readString(runtimeCacheFile, StandardCharsets.UTF_8));
+                String msg = LocalJson.getString(root, "message", "");
+                if (!msg.isEmpty()) lastMessage = msg;
+                if (root.get("proxies") instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (!(o instanceof Map<?, ?> raw)) continue;
+                        Map<String, Object> m = (Map<String, Object>) raw;
+                        String url = LocalJson.getString(m, "proxyUrl", "").trim();
+                        String proto = LocalJson.getString(m, "protocol", "http").trim();
+                        String host = LocalJson.getString(m, "host", "").trim();
+                        int port = m.get("port") instanceof Number n ? n.intValue() : 0;
+                        if (url.isEmpty() || host.isEmpty() || port <= 0) continue;
+                        FreeProxyItem item = new FreeProxyItem(
+                                url, proto, host, port,
+                                LocalJson.getString(m, "country", ""),
+                                LocalJson.getString(m, "source", "Cache"));
+                        item.status = LocalJson.getString(m, "status", "unchecked");
+                        item.latencyMs = m.get("latencyMs") instanceof Number ln ? ln.intValue() : -1;
+                        item.lastError = LocalJson.getString(m, "lastError", "");
+                        item.isNew = Boolean.TRUE.equals(m.get("isNew"));
+                        item.promoted = Boolean.TRUE.equals(m.get("promoted"));
+                        pool.putIfAbsent(url, item);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void saveRuntimePoolToDisk() {
+        synchronized (diskLock) {
+            try {
+                Files.createDirectories(runtimeCacheFile.getParent());
+                List<Map<String, Object>> saved = pool.values().stream()
+                        .sorted((a, b) -> {
+                            int r = Integer.compare(statusRank(a.status), statusRank(b.status));
+                            if (r != 0) return r;
+                            if ("alive".equals(a.status)) return Integer.compare(a.latencyMs, b.latencyMs);
+                            return Long.compare(b.fetchedAt, a.fetchedAt);
+                        })
+                        .limit(4000)
+                        .map(FreeProxyItem::toMap)
+                        .toList();
+                Map<String, Object> out = new LinkedHashMap<>();
+                out.put("message", lastMessage);
+                out.put("updatedAt", System.currentTimeMillis());
+                out.put("proxies", saved);
+                Files.writeString(runtimeCacheFile, LocalJson.stringify(out), StandardCharsets.UTF_8);
+            } catch (IOException ignored) {
+            }
+        }
     }
 
     public Map<String, Object> fetchNewProxies(boolean includeOptional, String countryFilter) {
@@ -205,11 +288,44 @@ public final class FreeProxyService {
             insertPool.shutdown();
         }
 
+        // Tu dong nap them cac tep .json / .txt trong data/nap-json-proxy/
+        Path localDir = Paths.get("data", "nap-json-proxy").toAbsolutePath();
+        if (Files.isDirectory(localDir)) {
+            try (var files = Files.list(localDir)) {
+                List<Path> localFiles = files.filter(Files::isRegularFile)
+                        .filter(p -> {
+                            String n = p.getFileName().toString().toLowerCase();
+                            return n.endsWith(".json") || n.endsWith(".txt");
+                        })
+                        .toList();
+                for (Path lf : localFiles) {
+                    try {
+                        String body = Files.readString(lf, StandardCharsets.UTF_8);
+                        List<FreeProxyItem> parsed = parseLocalFile(lf.getFileName().toString(), body);
+                        for (FreeProxyItem item : parsed) {
+                            if (!cf.isEmpty() && !item.country.isEmpty() && !cf.equalsIgnoreCase(item.country)) {
+                                continue;
+                            }
+                            if (pool.putIfAbsent(item.proxyUrl, item) == null) {
+                                newlyAdded.incrementAndGet();
+                            }
+                        }
+                        sourceSuccess.incrementAndGet();
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
         lastMessage = String.format(
                 "Đã quét %d/%d nguồn%s: thêm mới %d IP (tổng thật: %d proxy).",
                 sourceSuccess.get(), sources.size(),
                 cf.isEmpty() ? "" : (" [" + cf + "]"),
                 newlyAdded.get(), pool.size());
+
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
 
         Map<String, Object> out = snapshot(null, cf, false);
         out.put("ok", true);
@@ -244,6 +360,8 @@ public final class FreeProxyService {
         Thread worker = new Thread(() -> {
             runCheckTargets(targets);
             lastMessage = "Đã kiểm tra xong toàn bộ " + targets.size() + " proxy.";
+            saveRuntimePoolToDisk();
+            notifyChanged(true);
         }, "free-proxy-checker");
         worker.setDaemon(true);
         worker.start();
@@ -264,7 +382,8 @@ public final class FreeProxyService {
                     try {
                         checkOneProxy(item);
                     } finally {
-                        checkDone.incrementAndGet();
+                        int done = checkDone.incrementAndGet();
+                        if (done % 40 == 0) notifyChanged(false);
                     }
                 }));
             }
@@ -316,9 +435,11 @@ public final class FreeProxyService {
                     deleteDeadProxies();
                 }
                 lastMessage = "Hoàn tất One For All (3 vòng): còn lại " + pool.size() + " proxy khỏe nhất!";
+                saveRuntimePoolToDisk();
             } finally {
                 checking.set(false);
                 oneForAllRunning.set(false);
+                notifyChanged(true);
             }
         }, "free-proxy-one-for-all");
         worker.setDaemon(true);
@@ -336,6 +457,8 @@ public final class FreeProxyService {
             throw new IllegalArgumentException("Không tìm thấy proxy trong kho: " + proxyUrl);
         }
         checkOneProxy(item);
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("ok", true);
         res.put("proxy", item.toMap());
@@ -455,6 +578,8 @@ public final class FreeProxyService {
         for (FreeProxyItem p : candidates) {
             p.promoted = true;
         }
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("ok", true);
@@ -474,6 +599,8 @@ public final class FreeProxyService {
             }
         }
         lastMessage = "Đã xóa " + removed + " proxy chết khỏi danh sách.";
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
         Map<String, Object> res = snapshot(null, null, false);
         res.put("ok", true);
         res.put("removedCount", removed);
@@ -483,6 +610,8 @@ public final class FreeProxyService {
     public void clearPool() {
         pool.clear();
         lastMessage = "Đã xóa danh sách proxy miễn phí.";
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
     }
 
     public String getFastestAliveProxyUrl() {
@@ -556,6 +685,42 @@ public final class FreeProxyService {
             case "unchecked" -> 1;
             default -> 2;
         };
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<FreeProxyItem> parseLocalFile(String filename, String body) {
+        List<FreeProxyItem> out = new ArrayList<>();
+        String label = "Local: " + filename;
+        String trimmed = body == null ? "" : body.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                Map<String, Object> root = LocalJson.parseObject(trimmed);
+                if (root.get("results") instanceof List<?> results) {
+                    for (Object o : results) {
+                        if (!(o instanceof Map<?, ?> raw)) continue;
+                        Map<String, Object> m = (Map<String, Object>) raw;
+                        String ip = LocalJson.getString(m, "ip_address", "").trim();
+                        if (ip.isEmpty()) ip = LocalJson.getString(m, "ip", "").trim();
+                        String port = LocalJson.getString(m, "port", "").trim();
+                        String cc = LocalJson.getString(m, "country_code", "").trim();
+                        if (cc.isEmpty()) cc = LocalJson.getString(m, "country", "").trim();
+                        if (ip.isEmpty() || port.isEmpty()) continue;
+                        if (m.get("protocols") instanceof List<?> protos && !protos.isEmpty()) {
+                            for (Object po : protos) {
+                                String proto = String.valueOf(po).trim().toLowerCase();
+                                addParsedLine(out, proto + "://" + ip + ":" + port, proto, cc, label);
+                            }
+                        } else {
+                            String proto = LocalJson.getString(m, "protocol", "http").toLowerCase();
+                            addParsedLine(out, proto + "://" + ip + ":" + port, proto, cc, label);
+                        }
+                    }
+                    return out;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return parseSource(new PublicSource(label, "auto", trimmed.startsWith("{") ? "proxyscrape_v4_json" : "text", "", false, ""), body);
     }
 
     @SuppressWarnings("unchecked")

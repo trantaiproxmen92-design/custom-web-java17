@@ -3,61 +3,150 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MusePortal Việt Nam — Java 17 &amp; Lõi Python muse2api</title>
+  <title>MusePortal Studio — Java 17 &amp; AI Media Pipeline</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <canvas id="snowCanvas"></canvas>
   <div class="app-shell">
     <!-- Thanh điều hướng bên trái -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
-        <div class="brand-logo">M</div>
+        <div class="brand-logo" aria-hidden="true">M</div>
         <div class="brand-text">
           <div class="brand-title">MusePortal</div>
-          <div class="brand-sub">Java 17 × Python Core</div>
+          <div class="brand-sub">Studio · Java 17</div>
         </div>
       </div>
 
       <nav class="nav-list" id="navList">
         <button class="nav-item active" data-tab="dashboard">
-          <span class="nav-icon">📊</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="gDash" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#818cf8"/></linearGradient></defs><rect x="3" y="12" width="4" height="9" rx="1.5" fill="url(#gDash)"/><rect x="10" y="7" width="4" height="14" rx="1.5" fill="#bae6fd"/><rect x="17" y="3" width="4" height="18" rx="1.5" fill="url(#gDash)"/></svg>
+          </span>
           <span>Tổng quan</span>
         </button>
-        <button class="nav-item" data-tab="chat">
-          <span class="nav-icon">💬</span>
-          <span>Trò chuyện AI</span>
-        </button>
         <button class="nav-item" data-tab="image">
-          <span class="nav-icon">🎨</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="3" fill="#38bdf8" fill-opacity="0.3" stroke="#bae6fd" stroke-width="1.6"/><circle cx="8.5" cy="9.5" r="2" fill="#fde68a"/><path d="M4 17l5-5 4 4 3-3 4 4" stroke="#e0f2fe" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
           <span>Tạo Ảnh AI</span>
         </button>
         <button class="nav-item" data-tab="video">
-          <span class="nav-icon">🎬</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="14" height="14" rx="3" fill="#818cf8" fill-opacity="0.4" stroke="#c7d2fe" stroke-width="1.6"/><path d="M17 10l4-2.5v9L17 14v-4z" fill="#38bdf8"/><polygon points="9,9.5 13.5,12 9,14.5" fill="#fff"/></svg>
+          </span>
           <span>Tạo Video AI</span>
         </button>
         <button class="nav-item" data-tab="script-video">
-          <span class="nav-icon">🎞️</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="#0ea5e9" fill-opacity="0.35" stroke="#bae6fd" stroke-width="1.6"/><path d="M8 4v16M16 4v16M4 9h4M16 9h4M4 15h4M16 15h4" stroke="#e0f2fe" stroke-width="1.4"/></svg>
+          </span>
           <span>Video Kịch Bản</span>
         </button>
+        <button class="nav-item" data-tab="drama">
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 5c0 7 3 11 7 12V6L4 5z" fill="#fb7185" fill-opacity="0.7" stroke="#fecdd3" stroke-width="1.3"/><path d="M20 7c0 7-3 11-7 12V8l7-1z" fill="#38bdf8" fill-opacity="0.7" stroke="#bae6fd" stroke-width="1.3"/></svg>
+          </span>
+          <span>Video Drama</span>
+        </button>
+        <button class="nav-item" data-tab="animal-comedy">
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="14" r="5.5" fill="#fbbf24" stroke="#fef3c7" stroke-width="1.4"/><circle cx="7" cy="8" r="2.2" fill="#fbbf24"/><circle cx="17" cy="8" r="2.2" fill="#fbbf24"/><circle cx="10.2" cy="13.5" r="1" fill="#0f172a"/><circle cx="13.8" cy="13.5" r="1" fill="#0f172a"/><path d="M10.5 16.5q1.5 1.2 3 0" stroke="#0f172a" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </span>
+          <span>Hài Thú Nhân Hóa</span>
+        </button>
+        <button class="nav-item" data-tab="comic">
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="8" height="16" rx="1.8" fill="#38bdf8" fill-opacity="0.45" stroke="#bae6fd" stroke-width="1.5"/><rect x="13" y="4" width="8" height="7" rx="1.5" fill="#fb7185" fill-opacity="0.55" stroke="#fecdd3" stroke-width="1.5"/><rect x="13" y="13" width="8" height="7" rx="1.5" fill="#fbbf24" fill-opacity="0.55" stroke="#fef3c7" stroke-width="1.5"/></svg>
+          </span>
+          <span style="flex:1;text-align:left;">Truyện Tranh AI</span>
+          <span class="nav-badge-new">Mới</span>
+        </button>
+        <button class="nav-item" data-tab="batch">
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="14" height="10" rx="2" fill="#38bdf8" fill-opacity="0.45" stroke="#bae6fd" stroke-width="1.5"/><rect x="7" y="9" width="14" height="11" rx="2" fill="#818cf8" fill-opacity="0.55" stroke="#e0e7ff" stroke-width="1.5"/><path d="M12.5 12.5l4 2.2-4 2.2v-4.4z" fill="#fff"/></svg>
+          </span>
+          <span>Sản xuất hàng loạt</span>
+        </button>
+
+        <!-- Nhóm menu Xưởng Affiliate AI (6 tab con) -->
+        <div class="nav-group" id="affNavGroup">
+          <button class="nav-group-toggle" id="btnToggleAffNavGroup" type="button">
+            <span class="nav-icon-3d">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M6 7h12l1.5 13H4.5L6 7z" fill="#10b981" fill-opacity="0.35" stroke="#6ee7b7" stroke-width="1.5"/><path d="M9 7V5a3 3 0 016 0v2" stroke="#a7f3d0" stroke-width="1.5" stroke-linecap="round"/></svg>
+            </span>
+            <span style="flex:1;text-align:left;">Affiliate AI</span>
+            <span class="nav-badge-new">Mới</span>
+            <span class="nav-caret">⌄</span>
+          </button>
+          <div class="nav-sublist" id="affNavSublist">
+            <button class="nav-item nav-subitem" data-tab="aff-sales">
+              <span class="nav-sub-ico">🪄</span>
+              <span>Tạo video bán hàng</span>
+            </button>
+            <button class="nav-item nav-subitem" data-tab="aff-dance">
+              <span class="nav-sub-ico">🏃</span>
+              <span style="flex:1;text-align:left;">Nhảy theo trend</span>
+              <span class="nav-badge-new">Mới</span>
+            </button>
+            <button class="nav-item nav-subitem" data-tab="aff-music">
+              <span class="nav-sub-ico">🎵</span>
+              <span style="flex:1;text-align:left;">Nhạc trend</span>
+              <span class="nav-badge-new">Mới</span>
+            </button>
+            <button class="nav-item nav-subitem" data-tab="aff-koc">
+              <span class="nav-sub-ico">👤</span>
+              <span>Nhân vật KOC</span>
+            </button>
+            <button class="nav-item nav-subitem" data-tab="aff-prompt">
+              <span class="nav-sub-ico">✍️</span>
+              <span>Video từ prompt</span>
+            </button>
+            <button class="nav-item nav-subitem" data-tab="aff-queue">
+              <span class="nav-sub-ico">📊</span>
+              <span>Hàng đợi &amp; Giám sát</span>
+            </button>
+          </div>
+        </div>
         <button class="nav-item" data-tab="characters">
-          <span class="nav-icon">🎭</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="8" r="4" fill="#a78bfa" stroke="#ede9fe" stroke-width="1.5"/><path d="M5 20c0-3.8 3.1-6 7-6s7 2.2 7 6" fill="#38bdf8" fill-opacity="0.4" stroke="#bae6fd" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </span>
           <span>Kho Nhân Vật</span>
         </button>
+        <button class="nav-item" data-tab="knowledge">
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 5.5A2.5 2.5 0 016.5 3H12v17H6.5A2.5 2.5 0 004 22V5.5z" fill="#38bdf8" fill-opacity="0.45" stroke="#bae6fd" stroke-width="1.5"/><path d="M20 5.5A2.5 2.5 0 0017.5 3H12v17h5.5a2.5 2.5 0 012.5 2V5.5z" fill="#818cf8" fill-opacity="0.45" stroke="#c7d2fe" stroke-width="1.5"/></svg>
+          </span>
+          <span>Kiến Thức</span>
+        </button>
         <button class="nav-item" data-tab="tts">
-          <span class="nav-icon">🎙️</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" fill="#34d399" stroke="#d1fae5" stroke-width="1.5"/><path d="M6 11a6 6 0 0012 0M12 17v4M9 21h6" stroke="#bae6fd" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </span>
           <span>Giọng nói TTS</span>
         </button>
         <div class="nav-divider">Quản trị hệ thống</div>
         <button class="nav-item" data-tab="accounts">
-          <span class="nav-icon">🔑</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><circle cx="8" cy="14" r="4.5" fill="#fbbf24" fill-opacity="0.35" stroke="#fde68a" stroke-width="1.6"/><path d="M11.5 11.5L20 3l2 2-1.5 1.5 1.5 1.5-2 2-1.5-1.5-4 4" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
           <span>Tài khoản &amp; Proxy</span>
         </button>
         <button class="nav-item" data-tab="tasks">
-          <span class="nav-icon">🗂️</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h5l2 2h7a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" fill="#38bdf8" fill-opacity="0.35" stroke="#bae6fd" stroke-width="1.5"/></svg>
+          </span>
           <span>Tác vụ &amp; Media</span>
         </button>
         <button class="nav-item" data-tab="settings">
-          <span class="nav-icon">⚙️</span>
+          <span class="nav-icon-3d">
+            <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.5" fill="#e0f2fe"/><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
           <span>Cài đặt</span>
         </button>
       </nav>
@@ -67,6 +156,9 @@
           <span class="dot dot-warn" id="pyDot"></span>
           <span id="pyStatusLabel">Đang kiểm tra lõi Python...</span>
         </div>
+        <button class="btn btn-ghost btn-sm w-full" id="snowToggleBtn" type="button">
+          ✨ Hiệu ứng nền: Tắt
+        </button>
         <button class="btn btn-ghost btn-sm w-full" id="themeToggleBtn" type="button">
           🌓 Đổi giao diện Sáng / Tối
         </button>
@@ -128,8 +220,8 @@
                 </div>
               </div>
               <p class="muted">
-                Giao diện Web này chạy trên <strong>Java 17</strong> và giao tiếp trực tiếp với lõi xử lý Python từ repo
-                <code>D:\Project\muse2api</code> qua giao thức HTTP/SSE tốc độ cao.
+                Giao diện Web này chạy trên <strong>Java 17</strong> và giao tiếp trực tiếp với lõi xử lý Python từ thư mục nội bộ
+                <code>./muse2api</code> qua giao thức HTTP/SSE tốc độ cao.
               </p>
               <div class="info-list" id="systemInfoList"></div>
             </div>
@@ -144,82 +236,43 @@
           </div>
         </section>
 
-        <!-- TAB 2: TRÒ CHUYỆN AI -->
-        <section class="tab-panel" id="tab-chat">
-          <div class="chat-layout">
-            <div class="card chat-sidebar">
-              <h3>Cấu hình hội thoại</h3>
-              <div class="form-group">
-                <label for="chatModel">Mô hình AI</label>
-                <select id="chatModel">
-                  <option value="muse-spark">muse-spark (Mặc định)</option>
-                  <option value="gpt-4o">gpt-4o</option>
-                  <option value="claude-3-7-sonnet">claude-3-7-sonnet</option>
-                </select>
-              </div>
-              <div class="form-group">
-                <label for="chatSystemPrompt">Chỉ dẫn hệ thống (System Prompt)</label>
-                <textarea id="chatSystemPrompt" rows="4" placeholder="Ví dụ: Bạn là trợ lý AI nói tiếng Việt tự nhiên, ngắn gọn và chính xác."></textarea>
-              </div>
-              <div class="form-group">
-                <label for="chatTemp">Độ sáng tạo (Temperature): <span id="chatTempVal">0.7</span></label>
-                <input type="range" id="chatTemp" min="0" max="1.5" step="0.1" value="0.7" />
-              </div>
-              <label class="checkbox-row">
-                <input type="checkbox" id="chatStream" checked />
-                <span>Phản hồi trực tiếp (Streaming SSE)</span>
-              </label>
-              <button class="btn btn-secondary w-full" id="btnClearChat" type="button">🗑️ Tạo cuộc trò chuyện mới</button>
-            </div>
-
-            <div class="card chat-main">
-              <div class="chat-messages" id="chatMessages">
-                <div class="chat-empty">
-                  <div class="chat-empty-icon">✨</div>
-                  <h3>Xin chào! Bạn muốn hỏi gì hôm nay?</h3>
-                  <p class="muted">Chọn mô hình AI bên trái và nhập câu hỏi tiếng Việt ở bên dưới.</p>
-                </div>
-              </div>
-              <form class="chat-input-bar" id="chatForm">
-                <textarea id="chatInput" rows="2" placeholder="Nhập tin nhắn của bạn... (Enter để gửi, Shift+Enter để xuống dòng)"></textarea>
-                <button class="btn btn-primary" id="chatSendBtn" type="submit">Gửi</button>
-              </form>
-            </div>
-          </div>
-        </section>
-
         <!-- TAB 3: TẠO ẢNH AI -->
         <section class="tab-panel" id="tab-image">
-          <div class="grid-2-asym">
+          <div class="stack-layout">
             <div class="card">
               <h3>Thông số tạo ảnh</h3>
-              <form id="imageForm">
+              <form id="imageForm" class="param-bar-image">
                 <div class="form-group">
-                  <label for="imgPrompt">Mô tả hình ảnh (Prompt)</label>
-                  <textarea id="imgPrompt" rows="4" required placeholder="Ví dụ: Một quán cà phê nhỏ ấm cúng ở Hà Nội vào buổi sáng mùa thu, ánh nắng vàng dịu, phong cách điện ảnh..."></textarea>
-                </div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="imgSize">Tỉ lệ / Kích thước</label>
-                    <select id="imgSize">
-                      <option value="1:1">Vuông (1:1)</option>
-                      <option value="16:9">Ngang rộng (16:9)</option>
-                      <option value="9:16">Dọc (9:16)</option>
-                      <option value="4:3">Cổ điển (4:3)</option>
-                      <option value="3:4">Chân dung (3:4)</option>
-                    </select>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <label for="imgPrompt" style="margin:0;">Mô tả hình ảnh (Prompt)</label>
+                    <button class="btn btn-secondary btn-sm" id="btnImgSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
                   </div>
-                  <div class="form-group">
-                    <label for="imgCount">Số lượng ảnh</label>
-                    <select id="imgCount">
-                      <option value="1">1 ảnh</option>
-                      <option value="2">2 ảnh</option>
-                      <option value="4">4 ảnh</option>
-                    </select>
-                  </div>
+                  <textarea id="imgPrompt" rows="2" required placeholder="Ví dụ: Một quán cà phê nhỏ ấm cúng ở Hà Nội vào buổi sáng mùa thu, ánh nắng vàng dịu, phong cách điện ảnh..."></textarea>
                 </div>
-                <button class="btn btn-primary w-full" id="imgSubmitBtn" type="submit">🎨 Tạo ảnh ngay</button>
+                <div class="form-group">
+                  <label for="imgSize">Tỉ lệ / Kích thước</label>
+                  <select id="imgSize">
+                    <option value="1:1">Vuông (1:1)</option>
+                    <option value="16:9">Ngang rộng (16:9)</option>
+                    <option value="9:16">Dọc (9:16)</option>
+                    <option value="4:3">Cổ điển (4:3)</option>
+                    <option value="3:4">Chân dung (3:4)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="imgCount">Số lượng ảnh</label>
+                  <select id="imgCount">
+                    <option value="1">1 ảnh</option>
+                    <option value="2">2 ảnh</option>
+                    <option value="4">4 ảnh</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary" id="imgSubmitBtn" type="submit" style="height:42px;white-space:nowrap;">🎨 Tạo ảnh ngay</button>
               </form>
+              <div class="progress-box hidden" id="imgProgressBox" style="margin-top:12px;">
+                <div class="progress-label"><span id="imgProgressText">Đang tạo ảnh...</span><span id="imgProgressPct">0%</span></div>
+                <div class="progress-track"><div class="progress-fill" id="imgProgressFill" style="width:0%"></div></div>
+              </div>
             </div>
             <div class="card">
               <div class="card-header">
@@ -235,51 +288,54 @@
 
         <!-- TAB 4: TẠO VIDEO AI -->
         <section class="tab-panel" id="tab-video">
-          <div class="grid-2-asym">
+          <div class="stack-layout">
             <div class="card">
               <h3>Thông số tạo Video</h3>
               <form id="videoForm">
-                <div class="form-group">
-                  <label for="vidPrompt">Mô tả cảnh quay (Prompt)</label>
-                  <textarea id="vidPrompt" rows="4" required placeholder="Ví dụ: Flycam bay chậm qua vịnh Hạ Long lúc bình minh, sương mù nhẹ trên mặt nước..."></textarea>
+                <div class="param-bar-video">
+                  <div class="form-group">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                      <label for="vidPrompt" style="margin:0;">Mô tả cảnh quay (Prompt)</label>
+                      <button class="btn btn-secondary btn-sm" id="btnVidSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
+                    </div>
+                    <textarea id="vidPrompt" rows="4" required placeholder="Ví dụ: Flycam bay chậm qua vịnh Hạ Long lúc bình minh, sương mù nhẹ trên mặt nước..."></textarea>
+                  </div>
+                  <div class="param-video-opts">
+                    <div class="form-group">
+                      <label for="vidDuration">Thời lượng (giây)</label>
+                      <select id="vidDuration">
+                        <option value="5">5 giây</option>
+                        <option value="10">10 giây</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="vidAspect">Tỉ lệ khung hình</label>
+                      <select id="vidAspect">
+                        <option value="16:9">Ngang (16:9)</option>
+                        <option value="9:16">Dọc (9:16)</option>
+                        <option value="1:1">Vuông (1:1)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="vidAccountSelect">Tài khoản Muse</label>
+                      <select id="vidAccountSelect">
+                        <option value="">Tự động (chỉ TK Tạo Video)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="vidProxySelect">Proxy sử dụng</label>
+                      <select id="vidProxySelect">
+                        <option value="">Tự động (rảnh + nhanh nhất)</option>
+                      </select>
+                    </div>
+                  </div>
                 </div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="vidDuration">Thời lượng (giây)</label>
-                    <select id="vidDuration">
-                      <option value="5">5 giây</option>
-                      <option value="10">10 giây</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label for="vidAspect">Tỉ lệ khung hình</label>
-                    <select id="vidAspect">
-                      <option value="16:9">Ngang (16:9)</option>
-                      <option value="9:16">Dọc (9:16)</option>
-                      <option value="1:1">Vuông (1:1)</option>
-                    </select>
-                  </div>
+                <div class="param-video-actions">
+                  <button class="btn btn-primary" id="vidSubmitBtn" type="submit" style="min-width:190px;">🎬 Bắt đầu tạo Video</button>
+                  <input type="text" id="vidBrowserPort" value="9222" style="width:90px;" title="Cổng Remote Debugging" placeholder="Port" />
+                  <button class="btn btn-secondary" id="btnVidOpenBrowser" type="button">🌐 Browser (Proxy + Antidetect)</button>
                 </div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="vidAccountSelect">Tài khoản Muse</label>
-                    <select id="vidAccountSelect">
-                      <option value="">Tự động (khuyên dùng)</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label for="vidProxySelect">Proxy sử dụng</label>
-                    <select id="vidProxySelect">
-                      <option value="">Tự động (rảnh + nhanh nhất)</option>
-                    </select>
-                  </div>
-                </div>
-                <button class="btn btn-primary w-full" id="vidSubmitBtn" type="submit">🎬 Bắt đầu tạo Video</button>
               </form>
-              <div class="input-row" style="margin-top:10px;">
-                <input type="text" id="vidBrowserPort" value="9222" style="width:90px;" title="Cổng Remote Debugging" placeholder="Port" />
-                <button class="btn btn-secondary w-full" id="btnVidOpenBrowser" type="button">🌐 Browser (Proxy + Antidetect)</button>
-              </div>
               <div class="progress-box hidden" id="vidProgressBox">
                 <div class="progress-label">
                   <span id="vidProgressText">Đang xử lý...</span>
@@ -331,8 +387,9 @@
                     <label for="chrCategory">Phân loại</label>
                     <select id="chrCategory">
                       <option value="Nhân vật" selected>Nhân vật</option>
-                      <option value="Đồ vật">Đồ vật</option>
+                      <option value="Động vật">Động vật</option>
                       <option value="Con vật">Con vật</option>
+                      <option value="Đồ vật">Đồ vật</option>
                       <option value="Bối cảnh">Bối cảnh</option>
                       <option value="Khác">Khác</option>
                     </select>
@@ -355,10 +412,14 @@
                     <input type="file" id="chrImageFile" accept="image/*" />
                     <button class="btn btn-secondary btn-sm" id="btnChrGenImage" type="button" style="white-space:nowrap;">🎨 Tạo ảnh Muse</button>
                   </div>
-                  <img id="chrImagePreview" class="hidden" style="margin-top:8px;max-height:160px;border-radius:10px;object-fit:cover;" alt="Xem trước" />
+                  <img id="chrImagePreview" class="hidden" onerror="this.classList.add('hidden')" style="margin-top:8px;max-height:160px;border-radius:10px;object-fit:cover;" alt="Xem trước" />
                 </div>
                 <button class="btn btn-primary w-full" id="btnChrSave" type="submit">💾 Lưu vào Kho Nhân Vật</button>
               </form>
+              <div class="progress-box hidden" id="charProgressBox" style="margin-top:12px;">
+                <div class="progress-label"><span id="charProgressText">Đang xử lý...</span><span id="charProgressPct">0%</span></div>
+                <div class="progress-track"><div class="progress-fill" id="charProgressFill" style="width:0%"></div></div>
+              </div>
             </div>
 
             <div class="card">
@@ -366,16 +427,14 @@
                 <h3>Danh sách Kho Nhân Vật (<span id="chrTotalCount">0</span>)</h3>
                 <button class="btn btn-ghost btn-sm" id="btnReloadChars" type="button">↻ Làm mới</button>
               </div>
-              <div class="form-row" style="margin-bottom:12px;">
-                <input type="text" id="chrSearch" placeholder="Tìm theo @tag, tên, mô tả..." />
-                <div class="btn-group">
-                  <select id="chrFilterGroup" style="width:auto;padding:8px 10px;">
-                    <option value="">Tất cả nhóm kịch bản</option>
-                  </select>
-                  <select id="chrFilterCategory" style="width:auto;padding:8px 10px;">
-                    <option value="">Tất cả phân loại</option>
-                  </select>
-                </div>
+              <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+                <input type="text" id="chrSearch" placeholder="Tìm theo @tag, tên, mô tả..." style="flex:1;min-width:200px;" />
+                <select id="chrFilterGroup" style="width:auto;min-width:150px;">
+                  <option value="">Tất cả nhóm kịch bản</option>
+                </select>
+                <select id="chrFilterCategory" style="width:auto;min-width:140px;">
+                  <option value="">Tất cả phân loại</option>
+                </select>
               </div>
               <div class="char-grid" id="chrGrid">
                 <div class="empty-state">Chưa có nhân vật nào trong kho.</div>
@@ -508,6 +567,10 @@
                 <button class="btn btn-secondary" id="btnSvSaveScript" type="button">💾 Lưu kịch bản đã nhập</button>
               </div>
             </form>
+            <div class="progress-box hidden" id="svProgressBox" style="margin-top:12px;">
+              <div class="progress-label"><span id="svProgressText">Đang xử lý...</span><span id="svProgressPct">0%</span></div>
+              <div class="progress-track"><div class="progress-fill" id="svProgressFill" style="width:0%"></div></div>
+            </div>
           </div>
 
           <!-- Khu vực Chờ người dùng duyệt kịch bản & Tạo Video -->
@@ -526,6 +589,1357 @@
             </div>
 
             <div id="svEpisodesContainer" style="display:flex;flex-direction:column;gap:18px;"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4d: KIẾN THỨC (SKILL & CHỦ ĐỀ) -->
+        <section class="tab-panel" id="tab-knowledge">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <h3>Chọn Skill &amp; Chủ đề</h3>
+                <div class="btn-group">
+                  <button class="btn btn-ghost btn-sm" id="btnKnwReloadSkills" type="button">↻ Tải lại</button>
+                  <button class="btn btn-secondary btn-sm" id="btnKnwNewSkill" type="button">+ Thêm Skill</button>
+                </div>
+              </div>
+              <div class="param-bar-knowledge">
+                <div>
+                  <div class="form-group">
+                    <label>Skill trong <code>data/skill</code> (chọn 1 hoặc nhiều)</label>
+                    <div class="tag-picker" id="knwSkillPicker" style="max-height:175px;overflow-y:auto;">
+                      <span class="muted">Đang tải danh sách skill...</span>
+                    </div>
+                    <div class="muted hidden" id="knwSkillSummary" style="margin-top:8px;padding:8px 10px;background:var(--bg-input);border-radius:8px;border:1px solid var(--border);font-size:12px;"></div>
+                  </div>
+                </div>
+
+                <form id="knowledgeForm">
+                  <div class="form-group">
+                    <label for="knwTopic">Chủ đề cần áp dụng</label>
+                    <input type="text" id="knwTopic" required placeholder="Ví dụ: Không thể nói, hoặc Giải thích Docker..." />
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="knwAspect">Tỉ lệ Video</label>
+                      <select id="knwAspect">
+                        <option value="9:16" selected>Dọc (9:16)</option>
+                        <option value="16:9">Ngang (16:9)</option>
+                        <option value="1:1">Vuông (1:1)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="knwDuration">Thời lượng (giây)</label>
+                      <select id="knwDuration">
+                        <option value="10">10 giây</option>
+                        <option value="30">30 giây</option>
+                        <option value="60" selected>60 giây</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="knwExtraNotes">Ghi chú / Yêu cầu bổ sung (tuỳ chọn)</label>
+                    <textarea id="knwExtraNotes" rows="2" placeholder="Ví dụ: Giọng đọc tiếng Việt nam, phụ đề ngắt cụm theo từng ý, câu hỏi kết gợi bình luận..."></textarea>
+                  </div>
+                  <div class="btn-group">
+                    <button class="btn btn-primary" id="btnKnwGenerate" type="submit" style="flex:1;">✨ Tạo Kịch Bản / Nội Dung</button>
+                    <button class="btn btn-secondary" id="btnKnwGenVideo" type="button" style="flex:1;">🎬 Tạo Video từ Skill</button>
+                  </div>
+                </form>
+                <div class="progress-box hidden" id="knwProgressBox" style="grid-column:1 / -1;margin-top:4px;">
+                  <div class="progress-label"><span id="knwProgressText">Đang xử lý...</span><span id="knwProgressPct">0%</span></div>
+                  <div class="progress-track"><div class="progress-fill" id="knwProgressFill" style="width:0%"></div></div>
+                </div>
+
+                <div>
+                  <div class="card-header" style="margin-bottom:8px;">
+                    <h3 style="font-size:14px;">Lịch sử đã tạo</h3>
+                  </div>
+                  <div id="knwHistoryList" class="voice-list" style="max-height:210px;">
+                    <div class="empty-state">Chưa có bài nào được lưu.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="display:flex;flex-direction:column;">
+              <div class="card-header">
+                <h3>Kết quả áp dụng Skill</h3>
+                <div class="btn-group">
+                  <button class="btn btn-ghost btn-sm" id="btnKnwCopy" type="button">📋 Sao chép</button>
+                  <button class="btn btn-secondary btn-sm" id="btnKnwToChat" type="button">💬 Mở ở Chat AI</button>
+                  <button class="btn btn-primary btn-sm" id="btnKnwToScript" type="button">🎞️ Gửi sang Video Kịch Bản</button>
+                </div>
+              </div>
+              <div id="knwVideoStage" class="hidden" style="margin-bottom:12px;"></div>
+              <pre class="log-box" id="knwOutputBox" style="flex:1;min-height:360px;height:auto;font-family:inherit;font-size:14px;line-height:1.6;">Chọn 1 hoặc nhiều Skill ở trên, nhập Chủ đề và bấm "Tạo Kịch Bản / Nội Dung" hoặc "Tạo Video từ Skill"...</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4e: SẢN XUẤT HÀNG LOẠT & CLONE VIDEO -->
+        <section class="tab-panel" id="tab-batch">
+          <div class="stack-layout">
+            <!-- 1. Clone Video & Thông số hàng loạt -->
+            <div class="card">
+              <div class="card-header">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <h3>🏭 Cấu hình Sản xuất hàng loạt &amp; Clone Video</h3>
+                  <span class="badge badge-java" id="batchModeBadge">🎬 Chế độ: Tự động Clone theo Video</span>
+                </div>
+                <div class="btn-group">
+                  <button class="btn btn-secondary btn-sm" id="btnToggleAffiliateMode" type="button">🛒 Tạo Affiliate: TẮT</button>
+                  <button class="btn btn-secondary btn-sm" id="btnBatchSaveHistory" type="button">💾 Lưu phiên</button>
+                  <button class="btn btn-ghost btn-sm" id="btnBatchResetAll" type="button">🧹 Tạo phiên mới</button>
+                </div>
+              </div>
+
+              <!-- Clone Video -->
+              <div class="batch-clone-box">
+                <div class="form-row" style="align-items:end;">
+                  <div class="form-group" style="flex:2;">
+                    <label for="batchCloneUrl">Clone Video (Link Facebook Reel / YouTube Short)</label>
+                    <input type="text" id="batchCloneUrl" placeholder="Dán link FB Reel hoặc YouTube Short (vd: https://youtube.com/shorts/...)" />
+                  </div>
+                  <div class="form-group" style="flex:1;">
+                    <label for="batchCloneFile">Hoặc Upload file MP4 mẫu</label>
+                    <input type="file" id="batchCloneFile" accept="video/mp4,video/webm,video/quicktime" />
+                  </div>
+                  <div class="form-group" style="flex:1.2;">
+                    <label for="batchCloneNotes">Ghi chú thêm (tuỳ chọn)</label>
+                    <input type="text" id="batchCloneNotes" placeholder="Ví dụ: Giữ nhịp cắt nhanh, CTA chốt đơn..." />
+                  </div>
+                  <div class="form-group" style="flex:0 0 auto;">
+                    <button class="btn btn-primary" id="btnBatchAnalyzeClone" type="button" style="white-space:nowrap;">🔍 Phân tích Clone</button>
+                  </div>
+                </div>
+                <div id="batchCloneResultBox" class="hidden" style="margin-top:10px;padding:12px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <strong style="font-size:13px;">📋 Mẫu Clone đã trích xuất (có thể chỉnh sửa)</strong>
+                    <span class="badge badge-ok" id="batchCloneMetaBadge">Sẵn sàng</span>
+                  </div>
+                  <div class="form-row">
+                    <div class="form-group">
+                      <label for="batchCloneHook">Hook 3s đầu</label>
+                      <input type="text" id="batchCloneHook" />
+                    </div>
+                    <div class="form-group">
+                      <label for="batchCloneStyle">Phong cách &amp; Nhịp dựng</label>
+                      <input type="text" id="batchCloneStyle" />
+                    </div>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="batchCloneTemplate">Công thức Clone áp dụng cho danh sách sản phẩm</label>
+                    <textarea id="batchCloneTemplate" rows="2"></textarea>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Thông số sản xuất hàng ngang -->
+              <div class="batch-params-grid" style="margin-top:14px;">
+                <div class="form-group">
+                  <label for="batchRenderMode">Chế độ tạo Video</label>
+                  <select id="batchRenderMode">
+                    <option value="muse_video" selected>🎬 Video Chuyển Động Gốc Muse AI (Tự động)</option>
+                    <option value="storyboard">🖼️ Muse AI: Ảnh Phân Cảnh Pan/Zoom + Giọng TV (Storyboard)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchAspect">Tỉ lệ khung hình</label>
+                  <select id="batchAspect">
+                    <option value="9:16" selected>Dọc (9:16 - Reels/Shorts)</option>
+                    <option value="16:9">Ngang (16:9 - YouTube)</option>
+                    <option value="1:1">Vuông (1:1 - Feed)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchResolution">Độ phân giải</label>
+                  <select id="batchResolution">
+                    <option value="720p">720p (HD)</option>
+                    <option value="1080p" selected>1080p (Full HD)</option>
+                    <option value="1440p">1440p (2K)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchVoiceGender">Giọng nói Nam / Nữ</label>
+                  <select id="batchVoiceGender">
+                    <option value="female" selected>👩 Giọng Nữ (Tiếng Việt)</option>
+                    <option value="male">👨 Giọng Nam (Tiếng Việt)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchVoiceSelect">Giọng đọc chi tiết</label>
+                  <select id="batchVoiceSelect">
+                    <option value="">Tự động theo giới tính</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="batchSceneCount">Số cảnh / video</label>
+                  <select id="batchSceneCount">
+                    <option value="3">3 cảnh</option>
+                    <option value="4" selected>4 cảnh</option>
+                    <option value="5">5 cảnh</option>
+                    <option value="6">6 cảnh</option>
+                  </select>
+                </div>
+                <div class="form-group aff-only hidden" id="batchAffStyleWrap">
+                  <label for="batchAffStyle">Phong cách kịch bản Affiliate</label>
+                  <select id="batchAffStyle">
+                    <option value="review" selected>⭐ Review chân thực (Trải nghiệm)</option>
+                    <option value="unboxing">📦 Mở hộp / Unboxing</option>
+                    <option value="flash_sale">🔥 Săn Deal / Flash Sale</option>
+                    <option value="pain_solution">💡 Giải quyết nỗi đau → Giải pháp</option>
+                    <option value="before_after">⚡ So sánh Trước - Sau</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Tùy chọn Render -->
+              <div class="btn-group" style="margin-top:12px;flex-wrap:wrap;gap:14px;align-items:center;">
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="batchBurnSub" checked />
+                  <span>Ghi đè phụ đề tiếng Việt lên video (Burn-in)</span>
+                </label>
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="batchUseCloneKeyframes" checked />
+                  <span>🖼️ Bám sát khung hình gốc (Keyframe)</span>
+                </label>
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="batchKeepOrigAudio" />
+                  <span>🎵 Giữ nhạc từ video gốc</span>
+                </label>
+                <select id="batchOrigAudioMode" style="width:auto;padding:5px 10px;font-size:12px;">
+                  <option value="mix" selected>Trộn làm nhạc nền nhẹ (25%)</option>
+                  <option value="replace">Thay thế 100% âm thanh gốc</option>
+                </select>
+                <label class="checkbox-row aff-only hidden" style="margin:0;">
+                  <input type="checkbox" id="batchShowBadge" checked />
+                  <span>Hiển thị Badge Giá Sale / CTA góc trên</span>
+                </label>
+                <label class="checkbox-row aff-only hidden" style="margin:0;">
+                  <input type="checkbox" id="batchOverlayProd" checked />
+                  <span>Chèn ảnh sản phẩm thật ở cảnh chốt CTA</span>
+                </label>
+              </div>
+
+              <!-- Nhân vật & Bối cảnh -->
+              <div class="form-row" style="margin-top:12px;">
+                <div class="form-group">
+                  <label for="batchCharMode">Ảnh nhân vật (Kho / Tự động)</label>
+                  <select id="batchCharMode">
+                    <option value="auto" selected>✨ Tự động (AI tự sinh nhân vật phù hợp)</option>
+                    <option value="vault">🎭 Chọn từ Kho Nhân Vật (@tag)</option>
+                  </select>
+                  <div class="tag-picker hidden" id="batchCharPicker" style="margin-top:8px;max-height:110px;overflow-y:auto;">
+                    <span class="muted">Đang tải Kho Nhân Vật...</span>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="batchBgMode">Ảnh bối cảnh (Tự chọn / Tự động)</label>
+                  <select id="batchBgMode">
+                    <option value="auto" selected>✨ Tự động (AI tự chọn bối cảnh đẹp)</option>
+                    <option value="custom">🖼️ Tự chọn (Upload ảnh bối cảnh / nhập mô tả)</option>
+                  </select>
+                  <div id="batchBgCustomBox" class="hidden" style="margin-top:8px;">
+                    <div class="form-row">
+                      <input type="file" id="batchBgFile" accept="image/*" />
+                      <input type="text" id="batchBgDesc" placeholder="Mô tả bối cảnh (vd: Phòng khách hiện đại ánh sáng ấm...)" />
+                    </div>
+                    <div id="batchBgPreview" class="muted" style="margin-top:4px;font-size:12px;"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2A. Chế độ mặc định: Tự động Clone hàng loạt theo Video (khi chưa kích Tạo Affiliate) -->
+            <div class="card clone-only" id="batchCloneRunCard">
+              <div class="card-header">
+                <h3>🎬 Tự động Clone hàng loạt theo Video</h3>
+                <span class="muted" style="font-size:12px;">Bấm "🛒 Tạo Affiliate" ở trên nếu muốn chạy theo Danh sách Sản phẩm Affiliate</span>
+              </div>
+              <div class="form-row" style="align-items:end;">
+                <div class="form-group" style="flex:0 0 210px;">
+                  <label for="batchCloneCount">Số lượng video nhân bản</label>
+                  <select id="batchCloneCount">
+                    <option value="1">1 video</option>
+                    <option value="3" selected>3 biến thể video</option>
+                    <option value="5">5 biến thể video</option>
+                    <option value="10">10 biến thể video</option>
+                  </select>
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label for="batchCloneVariantNotes">Chủ đề / Hướng biến thể thêm (tuỳ chọn)</label>
+                  <input type="text" id="batchCloneVariantNotes" placeholder="Ví dụ: Mỗi biến thể đổi 1 hook mở đầu khác nhau, giữ nhịp nhanh kịch tính..." />
+                </div>
+              </div>
+              <div class="btn-group" style="margin-top:12px;flex-wrap:wrap;">
+                <button class="btn btn-secondary" id="btnClonePlanAll" type="button">📝 Lên kịch bản Clone (Duyệt/Sửa)</button>
+                <button class="btn btn-primary" id="btnCloneRunAuto" type="button">🚀 Chạy tự động Clone hàng loạt</button>
+                <button class="btn btn-danger hidden" id="btnClonePause" type="button">⏸ Tạm dừng</button>
+              </div>
+            </div>
+
+            <!-- 2B. Danh sách sản phẩm Affiliate & Điều khiển hàng loạt (chỉ hiện khi kích Tạo Affiliate) -->
+            <div class="card aff-only hidden" id="batchAffiliateCard">
+              <div class="card-header">
+                <h3>📦 Danh sách Sản phẩm Affiliate (<span id="batchQueueCount">0</span>)</h3>
+                <div class="btn-group">
+                  <a class="btn btn-ghost btn-sm" href="/api/batch/sample-csv" download="affiliate-products-sample.csv">⬇ Tải CSV mẫu</a>
+                  <label class="btn btn-secondary btn-sm" style="margin:0;cursor:pointer;">
+                    📄 Import CSV
+                    <input type="file" id="batchCsvFile" accept=".csv,text/csv" style="display:none;" />
+                  </label>
+                  <button class="btn btn-secondary btn-sm" id="btnBatchToggleBulk" type="button">📥 Nhập nhanh nhiều dòng</button>
+                </div>
+              </div>
+
+              <div class="form-row" style="align-items:end;">
+                <div class="form-group" style="flex:2;">
+                  <label for="batchProdLink">Link Affiliate (Shopee / TikTok / Lazada)</label>
+                  <input type="text" id="batchProdLink" placeholder="Dán link sản phẩm để lấy nhanh hoặc gắn comment ghim..." />
+                </div>
+                <div class="form-group" style="flex:0 0 auto;">
+                  <button class="btn btn-secondary" id="btnBatchFetchLink" type="button" style="white-space:nowrap;">🔗 Lấy từ Link</button>
+                </div>
+                <div class="form-group" style="flex:1.4;">
+                  <label for="batchProdName">Tên sản phẩm</label>
+                  <input type="text" id="batchProdName" placeholder="Ví dụ: Máy ép chậm mini Kalite" />
+                </div>
+                <div class="form-group" style="flex:1.8;">
+                  <label for="batchProdDesc">Mô tả / Điểm nổi bật (USP)</label>
+                  <input type="text" id="batchProdDesc" placeholder="Ví dụ: Ép kiệt bã 98%, nhỏ gọn dễ rửa..." />
+                </div>
+              </div>
+              <div class="form-row" style="align-items:end;margin-top:8px;">
+                <div class="form-group">
+                  <label for="batchProdOrigPrice">Giá gốc</label>
+                  <input type="text" id="batchProdOrigPrice" placeholder="VD: 1.290k" />
+                </div>
+                <div class="form-group">
+                  <label for="batchProdSalePrice">Giá Sale</label>
+                  <input type="text" id="batchProdSalePrice" placeholder="VD: 790k" />
+                </div>
+                <div class="form-group">
+                  <label for="batchProdDiscount">% Giảm / Voucher</label>
+                  <input type="text" id="batchProdDiscount" placeholder="VD: -39%" />
+                </div>
+                <div class="form-group">
+                  <label for="batchProdCta">CTA chốt đơn</label>
+                  <input type="text" id="batchProdCta" value="Bấm giỏ hàng góc trái" />
+                </div>
+                <div class="form-group">
+                  <label for="batchProdImgFile">Ảnh sản phẩm thật</label>
+                  <input type="file" id="batchProdImgFile" accept="image/*" />
+                </div>
+                <div class="form-group" style="flex:0 0 auto;">
+                  <button class="btn btn-primary" id="btnBatchAddProduct" type="button">+ Thêm vào hàng đợi</button>
+                </div>
+              </div>
+
+              <div id="batchBulkImportBox" class="hidden" style="margin-top:10px;padding:12px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);">
+                <label for="batchBulkText">Dán danh sách nhiều sản phẩm (mỗi dòng 1 sản phẩm: <code>Tên sản phẩm | Mô tả USP</code>)</label>
+                <textarea id="batchBulkText" rows="4" placeholder="Nồi chiên không dầu Lock&Lock | Dung tích 5.5L, giảm 80% dầu mỡ&#10;Bàn chải điện Philips | Sóng âm làm sạch sâu, pin 14 ngày"></textarea>
+                <div style="margin-top:8px;display:flex;justify-content:flex-end;gap:8px;">
+                  <button class="btn btn-primary btn-sm" id="btnBatchApplyBulk" type="button">✓ Nạp vào danh sách</button>
+                </div>
+              </div>
+
+              <div class="btn-group" style="margin-top:14px;flex-wrap:wrap;">
+                <button class="btn btn-secondary" id="btnBatchPlanAll" type="button">📝 Lên kịch bản hàng loạt (Duyệt/Sửa)</button>
+                <button class="btn btn-primary" id="btnBatchRunAuto" type="button">🚀 Chạy tự động toàn bộ (Auto Queue)</button>
+                <button class="btn btn-danger hidden" id="btnBatchPause" type="button">⏸ Tạm dừng</button>
+              </div>
+            </div>
+
+            <!-- 3. Kết quả & Hàng đợi chi tiết bên dưới -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3>🎬 Hàng đợi &amp; Kết quả (<span id="batchQueueCountMirror">0</span>)</h3>
+                  <div class="btn-group" id="batchStatusSummary" style="margin-top:6px;gap:6px;flex-wrap:wrap;"></div>
+                </div>
+                <div class="btn-group">
+                  <button class="btn btn-primary btn-sm aff-only hidden" id="btnBatchExportZip" type="button">📦 Tải gói ZIP Affiliate</button>
+                  <select id="batchStatusFilter" style="width:auto;padding:6px 10px;font-size:12px;">
+                    <option value="">Tất cả trạng thái</option>
+                    <option value="pending">⏳ Chờ xử lý</option>
+                    <option value="planned">📝 Đã lên kịch bản</option>
+                    <option value="rendering">🎬 Đang dựng video</option>
+                    <option value="completed">✅ Hoàn tất</option>
+                    <option value="error">❌ Lỗi</option>
+                  </select>
+                </div>
+              </div>
+              <div class="progress-box hidden" id="batchProgressBox" style="margin-bottom:12px;">
+                <div class="progress-label">
+                  <span id="batchProgressText">Đang xử lý...</span>
+                  <span id="batchProgressPct">0%</span>
+                </div>
+                <div class="progress-track">
+                  <div class="progress-fill" id="batchProgressFill" style="width:0%"></div>
+                </div>
+              </div>
+              <div id="batchQueueList" class="batch-queue-list">
+                <div class="empty-state">Chưa có mục nào trong hàng đợi. Hãy chạy Clone Video hoặc bật Tạo Affiliate để thêm sản phẩm.</div>
+              </div>
+
+              <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px;">
+                <div class="card-header" style="margin-bottom:8px;">
+                  <h3 style="font-size:15px;">🗂️ Lịch sử Sản xuất hàng loạt đã lưu</h3>
+                </div>
+                <div id="batchHistoryList" class="voice-list" style="max-height:200px;">
+                  <div class="empty-state">Chưa có phiên sản xuất hàng loạt nào được lưu.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== XƯỞNG AFFILIATE AI (6 TAB CON) ==================== -->
+        <!-- AFF TAB 1: TẠO VIDEO BÁN HÀNG -->
+        <section class="tab-panel" id="tab-aff-sales">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <h3>1. Nhập Sản phẩm &amp; Soi thiết kế từng màu (Muse Vision)</h3>
+                <span class="badge badge-ok" id="affProdCacheBadge">Soi 1 lần · Lưu cache miễn phí</span>
+              </div>
+              <div class="form-row" style="align-items:end;">
+                <div class="form-group" style="flex:2;">
+                  <label for="affProdUrl">Dán Link TikTok Shop / Shopee</label>
+                  <input type="text" id="affProdUrl" placeholder="https://shopee.vn/... hoặc https://shop.tiktok.com/..." />
+                </div>
+                <div class="form-group" style="flex:1.3;">
+                  <label for="affProdName">Tên sản phẩm</label>
+                  <input type="text" id="affProdName" placeholder="Tự động điền khi bóc link hoặc tự nhập..." />
+                </div>
+                <div class="form-group" style="flex:0.8;">
+                  <label for="affProdPrice">Giá bán</label>
+                  <input type="text" id="affProdPrice" placeholder="VD: 199k" />
+                </div>
+                <div class="form-group" style="flex:0.8;">
+                  <label for="affProdSold">Lượt bán</label>
+                  <input type="text" id="affProdSold" placeholder="VD: 12.5k" />
+                </div>
+              </div>
+              <div class="form-row" style="margin-top:8px;">
+                <div class="form-group" style="flex:1;">
+                  <label for="affProdSizes">Phân loại Size</label>
+                  <input type="text" id="affProdSizes" placeholder="S, M, L, XL hoặc FreeSize" />
+                </div>
+                <div class="form-group" style="flex:2;">
+                  <label for="affProdDesc">Mô tả sản phẩm / Chất liệu / USP</label>
+                  <input type="text" id="affProdDesc" placeholder="Áo thun cotton 250gsm, hình in sắc nét mặt trước..." />
+                </div>
+              </div>
+
+              <!-- Thêm từng ảnh phân loại màu -->
+              <div style="margin-top:10px;padding:12px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);">
+                <div class="form-row" style="align-items:end;">
+                  <div class="form-group" style="flex:1;">
+                    <label for="affColorName">Tên phân loại màu</label>
+                    <input type="text" id="affColorName" placeholder="VD: Đen in 3 ngôi sao / Trắng logo ngực" />
+                  </div>
+                  <div class="form-group" style="flex:1.5;">
+                    <label for="affColorFile">Upload ảnh thật của màu này (để AI soi từng hình in/chi tiết)</label>
+                    <input type="file" id="affColorFile" accept="image/*" />
+                  </div>
+                  <div class="form-group" style="flex:0 0 auto;">
+                    <button class="btn btn-secondary" id="btnAffAddColor" type="button">+ Thêm phân loại màu</button>
+                  </div>
+                </div>
+                <div id="affColorsList" class="char-grid" style="margin-top:10px;"></div>
+              </div>
+
+              <div class="btn-group" style="margin-top:12px;flex-wrap:wrap;">
+                <button class="btn btn-primary" id="btnAffInspectProduct" type="button">🔍 Bóc Link &amp; AI Soi kỹ từng màu</button>
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="affForceReinspect" />
+                  <span>Soi lại từ đầu (bỏ qua cache)</span>
+                </label>
+              </div>
+              <div id="affSavedProductsRow" style="margin-top:12px;">
+                <label class="muted" style="font-size:12px;display:block;margin-bottom:6px;">Kho Sản phẩm đã soi (chọn nhiều để chạy hàng loạt):</label>
+                <div class="tag-picker" id="affSavedProductsPicker"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>2. Chọn Dạng Video (39 dạng chuẩn + AI sáng tạo) &amp; KOC · Thông số</h3>
+                <button class="btn btn-secondary btn-sm" id="btnAffAiCustomFormat" type="button">🧠 AI Sáng tạo dạng Video MỚI</button>
+              </div>
+              <div class="batch-params-grid">
+                <div class="form-group">
+                  <label for="affSalesFormatGroup">Nhóm dạng video</label>
+                  <select id="affSalesFormatGroup">
+                    <option value="">✨ AI tự chọn dạng hợp nhất</option>
+                    <option value="koc_camera">🗣️ 1. KOC nói trước camera (13 dạng)</option>
+                    <option value="koc_trend">🎵 2. KOC không lời + nhạc trend (13 dạng)</option>
+                    <option value="product_hand">📦 3. Chỉ sản phẩm / bàn tay (13 dạng)</option>
+                    <option value="custom_ai">🧠 Dạng MỚI do AI sáng tạo</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affSalesFormatSelect">Dạng video cụ thể</label>
+                  <select id="affSalesFormatSelect">
+                    <option value="auto">✨ Tự động chọn hợp nhất với SP</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affSalesDuration">Độ dài video</label>
+                  <select id="affSalesDuration">
+                    <option value="6">⏱️ Clip ngắn 6 giây</option>
+                    <option value="8">⏱️ Clip ngắn 8 giây</option>
+                    <option value="10" selected>⏱️ Chuẩn 10 giây (2 cảnh)</option>
+                    <option value="15">🛒 Bán hàng 15 giây (3 cảnh)</option>
+                    <option value="20">🛒 Bán hàng chi tiết 20 giây (4 cảnh)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affSalesAspect">Tỉ lệ khung hình</label>
+                  <select id="affSalesAspect">
+                    <option value="9:16" selected>Dọc (9:16 - TikTok/Reels)</option>
+                    <option value="16:9">Ngang (16:9 - YouTube)</option>
+                    <option value="1:1">Vuông (1:1)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affSalesResolution">Độ phân giải xuất</label>
+                  <select id="affSalesResolution">
+                    <option value="720p">720p (HD)</option>
+                    <option value="1080p" selected>1080p (Full HD)</option>
+                    <option value="1440p">1440p (2K)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affSalesMusicSelect">Nhạc trend lồng ghép</label>
+                  <select id="affSalesMusicSelect">
+                    <option value="">🔇 Không chèn nhạc nền</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row" style="margin-top:12px;">
+                <div class="form-group" style="flex:1.2;">
+                  <label>Chọn KOC (có thể chọn nhiều KOC để chạy Hàng loạt Nhiều SP × Nhiều KOC)</label>
+                  <div class="tag-picker" id="affSalesKocPicker">
+                    <span class="muted">Đang tải KOC... (nếu chưa chọn, chế độ A-Z sẽ tự thiết kế KOC)</span>
+                  </div>
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label for="affSalesCustomPrompt">Yêu cầu / Bối cảnh thêm (tuỳ chọn)</label>
+                  <input type="text" id="affSalesCustomPrompt" placeholder="VD: Bối cảnh quán cafe Hà Nội, nhấn mạnh chống nhăn..." />
+                  <label class="checkbox-row" style="margin-top:8px;">
+                    <input type="checkbox" id="affSalesBurnSub" checked />
+                    <span>Ghi đè phụ đề tiếng Việt &amp; Đồng bộ giọng nói KOC</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="btn-group" style="margin-top:14px;flex-wrap:wrap;">
+                <button class="btn btn-secondary" id="btnAffSalesPlan" type="button">📝 Lên Kịch Bản Duyệt / Sửa từng cảnh</button>
+                <button class="btn btn-primary" id="btnAffSalesSubmitAZ" type="button">🚀 Chạy A-Z &amp; Hàng Loạt (Đa luồng SSE)</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="affSalesReviewCard">
+              <div class="card-header">
+                <h3>3. Duyệt &amp; Chỉnh sửa từng cảnh trước khi Render</h3>
+                <button class="btn btn-primary btn-sm" id="btnAffSalesRenderReviewed" type="button">🎬 Đẩy kịch bản này vào Hàng đợi Render</button>
+              </div>
+              <div id="affSalesScenesReview" class="batch-scene-grid"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- AFF TAB 2: NHẢY THEO TREND -->
+        <section class="tab-panel" id="tab-aff-dance">
+          <div class="stack-layout">
+            <!-- CARD 1: WATCHLIST & DAILY CRON -->
+            <div class="card">
+              <div class="card-header">
+                <h3>📡 Theo dõi Kênh / Hashtag Nhảy Hot (Cron quét mỗi ngày miễn phí · Lọc trùng)</h3>
+                <button class="btn btn-secondary btn-sm" id="btnAffDanceRunCron" type="button">⚡ Quét tất cả kênh ngay</button>
+              </div>
+              <div class="form-row" style="align-items:end;flex-wrap:wrap;gap:10px;">
+                <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0;">
+                  <label for="affDanceWlLabel">Tên kênh / Nhóm</label>
+                  <input type="text" id="affDanceWlLabel" placeholder="VD: Kênh Nhảy Trend VN" />
+                </div>
+                <div class="form-group" style="flex:2;min-width:220px;margin-bottom:0;">
+                  <label for="affDanceWlQuery">Link kênh TikTok/FB/YT hoặc Từ khóa / #Hashtag</label>
+                  <input type="text" id="affDanceWlQuery" placeholder="https://www.tiktok.com/@... hoặc #nhaytrendvietnam" />
+                </div>
+                <div class="form-group" style="flex:0 0 auto;margin-bottom:0;">
+                  <label class="checkbox-row" style="margin-bottom:6px;">
+                    <input type="checkbox" id="affDanceWlDaily" checked />
+                    <span>Quét tự động hằng ngày</span>
+                  </label>
+                  <label class="checkbox-row">
+                    <input type="checkbox" id="affDanceWlAutoScreen" checked />
+                    <span>Tự soi Muse Vision</span>
+                  </label>
+                </div>
+                <div class="form-group" style="flex:0 0 auto;margin-bottom:0;">
+                  <button class="btn btn-primary btn-sm" id="btnAffDanceWlAdd" type="button">+ Theo dõi kênh</button>
+                </div>
+              </div>
+              <div id="affDanceCronStatus" class="muted" style="font-size:12px;margin-top:10px;">Đang đồng bộ danh sách theo dõi...</div>
+              <div id="affDanceWatchlist" class="tag-picker" style="margin-top:8px;"></div>
+            </div>
+
+            <!-- CARD 2: QUET NHANH & VISION SCREENING & KHO MAU -->
+            <div class="card">
+              <div class="card-header">
+                <h3>🏃 Kho Video Nhảy Mẫu (Muse Vision Đếm 1–3 Người &amp; Chấm Điểm · Chọn tối đa 12 mẫu)</h3>
+                <div class="btn-group">
+                  <label class="checkbox-row" style="margin:0 8px 0 0;font-size:12px;">
+                    <input type="checkbox" id="affDanceFilterPassed" />
+                    <span>Chỉ hiện mẫu đạt chuẩn (&ge;60đ)</span>
+                  </label>
+                  <button class="btn btn-ghost btn-sm" id="btnAffDanceClearCatalog" type="button">🗑 Xóa kho mẫu</button>
+                </div>
+              </div>
+              <div class="form-row" style="align-items:end;flex-wrap:wrap;gap:10px;">
+                <div class="form-group" style="flex:2;min-width:220px;margin-bottom:0;">
+                  <label for="affDanceQuery">Quét nhanh theo từ khóa / #Hashtag / Link kênh (yt-dlp miễn phí)</label>
+                  <input type="text" id="affDanceQuery" value="nhảy trend tiktok việt nam" placeholder="VD: nhảy trend tiktok việt nam, hoặc dán link kênh/playlist..." />
+                </div>
+                <div class="form-group" style="flex:0 0 auto;margin-bottom:0;">
+                  <label class="checkbox-row" style="margin-bottom:8px;">
+                    <input type="checkbox" id="affDanceAutoScreen" checked />
+                    <span>AI Vision chấm điểm &amp; đếm người</span>
+                  </label>
+                  <button class="btn btn-primary" id="btnAffDanceScan" type="button">🔍 Quét Video Nhảy Hot</button>
+                </div>
+              </div>
+              <div class="form-row" style="margin-top:12px;align-items:end;flex-wrap:wrap;gap:10px;">
+                <div class="form-group" style="flex:2;min-width:240px;margin-bottom:0;">
+                  <label for="affDanceManualUrls">Hoặc dán trực tiếp tối đa 12 link video nhảy mẫu (mỗi dòng 1 link TikTok/FB Reel/YT Short)</label>
+                  <textarea id="affDanceManualUrls" rows="2" placeholder="https://www.facebook.com/reel/...&#10;https://youtube.com/shorts/..."></textarea>
+                </div>
+                <div class="form-group" style="flex:0 0 auto;margin-bottom:0;">
+                  <button class="btn btn-secondary btn-sm" id="btnAffDanceScreenManual" type="button">🧠 Soi Vision link vừa dán</button>
+                </div>
+              </div>
+              <div id="affDanceResultsGrid" class="char-grid" style="margin-top:14px;"></div>
+            </div>
+
+            <!-- CARD 3: GHEP 1-3 KOC + MAU AO SAN PHAM + X-FADE + AUDIO -->
+            <div class="card">
+              <div class="card-header">
+                <h3>⚙️ Ghép 1–3 KOC · Đúng màu từng phân loại · Xoay vòng 12 bối cảnh · Mượt tới 60s</h3>
+                <span class="badge badge-java" id="affDanceSelectedCount">Đã chọn: 0 / 12 mẫu</span>
+              </div>
+              <div class="batch-params-grid" style="margin-top:6px;">
+                <div class="form-group">
+                  <label for="affDanceProduct">Sản phẩm KOC mặc/cầm</label>
+                  <select id="affDanceProduct"><option value="">Không gắn sản phẩm</option></select>
+                </div>
+                <div class="form-group">
+                  <label for="affDancePersons">Số người nhảy (1–3 KOC)</label>
+                  <select id="affDancePersons">
+                    <option value="auto" selected>🤖 Tự khớp số người AI đếm từ mẫu (1–3)</option>
+                    <option value="1">1 KOC (Solo)</option>
+                    <option value="2">2 KOC (Nhảy đôi · 2 màu áo)</option>
+                    <option value="3">3 KOC (Nhóm 3 · 3 màu áo)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affDanceDur">Độ dài video (nối xfade mượt tới 60s)</label>
+                  <select id="affDanceDur">
+                    <option value="match_sample" selected>⏱ Tự khớp đúng độ dài video mẫu (tới 60s)</option>
+                    <option value="15">15 giây (cố định)</option>
+                    <option value="20">20 giây (cố định)</option>
+                    <option value="30">30 giây (nối mượt xfade)</option>
+                    <option value="45">45 giây (nối mượt xfade)</option>
+                    <option value="60">60 giây tối đa (nối mượt xfade)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="batch-params-grid" style="margin-top:12px;">
+                <div class="form-group">
+                  <label for="affDanceAudioMode">Âm thanh xuất video</label>
+                  <select id="affDanceAudioMode">
+                    <option value="original" selected>🔊 Giữ 100% nhạc gốc video mẫu</option>
+                    <option value="trend_music">🎵 Đổi sang nhạc thương mại (Kho Nhạc Trend)</option>
+                    <option value="mute">🔇 Bản sạch không nhạc (để remix sau)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affDanceMusicSelect">Chọn bài từ Kho Nhạc Trend (nếu đổi nhạc)</label>
+                  <select id="affDanceMusicSelect" disabled>
+                    <option value="">-- Đang dùng nhạc gốc video mẫu --</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affDanceCtaText">Badge Giá / CTA 4 giây cuối (tùy chọn)</label>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="checkbox" id="affDanceShowCta" title="Hiện badge CTA 4s cuối" />
+                    <input type="text" id="affDanceCtaText" placeholder="VD: Sale 149k · Bấm giỏ hàng góc trái" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-top:12px;">
+                <label>Phân loại màu sản phẩm sẽ gán lần lượt cho từng KOC (bấm để lọc màu):</label>
+                <div class="tag-picker" id="affDanceColorPicker">
+                  <span class="muted">Chọn sản phẩm phía trên để xem &amp; lọc từng màu sản phẩm.</span>
+                </div>
+              </div>
+
+              <div class="form-group" style="margin-top:12px;">
+                <label>Chọn KOC tham gia nhảy (tối đa 3 KOC — nếu chọn ít hơn số người nhảy, hệ thống tự điền KOC khác)</label>
+                <div class="tag-picker" id="affDanceKocPicker"></div>
+              </div>
+
+              <button class="btn btn-primary" id="btnAffDanceSubmit" type="button" style="margin-top:14px;">💃 Dựng Hàng Loạt Video Nhảy Trend (Đúng màu từng KOC · Nối mượt 60s)</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- AFF TAB 3: NHẠC TREND -->
+        <section class="tab-panel" id="tab-aff-music">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <h3>🎵 Thêm Nhạc Trend vào Kho (Lọc bản quyền thương mại · Cắt 15s/30s)</h3>
+              </div>
+              <div class="form-row" style="align-items:end;">
+                <div class="form-group" style="flex:1.4;">
+                  <label for="affMusTitle">Tên bài nhạc / Âm thanh trend</label>
+                  <input type="text" id="affMusTitle" placeholder="VD: Nhạc nền giật giật TikTok Trend" />
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label for="affMusRegion">Khu vực</label>
+                  <select id="affMusRegion">
+                    <option value="Việt Nam" selected>🇻🇳 Việt Nam</option>
+                    <option value="Quốc tế">🌏 Quốc tế / US-UK</option>
+                    <option value="Trung / Douyin">🎵 Douyin Trend</option>
+                  </select>
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label for="affMusCategory">Ngành hàng / Không khí</label>
+                  <input type="text" id="affMusCategory" value="Sôi động / Bán hàng" />
+                </div>
+                <div class="form-group" style="flex:0.9;">
+                  <label for="affMusTrim">Cắt đoạn điệp khúc</label>
+                  <select id="affMusTrim">
+                    <option value="0">Giữ nguyên độ dài</option>
+                    <option value="15" selected>Cắt 15 giây</option>
+                    <option value="30">Cắt 30 giây</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-row" style="align-items:end;margin-top:8px;">
+                <div class="form-group" style="flex:1.6;">
+                  <label for="affMusUrl">Trích âm thanh từ Link TikTok / YouTube</label>
+                  <input type="text" id="affMusUrl" placeholder="Dán link video có nhạc trend..." />
+                </div>
+                <div class="form-group" style="flex:1.2;">
+                  <label for="affMusFile">Hoặc Upload file MP3/WAV</label>
+                  <input type="file" id="affMusFile" accept="audio/*" />
+                </div>
+                <div class="form-group" style="flex:0 0 auto;">
+                  <label class="checkbox-row" style="margin-bottom:8px;">
+                    <input type="checkbox" id="affMusCommercial" checked />
+                    <span>✅ An toàn thương mại (Bán hàng/Ads)</span>
+                  </label>
+                  <button class="btn btn-primary" id="btnAffMusAdd" type="button">+ Lưu vào Kho Nhạc Trend</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>🎧 Kho Nhạc Trend &amp; Đổi nhạc tức thì (&lt; 2s) lên Video đã xuất</h3>
+              </div>
+              <div id="affMusicList" class="voice-list">
+                <div class="empty-state">Chưa có bài nhạc trend nào trong kho.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- AFF TAB 4: NHÂN VẬT KOC -->
+        <section class="tab-panel" id="tab-aff-koc">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <h3>👤 Tạo KOC Ảo người Việt (Theo kênh · Đa góc mặt &amp; Toàn thân · Giọng riêng)</h3>
+                <div class="btn-group">
+                  <button class="btn btn-secondary btn-sm" id="btnAffKocAutoDesign" type="button">🤖 AI Tự thiết kế KOC hợp ngành hàng</button>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="affKocChannel">Tên Kênh TikTok / Shopee</label>
+                  <input type="text" id="affKocChannel" value="Kênh Thời Trang 01" />
+                </div>
+                <div class="form-group">
+                  <label for="affKocName">Tên KOC</label>
+                  <input type="text" id="affKocName" placeholder="VD: Minh Anh, Bảo Nam..." />
+                </div>
+                <div class="form-group">
+                  <label for="affKocGender">Giới tính</label>
+                  <select id="affKocGender">
+                    <option value="female" selected>👩 Nữ</option>
+                    <option value="male">👨 Nam</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="affKocVoice">Giọng đọc TTS riêng của KOC</label>
+                  <select id="affKocVoice">
+                    <option value="">Tự động theo giới tính</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="affKocPersona">Mô tả ngoại hình, tuổi, kiểu tóc, thần thái &amp; Ngành hàng</label>
+                <textarea id="affKocPersona" rows="2" placeholder="VD: Chị gái 26 tuổi dịu dàng, tóc nâu ngang vai, da sáng tự nhiên, chuyên review đồ ngủ &amp; gia dụng..."></textarea>
+              </div>
+              <div class="form-row" style="align-items:center;">
+                <div class="form-group" style="flex:1.5;">
+                  <label for="affKocSampleFile">Upload 1 ảnh mẫu có sẵn (tuỳ chọn — bỏ trống để AI vẽ mới)</label>
+                  <input type="file" id="affKocSampleFile" accept="image/*" />
+                </div>
+                <div class="form-group" style="flex:1;">
+                  <label class="checkbox-row" style="margin-top:16px;">
+                    <input type="checkbox" id="affKocGenSheet" checked />
+                    <span>📸 Tự động sinh Character Sheet 3 góc (Chính diện / Nghiêng / Toàn thân)</span>
+                  </label>
+                </div>
+                <div class="form-group" style="flex:0 0 auto;">
+                  <button class="btn btn-primary" id="btnAffKocCreate" type="button">💾 Tạo &amp; Lưu KOC vào Kênh</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>📚 Thư viện KOC theo Kênh</h3>
+              </div>
+              <div id="affKocGrid" class="char-grid">
+                <div class="empty-state">Chưa có KOC nào được lưu.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- AFF TAB 5: VIDEO TỪ PROMPT -->
+        <section class="tab-panel" id="tab-aff-prompt">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <h3>✍️ Tạo hàng loạt Video từ Prompt (Mỗi dòng 1 video · A/B Testing nhanh)</h3>
+                <span class="badge badge-java" id="affPromptEstimate">Ước tính: 0 video</span>
+              </div>
+              <div class="batch-params-grid">
+                <div class="form-group">
+                  <label for="affPrmProduct">Dùng chung ảnh Sản phẩm</label>
+                  <select id="affPrmProduct"><option value="">Không chọn sản phẩm</option></select>
+                </div>
+                <div class="form-group">
+                  <label for="affPrmKoc">Dùng chung nhân vật KOC</label>
+                  <select id="affPrmKoc"><option value="">Không chọn KOC</option></select>
+                </div>
+                <div class="form-group">
+                  <label for="affPrmAspect">Tỉ lệ &amp; Độ dài</label>
+                  <div class="form-row">
+                    <select id="affPrmAspect"><option value="9:16" selected>9:16</option><option value="16:9">16:9</option><option value="1:1">1:1</option></select>
+                    <select id="affPrmDur"><option value="10" selected>10s</option><option value="15">15s</option><option value="20">20s</option></select>
+                  </div>
+                </div>
+              </div>
+              <div class="form-group" style="margin-top:12px;">
+                <label for="affPrmLines">Danh sách Prompt (mỗi dòng = 1 video riêng biệt, hỗ trợ biến <code>{product}</code> và <code>{koc}</code>)</label>
+                <textarea id="affPrmLines" rows="6" placeholder="KOC {koc} cầm {product} ngồi trong quán cafe sáng, cười tự nhiên quay cận chất liệu&#10;Cảnh cận bàn tay khui hộp {product} trên bàn gỗ trắng, ánh nắng dịu nhẹ&#10;{koc} mặc {product} xoay 360 độ trước gương toàn thân phòng ngủ"></textarea>
+              </div>
+              <button class="btn btn-primary" id="btnAffPromptDispatch" type="button">🚀 Đẩy toàn bộ Prompt vào Hàng đợi Render Đa luồng</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- AFF TAB 6: HÀNG ĐỢI & GIÁM SÁT (SSE REAL-TIME) -->
+        <section class="tab-panel" id="tab-aff-queue">
+          <div class="stack-layout">
+            <div class="card">
+              <div class="card-header">
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <h3>📊 Hàng đợi &amp; Giám sát Real-time (SSE · Checkpoint Retry)</h3>
+                  <span class="badge badge-ok" id="affSseBadge">🟢 SSE Connected</span>
+                </div>
+                <div class="btn-group">
+                  <button class="btn btn-secondary btn-sm" id="btnAffQueuePause" type="button">⏸ Tạm dừng</button>
+                  <button class="btn btn-primary btn-sm" id="btnAffQueueExportZip" type="button">📦 Tải ZIP hàng loạt</button>
+                  <button class="btn btn-danger btn-sm" id="btnAffQueueClear" type="button">🗑️ Xóa danh sách</button>
+                </div>
+              </div>
+              <div id="affQueueList" class="batch-queue-list">
+                <div class="empty-state">Chưa có job nào trong Xưởng Affiliate AI.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 4e: VIDEO DRAMA (3 BƯỚC) -->
+        <section class="tab-panel" id="tab-drama">
+          <div class="wizard-steps" id="drStepBar">
+            <button type="button" class="wizard-step active" data-step="1">1. Thiết lập</button>
+            <button type="button" class="wizard-step" data-step="2">2. Hướng Twist</button>
+            <button type="button" class="wizard-step" data-step="3">3. Sản xuất &amp; Ghép</button>
+          </div>
+          <div class="progress-box hidden" id="dramaProgressBox" style="margin-bottom:14px;">
+            <div class="progress-label"><span id="dramaProgressText">Đang xử lý Drama...</span><span id="dramaProgressPct">0%</span></div>
+            <div class="progress-track"><div class="progress-fill" id="dramaProgressFill" style="width:0%"></div></div>
+          </div>
+
+          <!-- Drama Bước 1: Thiết lập -->
+          <div class="card" id="drStep1">
+            <div class="card-header">
+              <h3>Bước 1: Thiết lập Drama</h3>
+              <button class="btn btn-secondary btn-sm" id="btnDrSuggestSetup" type="button">✨ AI gợi ý Thiết lập</button>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="drTitle">Tên phim Drama</label>
+                <input type="text" id="drTitle" placeholder="Ví dụ: Bữa Cơm Nguội Lúc 11 Giờ Đêm" />
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="drAspect">Tỉ lệ</label>
+                  <select id="drAspect">
+                    <option value="9:16" selected>Dọc (9:16)</option>
+                    <option value="16:9">Ngang (16:9)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="drDuration">Thời lượng</label>
+                  <select id="drDuration">
+                    <option value="30s">30 giây (3 cảnh)</option>
+                    <option value="1p" selected>1 phút (6 cảnh × 10s)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="drSetup">Bối cảnh &amp; Xung đột ban đầu</label>
+              <textarea id="drSetup" rows="3" placeholder="Mô tả nhân vật, mâu thuẫn chính hoặc bấm '✨ AI gợi ý Thiết lập'..."></textarea>
+            </div>
+            <div class="form-group">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <label style="margin:0;">Chọn nhân vật từ Kho Nhân Vật (tuỳ chọn)</label>
+                <button class="btn btn-secondary btn-sm" id="btnDrAddChar" type="button">+ Thêm nhân vật</button>
+              </div>
+              <div class="tag-picker" id="drTagPicker"></div>
+            </div>
+            <button class="btn btn-primary" id="btnDrToStep2" type="button">Tiếp tục → Bước 2: Hướng Twist</button>
+          </div>
+
+          <!-- Drama Bước 2: Hướng Twist -->
+          <div class="card hidden" id="drStep2">
+            <div class="card-header">
+              <h3>Bước 2: Chọn / Tinh chỉnh Hướng Twist</h3>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" onclick="window.__setDrStep(1)" type="button">← Quay lại Bước 1</button>
+                <button class="btn btn-secondary btn-sm" id="btnDrSuggestTwists" type="button">✨ AI đề xuất 4 Hướng Twist</button>
+              </div>
+            </div>
+            <div class="char-grid" id="drTwistOptions" style="margin-bottom:14px;">
+              <div class="empty-state">Bấm "✨ AI đề xuất 4 Hướng Twist" để AI tạo các cú lật mở bất ngờ.</div>
+            </div>
+            <div class="form-group">
+              <label for="drSelectedTwist">Nội dung Hướng Twist đã chọn (có thể sửa thêm)</label>
+              <textarea id="drSelectedTwist" rows="3" placeholder="Chọn 1 phương án phía trên hoặc tự viết cú Twist của bạn..."></textarea>
+            </div>
+            <button class="btn btn-primary" id="btnDrToStep3" type="button">✨ Tạo Kịch Bản 6 Cảnh &amp; Sang Bước 3</button>
+          </div>
+
+          <!-- Drama Bước 3: Sản xuất & Ghép -->
+          <div class="card hidden" id="drStep3">
+            <div class="card-header">
+              <h3>Bước 3: Sản xuất từng cảnh &amp; Ghép tập Drama</h3>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" onclick="window.__setDrStep(2)" type="button">← Quay lại Bước 2</button>
+                <button class="btn btn-ghost btn-sm" id="btnDrSrt" type="button">⬇ Tải .srt</button>
+                <button class="btn btn-secondary btn-sm" id="btnDrMerge" type="button">🎞️ Ghép tập (ffmpeg)</button>
+                <button class="btn btn-primary btn-sm" id="btnDrRenderAll" type="button">🎬 Tạo Video cả tập</button>
+              </div>
+            </div>
+            <div id="drMergedBox"></div>
+            <div class="char-grid" id="drCharsBox" style="margin-bottom:14px;"></div>
+            <div id="drScenesBox" style="display:flex;flex-direction:column;gap:12px;"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4f: HÀI THÚ NHÂN HÓA (3 BƯỚC) -->
+        <section class="tab-panel" id="tab-animal-comedy">
+          <div class="wizard-steps" id="acStepBar">
+            <button type="button" class="wizard-step active" data-step="1">1. Đúc thú &amp; Thiết lập</button>
+            <button type="button" class="wizard-step" data-step="2">2. Hướng hài</button>
+            <button type="button" class="wizard-step" data-step="3">3. Dựng cảnh &amp; Ghép phim</button>
+          </div>
+          <div class="progress-box hidden" id="acProgressBox" style="margin-bottom:14px;">
+            <div class="progress-label"><span id="acProgressText">Đang xử lý Hài Thú...</span><span id="acProgressPct">0%</span></div>
+            <div class="progress-track"><div class="progress-fill" id="acProgressFill" style="width:0%"></div></div>
+          </div>
+
+          <!-- Hài Thú Bước 1: Đúc thú và thiết lập -->
+          <div class="card" id="acStep1">
+            <div class="card-header">
+              <h3>Bước 1: Đúc Thú Nhân Hóa &amp; Thiết lập</h3>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" id="btnAcRandom" type="button">🎲 Random (AI)</button>
+                <button class="btn btn-secondary btn-sm" id="btnAcForge" type="button">✨ AI Đúc Thú &amp; Tạo Ảnh</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="acSpecies">Loài vật</label>
+                <input type="text" id="acSpecies" value="Mèo mướp" placeholder="Mèo mướp, Chó Corgi, Vịt vàng, Cáp-y-ba-ra..." />
+              </div>
+              <div class="form-group">
+                <label for="acRole">Nghề nghiệp / Vai trò</label>
+                <input type="text" id="acRole" value="Nhân viên văn phòng" placeholder="Sếp tổng, Shipper, Kế toán..." />
+              </div>
+              <div class="form-group">
+                <label for="acTrait">Tính cách hài hước</label>
+                <input type="text" id="acTrait" value="Hay cà khịa nhưng sợ deadline" placeholder="Lười biếng, sĩ diện, ngáo ngơ..." />
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label for="acAspect">Tỉ lệ khung hình</label>
+                <select id="acAspect">
+                  <option value="9:16" selected>Dọc (9:16)</option>
+                  <option value="16:9">Ngang (16:9)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="acDuration">Thời lượng</label>
+                <select id="acDuration">
+                  <option value="30s">30 giây (3 cảnh)</option>
+                  <option value="1p" selected>1 phút (6 cảnh × 10s)</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row" style="align-items:start;">
+              <div class="form-group">
+                <label for="acAnimalDesc">Hồ sơ Thú Nhân Hóa (AI đúc hoặc tự nhập)</label>
+                <textarea id="acAnimalDesc" rows="4" placeholder="Bấm '✨ AI Đúc Thú & Tạo Ảnh' để AI tạo ngoại hình 3D + ảnh chân dung..."></textarea>
+                <div class="btn-group" style="margin-top:8px;">
+                  <button class="btn btn-ghost btn-sm hidden" id="btnAcSaveVault" type="button">💾 Lưu thú vào Kho Nhân Vật</button>
+                </div>
+              </div>
+              <div style="text-align:center;">
+                <img id="acAnimalImg" class="hidden" style="max-height:170px;border-radius:12px;object-fit:cover;" alt="Thú nhân hóa" />
+              </div>
+            </div>
+            <div class="form-group">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                <label style="margin:0;">Hoặc chọn thêm nhân vật từ Kho (Động vật · Thú hóa)</label>
+                <button class="btn btn-secondary btn-sm" id="btnAcAddChar" type="button">+ Thêm nhân vật (Động vật · Thú hóa)</button>
+              </div>
+              <div class="tag-picker" id="acTagPicker"></div>
+            </div>
+            <button class="btn btn-primary" id="btnAcToStep2" type="button">Tiếp tục → Bước 2: Hướng hài</button>
+          </div>
+
+          <!-- Hài Thú Bước 2: Hướng hài -->
+          <div class="card hidden" id="acStep2">
+            <div class="card-header">
+              <h3>Bước 2: Chọn / Tinh chỉnh Hướng Hài</h3>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" onclick="window.__setAcStep(1)" type="button">← Quay lại Bước 1</button>
+                <button class="btn btn-secondary btn-sm" id="btnAcSuggestComedy" type="button">✨ AI đề xuất 4 Hướng Hài</button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="acSetting">Bối cảnh diễn ra câu chuyện hài</label>
+              <input type="text" id="acSetting" value="Văn phòng công ty sáng thứ Hai" placeholder="Ví dụ: Quán trà đá vỉa hè, Phòng họp công ty..." />
+            </div>
+            <div class="char-grid" id="acComedyOptions" style="margin-bottom:14px;">
+              <div class="empty-state">Bấm "✨ AI đề xuất 4 Hướng Hài" để AI gợi ý các mảng miếng gây cười.</div>
+            </div>
+            <div class="form-group">
+              <label for="acSelectedComedy">Nội dung Hướng hài đã chọn (có thể sửa thêm)</label>
+              <textarea id="acSelectedComedy" rows="3" placeholder="Chọn 1 phương án phía trên hoặc tự nhập tình huống hài..."></textarea>
+            </div>
+            <button class="btn btn-primary" id="btnAcToStep3" type="button">✨ Dựng Kịch Bản &amp; Sang Bước 3</button>
+          </div>
+
+          <!-- Hài Thú Bước 3: Dựng cảnh & Ghép phim -->
+          <div class="card hidden" id="acStep3">
+            <div class="card-header">
+              <h3>Bước 3: Dựng cảnh &amp; Ghép phim Hài Thú Nhân Hóa</h3>
+              <div class="btn-group">
+                <button class="btn btn-ghost btn-sm" onclick="window.__setAcStep(2)" type="button">← Quay lại Bước 2</button>
+                <button class="btn btn-ghost btn-sm" id="btnAcSrt" type="button">⬇ Tải .srt</button>
+                <button class="btn btn-secondary btn-sm" id="btnAcMerge" type="button">🎞️ Ghép phim (ffmpeg)</button>
+                <button class="btn btn-primary btn-sm" id="btnAcRenderAll" type="button">🎬 Dựng Video cả tập</button>
+              </div>
+            </div>
+            <div id="acMergedBox"></div>
+            <div id="acScenesBox" style="display:flex;flex-direction:column;gap:12px;"></div>
+          </div>
+        </section>
+
+        <!-- TAB 4g: TẠO TRUYỆN TRANH BẰNG AI (COMIC-SKILL CORE) -->
+        <section class="tab-panel" id="tab-comic">
+          <!-- Thanh dự án & hành động chính -->
+          <div class="card comic-toolbar-card">
+            <div class="comic-toolbar">
+              <div class="comic-toolbar-left">
+                <select id="cmProjectSelect" class="comic-proj-select" aria-label="Chọn dự án truyện">
+                  <option value="">-- Chưa có dự án nào --</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" id="btnCmNewProject" type="button">+ Truyện mới</button>
+                <button class="btn btn-danger btn-sm hidden" id="btnCmDeleteProject" type="button">Xóa</button>
+                <span class="badge badge-java" id="cmEstimateBadge">Chưa có kịch bản</span>
+              </div>
+              <div class="comic-toolbar-right">
+                <button class="btn btn-secondary btn-sm" id="btnCmSaveProject" type="button">💾 Lưu kịch bản</button>
+                <button class="btn btn-primary btn-sm" id="btnCmAutoAll" type="button">🚀 Chạy Tự Động A–Z</button>
+              </div>
+            </div>
+
+            <!-- Thanh tiến độ & log realtime -->
+            <div class="progress-box hidden" id="cmJobBox" style="margin-top:12px;">
+              <div class="progress-label">
+                <span id="cmJobText">Đang xử lý truyện...</span>
+                <span style="display:flex;align-items:center;gap:8px;">
+                  <strong id="cmJobPct">0%</strong>
+                  <button class="btn btn-danger btn-sm hidden" id="btnCmCancelJob" type="button" style="padding:3px 9px;font-size:11px;">⏹ Dừng</button>
+                </span>
+              </div>
+              <div class="progress-track"><div class="progress-fill" id="cmJobFill" style="width:0%"></div></div>
+              <div class="comic-job-log muted" id="cmJobLog"></div>
+            </div>
+          </div>
+
+          <!-- Thanh 4 bước Wizard -->
+          <div class="wizard-steps" id="cmStepBar" style="margin-bottom:14px;">
+            <button type="button" class="wizard-step active" data-step="1">1. Ý tưởng &amp; Kịch bản</button>
+            <button type="button" class="wizard-step" data-step="2">2. Sheet Nhân vật &amp; Bối cảnh</button>
+            <button type="button" class="wizard-step" data-step="3">3. Vẽ trang Neo &amp; Hàng loạt</button>
+            <button type="button" class="wizard-step" data-step="4">4. Soát chữ, Đọc &amp; Xuất</button>
+          </div>
+
+          <!-- BƯỚC 1: Ý TƯỞNG & KỊCH BẢN -->
+          <div id="cmStep1" class="comic-step-pane">
+            <div class="comic-split">
+              <!-- Cột trái: Thiết lập gọn gàng -->
+              <div class="card">
+                <div class="card-header">
+                  <h3>Thiết lập truyện mới</h3>
+                  <span class="muted" style="font-size:12px;">100% Muse AI nội bộ</span>
+                </div>
+                <div class="form-group">
+                  <label for="cmTitle">Tên truyện</label>
+                  <input type="text" id="cmTitle" placeholder="VD: Bức Thư Dưới Gốc Bàng / Họa Bì..." />
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="cmStylePreset">Thể loại / Phong cách vẽ</label>
+                    <select id="cmStylePreset">
+                      <option value="webtoon" selected>Webtoon / Manhwa màu hiện đại</option>
+                      <option value="manga">Manga Nhật (đen trắng, screentone)</option>
+                      <option value="manhua">Manhua Cổ trang / Huyền huyễn</option>
+                      <option value="3d">Hoạt hình 3D sống động</option>
+                      <option value="chibi">Chibi / Thiếu nhi tươi sáng</option>
+                      <option value="custom">Tự nhập phong cách riêng</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="cmAspectRatio">Tỉ lệ trang</label>
+                    <select id="cmAspectRatio">
+                      <option value="9:16" selected>Dọc 9:16 (Điện thoại / TikTok)</option>
+                      <option value="3:4">Dọc 3:4 (Trang truyện chuẩn)</option>
+                      <option value="1:1">Vuông 1:1 (Instagram Carousel)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="cmVisualStyle">Mô tả nét vẽ thống nhất (visualStyle)</label>
+                  <input type="text" id="cmVisualStyle" value="Modern Vietnamese manhwa/webtoon color comic art, crisp ink lines, soft cel shading, expressive faces, NOT photorealistic" />
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="cmLanguage">Ngôn ngữ chữ thoại</label>
+                    <select id="cmLanguage">
+                      <option value="Vietnamese" selected>Tiếng Việt</option>
+                      <option value="English">English</option>
+                      <option value="Japanese">日本語</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="cmPartCount">Số phần</label>
+                    <select id="cmPartCount">
+                      <option value="1" selected>1 phần (truyện ngắn)</option>
+                      <option value="2">2 phần</option>
+                      <option value="3">3 phần</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="cmPagesPerPart">Trang / phần</label>
+                    <select id="cmPagesPerPart">
+                      <option value="4">4 trang (nhanh)</option>
+                      <option value="6">6 trang</option>
+                      <option value="8" selected>8 trang (chuẩn 1 bài đăng)</option>
+                      <option value="10">10 trang</option>
+                      <option value="12">12 trang</option>
+                      <option value="14">14 trang</option>
+                      <option value="15">15 trang</option>
+                      <option value="16">16 trang</option>
+                      <option value="18">18 trang</option>
+                      <option value="20">20 trang</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-row">
+                  <div class="form-group">
+                    <label for="cmAccountSelect">Tài khoản Muse</label>
+                    <select id="cmAccountSelect">
+                      <option value="">Tự động (tất cả TK rảnh chạy song song)</option>
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label for="cmProxySelect">Proxy viết kịch bản (Vẽ ảnh không dùng proxy)</label>
+                    <select id="cmProxySelect">
+                      <option value="">Tự động (rảnh + nhanh nhất)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <label style="margin:0;">Lấy nhân vật sẵn từ Kho Nhân Vật (làm gốc giữ mặt)</label>
+                    <button class="btn btn-ghost btn-sm" id="btnCmToVault" type="button">+ Mở Kho NV</button>
+                  </div>
+                  <div class="tag-picker" id="cmVaultPicker">
+                    <span class="muted" style="font-size:12px;">Đang tải Kho Nhân Vật...</span>
+                  </div>
+                </div>
+
+                <div class="form-group">
+                  <label for="cmStoryInput">Ý tưởng truyện hoặc dán nguyên kịch bản / truyện ngắn</label>
+                  <textarea id="cmStoryInput" rows="4" placeholder="VD: Một chàng sinh viên nghèo ở Sài Gòn nhặt được chiếc đồng hồ cũ quay ngược 5 phút trước khi trời mưa... Hoặc dán cả cốt truyện dài vào đây!"></textarea>
+                </div>
+
+                <div class="btn-group" style="flex-wrap:wrap;">
+                  <button class="btn btn-primary" id="btnCmGenerateScript" type="button" style="flex:1;">✨ AI Lên Kịch Bản comic.json</button>
+                  <button class="btn btn-secondary hidden" id="btnCmContinuePart" type="button">➕ Viết tiếp Phần mới</button>
+                </div>
+              </div>
+
+              <!-- Cột phải: Danh sách tình tiết & Chỉnh sửa từng trang -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3 style="margin:0;">Kịch bản từng trang &amp; Khung thoại</h3>
+                    <div class="muted" id="cmScriptSummary" style="font-size:12px;">Chưa có kịch bản — hãy nhập ý tưởng bên trái để AI chia trang &amp; bóng thoại</div>
+                  </div>
+                  <button class="btn btn-primary btn-sm hidden" id="btnCmGoStep2" type="button">Bước 2: Sheet Nhân vật →</button>
+                </div>
+
+                <div id="cmBeatsBox" class="comic-beats-box hidden"></div>
+                <div id="cmPagesEditor" class="comic-pages-editor">
+                  <div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung thoại ≤ 12 chữ đọc rõ trên điện thoại, tự chọn layout (<code>1-2</code>, <code>2x2</code>, <code>1-2-big</code>, <code>splash</code>...) sẽ hiện ở đây để bạn duyệt và sửa trực tiếp.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- BƯỚC 2: SHEET NHÂN VẬT & BỐI CẢNH -->
+          <div id="cmStep2" class="comic-step-pane hidden">
+            <div class="card" style="margin-bottom:14px;">
+              <div class="card-header" style="margin-bottom:12px;">
+                <div>
+                  <h3 style="margin:0;">Sheet tham chiếu đồng nhất (Nhân vật đa Look · Bối cảnh · Đạo cụ)</h3>
+                  <div class="muted" style="font-size:12px;">Look #1 tạo dáng 4 góc chuẩn; Look #2+ dùng lại Look #1 để giữ nguyên khuôn mặt khi thay trang phục.</div>
+                </div>
+                <div class="btn-group" style="flex-wrap:wrap;">
+                  <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(1)" type="button">← Quay lại Bước 1</button>
+                  <button class="btn btn-secondary btn-sm" id="btnCmOpenBatchSheets" type="button">📁+ Thêm ảnh theo chương</button>
+                  <button class="btn btn-primary btn-sm" id="btnCmRenderAllSheets" type="button">🎨 Vẽ toàn bộ Sheet còn thiếu</button>
+                  <button class="btn btn-secondary btn-sm" onclick="window.__cmSetStep(3)" type="button">Bước 3: Vẽ Trang →</button>
+                </div>
+              </div>
+              <div class="comic-sheets-toolbar">
+                <div class="comic-cat-tabs" id="cmSheetCatTabs">
+                  <button type="button" class="tag-chip active" data-cat="all">Tất cả <span id="cmCatCount_all">0</span></button>
+                  <button type="button" class="tag-chip" data-cat="Người">👤 Người <span id="cmCatCount_nguoi">0</span></button>
+                  <button type="button" class="tag-chip" data-cat="Vật">🎒 Vật <span id="cmCatCount_vat">0</span></button>
+                  <button type="button" class="tag-chip" data-cat="Cảnh">🏞️ Cảnh <span id="cmCatCount_canh">0</span></button>
+                  <button type="button" class="tag-chip" data-cat="Con vật">🐾 Con vật <span id="cmCatCount_convat">0</span></button>
+                  <button type="button" class="tag-chip" data-cat="Khác">✨ Khác <span id="cmCatCount_khac">0</span></button>
+                </div>
+                <div class="comic-sheets-filter-right">
+                  <select id="cmSheetFilterPart" style="width:auto;min-width:170px;padding:6px 10px;font-size:12px;">
+                    <option value="all">Tất cả chương</option>
+                    <option value="0">Dùng chung (Mọi chương)</option>
+                  </select>
+                  <input type="text" id="cmSheetSearch" placeholder="Tìm tên, @tag..." style="width:170px;padding:6px 10px;font-size:12px;" />
+                </div>
+              </div>
+            </div>
+            <div id="cmSheetsContainer" class="comic-sheets-grid"></div>
+          </div>
+
+          <!-- BƯỚC 3: VẼ TRANG NEO & HÀNG LOẠT -->
+          <div id="cmStep3" class="comic-step-pane hidden">
+            <div class="card" style="margin-bottom:14px;">
+              <div class="card-header" style="margin-bottom:0;">
+                <div>
+                  <h3 style="margin:0;">Vẽ Trang Neo (duyệt nét &amp; chữ) → Vẽ hàng loạt toàn bộ truyện</h3>
+                  <div class="muted" style="font-size:12px;">Nên bấm <b>Vẽ Bìa &amp; Trang Neo</b> trước để ưng nét vẽ rồi mới vẽ tiếp các trang còn lại.</div>
+                </div>
+                <div class="btn-group" style="flex-wrap:wrap;">
+                  <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(2)" type="button">← Quay lại Bước 2</button>
+                  <button class="btn btn-secondary btn-sm" id="btnCmRenderAnchor" type="button">⭐ Vẽ Bìa &amp; Trang Neo</button>
+                  <button class="btn btn-primary btn-sm" id="btnCmRenderAllPages" type="button">🖼️ Vẽ toàn bộ trang còn thiếu</button>
+                  <button class="btn btn-secondary btn-sm" onclick="window.__cmSetStep(4)" type="button">Bước 4: Soát &amp; Xuất →</button>
+                </div>
+              </div>
+            </div>
+            <div id="cmPagesGallery" class="comic-pages-gallery"></div>
+          </div>
+
+          <!-- BƯỚC 4: SOÁT KHUNG CHỮ (PROOF), ĐỌC WEBTOON & XUẤT BẢN -->
+          <div id="cmStep4" class="comic-step-pane hidden">
+            <div class="card" style="margin-bottom:14px;">
+              <div class="card-header">
+                <div>
+                  <h3 style="margin:0;">Soát chữ từng khung (Proof) · Đọc Webtoon · Xuất PDF / CBZ / Carousel</h3>
+                  <div class="muted" style="font-size:12px;">Cắt tự động từng khung thoại đối chiếu dấu tiếng Việt, tự sinh Cards đầu/cuối phần bằng font BeVietnamPro.</div>
+                </div>
+                <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(3)" type="button">← Quay lại Bước 3</button>
+              </div>
+              <div class="btn-group" style="flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm" id="btnCmRunProof" type="button">🔍 Dò &amp; Cắt khung soát chữ (Proof)</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmBuildCards" type="button">🪪 Sinh Cards Phần (BeVietnamPro)</button>
+                <button class="btn btn-primary btn-sm" id="btnCmToggleReader" type="button">📖 Xem Trình Đọc Webtoon</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmExportZip" type="button">📦 Tải ZIP theo Phần</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmExportPdf" type="button">📕 Xuất PDF</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmExportCbz" type="button">📚 Xuất CBZ</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="cmWebtoonReaderCard" style="margin-bottom:14px;">
+              <div class="card-header">
+                <h3>📖 Trình đọc Webtoon / TikTok Carousel</h3>
+                <button class="btn btn-ghost btn-sm" id="btnCmCloseReader" type="button">Thu gọn</button>
+              </div>
+              <div id="cmWebtoonStrip" class="comic-webtoon-strip"></div>
+            </div>
+
+            <div id="cmProofContainer" class="comic-proof-container"></div>
           </div>
         </section>
 
@@ -586,6 +2000,10 @@
                 </div>
                 <button class="btn btn-primary w-full" id="ttsSubmitBtn" type="submit">🔊 Tạo giọng nói</button>
               </form>
+              <div class="progress-box hidden" id="ttsProgressBox" style="margin-top:12px;">
+                <div class="progress-label"><span id="ttsProgressText">Đang tổng hợp giọng nói...</span><span id="ttsProgressPct">0%</span></div>
+                <div class="progress-track"><div class="progress-fill" id="ttsProgressFill" style="width:0%"></div></div>
+              </div>
               <div class="audio-result hidden" id="ttsResultBox">
                 <audio controls id="ttsAudioPlayer" class="w-full"></audio>
                 <a class="btn btn-secondary btn-sm" id="ttsDownloadLink" download="speech.mp3">⬇ Tải file âm thanh</a>
@@ -598,8 +2016,13 @@
         <section class="tab-panel" id="tab-accounts">
           <div class="card">
             <div class="card-header">
-              <h3>Quản lý Tài khoản Muse</h3>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 style="margin:0;">Quản lý Tài khoản Muse</h3>
+                <span class="badge badge-ok" id="runtimeSseBadge">🟢 Runtime Sync</span>
+              </div>
               <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnTestAllAccounts" type="button">⚡ Kiểm tra tất cả</button>
+                <button class="btn btn-secondary btn-sm" id="btnKeepAliveAllAccounts" type="button">💓 KeepAlive tất cả</button>
                 <button class="btn btn-secondary btn-sm" id="btnRefreshAllQuota" type="button">↻ Cập nhật Quota</button>
                 <button class="btn btn-primary btn-sm" id="btnOpenAddAccount" type="button">+ Thêm tài khoản</button>
               </div>
@@ -609,6 +2032,7 @@
                 <thead>
                   <tr>
                     <th>Tên / Nhãn</th>
+                    <th>Loại tài khoản</th>
                     <th>Trạng thái</th>
                     <th>Quota tuần</th>
                     <th>Token phụ</th>
@@ -617,7 +2041,7 @@
                   </tr>
                 </thead>
                 <tbody id="accountsTableBody">
-                  <tr><td colspan="6" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
+                  <tr><td colspan="7" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
                 </tbody>
               </table>
             </div>
@@ -735,25 +2159,29 @@
         <section class="tab-panel" id="tab-tasks">
           <div class="card">
             <div class="card-header">
-              <h3>Lịch sử Tác vụ</h3>
+              <h3>Kết quả đã lưu theo từng Tab</h3>
               <div class="btn-group">
-                <button class="btn btn-secondary btn-sm" id="btnReloadTasks" type="button">↻ Làm mới</button>
-                <button class="btn btn-danger btn-sm" id="btnClearTasks" type="button">🗑️ Xóa toàn bộ</button>
+                <select id="portalTasksTabFilter" style="width:auto;padding:6px 10px;font-size:12px;">
+                  <option value="">Tất cả các Tab</option>
+                </select>
+                <button class="btn btn-secondary btn-sm" id="btnReloadPortalTasks" type="button">↻ Làm mới</button>
+                <button class="btn btn-danger btn-sm" id="btnClearPortalTasks" type="button">🗑️ Xóa danh sách</button>
               </div>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Mã tác vụ</th>
+                    <th>Tab chức năng</th>
                     <th>Loại</th>
-                    <th>Trạng thái</th>
+                    <th>Nội dung / Tiêu đề</th>
+                    <th>Kết quả Media</th>
                     <th>Thời gian</th>
                     <th>Thao tác</th>
                   </tr>
                 </thead>
-                <tbody id="tasksTableBody">
-                  <tr><td colspan="5" class="empty-cell">Chưa có tác vụ nào.</td></tr>
+                <tbody id="portalTasksTableBody">
+                  <tr><td colspan="6" class="empty-cell">Chưa có kết quả nào được lưu.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -766,6 +2194,12 @@
                 <button class="btn btn-secondary btn-sm" id="btnReloadMedia" type="button">↻ Làm mới</button>
                 <button class="btn btn-ghost btn-sm" id="btnRunCleanup" type="button">🧹 Dọn dẹp file cũ</button>
               </div>
+            </div>
+            <div class="media-subtabs" id="mediaSubTabs">
+              <button class="media-subtab active" data-media-tab="image" type="button">🖼️ Tạo Ảnh <span class="media-tab-count" id="mediaCountImage">0</span></button>
+              <button class="media-subtab" data-media-tab="video" type="button">🎬 Tạo Video <span class="media-tab-count" id="mediaCountVideo">0</span></button>
+              <button class="media-subtab" data-media-tab="audio" type="button">🔊 Giọng Nói / Âm Thanh <span class="media-tab-count" id="mediaCountAudio">0</span></button>
+              <button class="media-subtab" data-media-tab="all" type="button">📁 Tất cả <span class="media-tab-count" id="mediaCountAll">0</span></button>
             </div>
             <div class="media-gallery" id="mediaLibraryGrid">
               <div class="empty-state">Chưa có tệp media nào.</div>
@@ -784,8 +2218,8 @@
                   <input type="text" id="cfgPythonUrl" placeholder="http://127.0.0.1:18610" />
                 </div>
                 <div class="form-group">
-                  <label for="cfgRepoPath">Thư mục repo muse2api</label>
-                  <input type="text" id="cfgRepoPath" placeholder="D:\Project\muse2api" />
+                  <label for="cfgRepoPath">Thư mục lõi muse2api</label>
+                  <input type="text" id="cfgRepoPath" placeholder="./muse2api" />
                 </div>
                 <label class="checkbox-row">
                   <input type="checkbox" id="cfgAutoStart" />
@@ -830,6 +2264,13 @@
           <textarea id="accCookie" rows="4" required placeholder="Dán chuỗi Cookie Header tại đây..."></textarea>
         </div>
         <div class="form-group">
+          <label for="accRoleType">Loại tài khoản</label>
+          <select id="accRoleType">
+            <option value="video">🎬 Tạo Video (chỉ dùng cho tạo video)</option>
+            <option value="creative" selected>🎨 Tạo ảnh, lên ý tưởng, chat...</option>
+          </select>
+        </div>
+        <div class="form-group">
           <label for="accProxyId">Gắn Proxy</label>
           <select id="accProxyId">
             <option value="">Tự động (dùng Proxy xịn nhất)</option>
@@ -855,15 +2296,34 @@
           <label for="proxyLines">Mỗi dòng 1 proxy (http://, socks5://...)</label>
           <textarea id="proxyLines" rows="5" required placeholder="http://user:pass@1.2.3.4:8080"></textarea>
         </div>
-        <div class="form-group">
-          <label for="accProxyId">Gắn Proxy</label>
-          <select id="accProxyId">
-            <option value="">Tự động (dùng Proxy xịn nhất)</option>
-          </select>
-        </div>
         <div class="modal-actions">
           <button class="btn btn-ghost" id="cancelProxyModal" type="button">Hủy</button>
           <button class="btn btn-primary" type="submit">Nhập Proxy</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal xem / sửa Skill .md -->
+  <div class="modal-backdrop hidden" id="skillModal">
+    <div class="modal" style="width:min(760px, 95vw);">
+      <div class="modal-header">
+        <h3 id="skModalTitle">Xem / Sửa Skill (.md)</h3>
+        <button class="btn btn-ghost btn-sm" id="closeSkillModal" type="button">✕</button>
+      </div>
+      <form id="skillEditorForm">
+        <div class="form-group">
+          <label for="skFilename">Tên tệp (.md)</label>
+          <input type="text" id="skFilename" required placeholder="ví dụ: my-video-skill.md" />
+        </div>
+        <div class="form-group">
+          <label for="skContent">Nội dung hướng dẫn Skill (Markdown)</label>
+          <textarea id="skContent" rows="14" required style="font-family:Consolas,monospace;font-size:13px;"></textarea>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-danger hidden" id="btnDeleteSkill" type="button">Xóa Skill</button>
+          <button class="btn btn-ghost" id="cancelSkillModal" type="button">Đóng</button>
+          <button class="btn btn-primary" type="submit">💾 Lưu Skill</button>
         </div>
       </form>
     </div>
@@ -887,9 +2347,163 @@
     </div>
   </div>
 
+  <!-- Modal Thêm toàn bộ ảnh Sheet theo Chương & Category -->
+  <div class="modal-backdrop hidden" id="cmBatchSheetsModal">
+    <div class="modal comic-batch-modal">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 style="margin:0;">📁 Thêm toàn bộ ảnh Sheet theo Chương &amp; Category</h3>
+          <div class="muted" style="font-size:12px;">Kéo-thả hoặc chọn nhiều ảnh / cả thư mục. Tự tách tên, gợi ý Category &amp; khớp vào sheet sẵn có bị trùng tên.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmBatchModal" type="button">✕</button>
+      </div>
+
+      <div class="comic-batch-defaults">
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cmBatchDefaultPart" style="font-size:12px;">Chương / Phần mặc định</label>
+          <div style="display:flex;gap:6px;">
+            <select id="cmBatchDefaultPart" style="font-size:12px;padding:6px 8px;">
+              <option value="1">Phần 1</option>
+              <option value="0">Dùng chung (Mọi chương)</option>
+              <option value="custom">+ Nhập số chương...</option>
+            </select>
+            <input type="number" id="cmBatchCustomPart" class="hidden" min="1" max="99" value="2" style="width:74px;font-size:12px;padding:6px 8px;" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label for="cmBatchDefaultCat" style="font-size:12px;">Category mặc định</label>
+          <select id="cmBatchDefaultCat" style="font-size:12px;padding:6px 8px;">
+            <option value="Người">👤 Người (Nhân vật)</option>
+            <option value="Vật">🎒 Vật (Đạo cụ)</option>
+            <option value="Cảnh">🏞️ Cảnh (Bối cảnh)</option>
+            <option value="Con vật">🐾 Con vật (Động vật)</option>
+            <option value="Khác">✨ Khác</option>
+          </select>
+        </div>
+        <div>
+          <button class="btn btn-secondary btn-sm" id="btnCmBatchApplyDefaults" type="button" style="width:100%;">⚡ Áp Chương &amp; Category cho tất cả</button>
+        </div>
+      </div>
+
+      <div class="comic-batch-dropzone" id="cmBatchDropzone">
+        <div style="display:flex;justify-content:center;align-items:center;gap:10px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="btnCmPickBatchFiles" type="button">🖼️ Chọn nhiều ảnh từ máy</button>
+          <button class="btn btn-secondary btn-sm" id="btnCmPickBatchFolder" type="button">📂 Chọn cả thư mục</button>
+          <button class="btn btn-ghost btn-sm hidden" id="btnCmClearBatchList" type="button">🗑️ Xóa danh sách</button>
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:6px;">
+          Hoặc kéo-thả nhiều ảnh vào đây · Hỗ trợ thư mục con (<code>nguoi/</code>, <code>vat/</code>, <code>canh/</code>, <code>convat/</code>) · Ảnh WebP tự chuẩn hóa sang PNG.
+        </div>
+        <input type="file" id="cmBatchFilesInput" accept="image/*" multiple style="display:none;" />
+        <input type="file" id="cmBatchFolderInput" webkitdirectory directory multiple style="display:none;" />
+      </div>
+
+      <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:12px;">
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="checkbox" id="cmBatchAutoRefs" checked />
+          <span>Tự động gắn làm <code>refs</code> cho các trang thuộc Chương đã chọn (tối đa 5 refs/trang)</span>
+        </label>
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="checkbox" id="cmBatchSaveVault" />
+          <span>Lưu thêm vào <b>Kho Nhân Vật</b> để tái sử dụng cho truyện sau</span>
+        </label>
+      </div>
+
+      <div id="cmBatchPreviewList" class="comic-batch-list">
+        <div class="empty-state" style="padding:24px 12px;">Chưa có ảnh nào trong hàng chờ. Hãy chọn ảnh hoặc kéo-thả vào khung phía trên.</div>
+      </div>
+
+      <div class="modal-actions" style="justify-content:space-between;align-items:center;margin-top:0;">
+        <span id="cmBatchSummaryText" class="muted" style="font-size:12px;">0 ảnh sẵn sàng</span>
+        <div class="btn-group">
+          <button class="btn btn-ghost" id="cancelCmBatchModal" type="button">Đóng</button>
+          <button class="btn btn-primary" id="btnCmBatchSubmit" type="button" disabled>💾 Lưu toàn bộ (0 ảnh)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Chatbot AI nổi (Kéo thả + Nhìn theo chuột + Đổi linh vật) -->
+  <div class="chatbot-float" id="chatbotFloat">
+    <div class="chatbot-panel hidden" id="chatbotPanel">
+      <div class="chatbot-header" id="chatbotDragHeader">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="chatbotMiniAvatar" style="width:28px;height:28px;display:inline-flex;"></span>
+          <div>
+            <strong style="font-size:14px;">Trợ lý Muse AI</strong>
+            <div class="muted" style="font-size:11px;">Kéo thanh này hoặc linh vật để di chuyển</div>
+          </div>
+        </div>
+        <div class="btn-group">
+          <button class="btn btn-ghost btn-sm" id="btnToggleChatCfg" type="button" title="Cấu hình &amp; Đổi hình">⚙️</button>
+          <button class="btn btn-ghost btn-sm" id="btnClearChat" type="button" title="Tạo cuộc trò chuyện mới">🗑️</button>
+          <button class="btn btn-ghost btn-sm" id="btnCloseChatbot" type="button" title="Thu gọn">✕</button>
+        </div>
+      </div>
+
+      <div class="chatbot-config hidden" id="chatbotConfigBox">
+        <div class="form-group" style="margin-bottom:8px;">
+          <label style="font-size:12px;">Chọn hình linh vật Chatbot</label>
+          <div class="btn-group" id="chatbotAvatarPicker">
+            <button type="button" class="btn btn-ghost btn-sm" data-avatar="robot">🤖 Robot</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-avatar="cat">🐱 Mèo</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-avatar="owl">🦉 Cú</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-avatar="astronaut">👨‍🚀 Phi hành gia</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-avatar="fox">🦊 Cáo</button>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0;">
+              📷 Ảnh riêng
+              <input type="file" id="chatbotCustomAvatarFile" accept="image/*" style="display:none;" />
+            </label>
+          </div>
+        </div>
+        <div class="form-row" style="gap:8px;">
+          <div class="form-group" style="margin-bottom:8px;">
+            <label for="chatModel" style="font-size:12px;">Mô hình AI</label>
+            <select id="chatModel" style="padding:6px 8px;font-size:12px;">
+              <option value="muse-spark">muse-spark (Mặc định)</option>
+              <option value="gpt-4o">gpt-4o</option>
+              <option value="claude-3-7-sonnet">claude-3-7-sonnet</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin-bottom:8px;">
+            <label for="chatTemp" style="font-size:12px;">Sáng tạo: <span id="chatTempVal">0.7</span></label>
+            <input type="range" id="chatTemp" min="0" max="1.5" step="0.1" value="0.7" />
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:8px;">
+          <label for="chatSystemPrompt" style="font-size:12px;">System Prompt</label>
+          <textarea id="chatSystemPrompt" rows="2" style="padding:6px 8px;font-size:12px;" placeholder="Bạn là trợ lý AI nói tiếng Việt tự nhiên..."></textarea>
+        </div>
+        <label class="checkbox-row" style="margin-bottom:0;font-size:12px;">
+          <input type="checkbox" id="chatStream" checked />
+          <span>Phản hồi trực tiếp (Streaming SSE)</span>
+        </label>
+      </div>
+
+      <div class="chat-messages" id="chatMessages" style="height:330px;">
+        <div class="chat-empty">
+          <div class="chat-empty-icon">✨</div>
+          <h3>Xin chào! Bạn muốn hỏi gì?</h3>
+          <p class="muted">Bấm ⚙️ để đổi hình linh vật hoặc chọn mô hình AI.</p>
+        </div>
+      </div>
+
+      <form class="chat-input-bar" id="chatForm">
+        <textarea id="chatInput" rows="2" placeholder="Nhập tin nhắn... (Enter để gửi)"></textarea>
+        <button class="btn btn-primary" id="chatSendBtn" type="submit">Gửi</button>
+      </form>
+    </div>
+
+    <button class="chatbot-bubble" id="chatbotBubble" type="button" title="Kéo để di chuyển · Bấm để mở Trò chuyện AI">
+      <span id="chatbotMascotWrap" class="chatbot-mascot-wrap"></span>
+    </button>
+  </div>
+
   <!-- Thông báo nổi (Toast) -->
   <div class="toast-container" id="toastContainer"></div>
 
   <script src="/app.js"></script>
+  <script src="/affiliate.js"></script>
+  <script src="/comic.js"></script>
 </body>
 </html>

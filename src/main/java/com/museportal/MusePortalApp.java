@@ -24,8 +24,13 @@ public final class MusePortalApp {
         BrowserLauncherService browserLauncher = new BrowserLauncherService(config, httpClient, freeProxyService);
         CharacterVaultService characterVault = new CharacterVaultService();
         ScriptStudioService scriptStudio = new ScriptStudioService(config, httpClient, characterVault);
+        SkillKnowledgeService skillKnowledge = new SkillKnowledgeService();
+        WorkspaceStateService workspaceState = new WorkspaceStateService();
+        BatchStudioService batchStudio = new BatchStudioService(config, httpClient, characterVault, scriptStudio);
+        AccountProxyRuntimeService runtimeService = new AccountProxyRuntimeService(config, httpClient);
         MuseApiProxy apiProxy = new MuseApiProxy(
-                config, httpClient, pythonCore, freeProxyService, browserLauncher, characterVault, scriptStudio);
+                config, httpClient, pythonCore, freeProxyService, browserLauncher,
+                characterVault, scriptStudio, skillKnowledge, workspaceState, batchStudio, runtimeService);
         StaticAssetHandler staticHandler = new StaticAssetHandler();
 
         HttpServer server = HttpServer.create(new InetSocketAddress(config.getHost(), config.getPort()), 64);
@@ -39,7 +44,10 @@ public final class MusePortalApp {
                     || path.startsWith("/v1/voice-previews/")
                     || path.startsWith("/voice-previews/")
                     || path.startsWith("/character-images/")
-                    || path.startsWith("/merged/")) {
+                    || path.startsWith("/merged/")
+                    || path.startsWith("/batch-uploads/")
+                    || path.startsWith("/affiliate-media/")
+                    || path.startsWith("/comic-media/")) {
                 apiProxy.handle(exchange);
             } else {
                 staticHandler.handle(exchange);

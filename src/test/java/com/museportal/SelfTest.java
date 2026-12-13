@@ -69,6 +69,81 @@ public final class SelfTest {
             throw new AssertionError("SRT generation failed: " + srt);
         }
 
+        // 5. Test SkillKnowledgeService against temp skill dir and temp history
+        java.nio.file.Path skillTempDir = java.nio.file.Files.createTempDirectory("knw-skills");
+        java.nio.file.Files.writeString(skillTempDir.resolve("comparison-video.md"), "# Comparison Video\nSample skill guide.\n", java.nio.charset.StandardCharsets.UTF_8);
+        java.nio.file.Path histTemp = java.nio.file.Files.createTempFile("knw-hist", ".json");
+        SkillKnowledgeService knw = new SkillKnowledgeService(skillTempDir, histTemp);
+        var skillsRes = knw.listSkills();
+        @SuppressWarnings("unchecked")
+        List<Object> skillList = (List<Object>) skillsRes.get("skills");
+        if (skillList == null || skillList.isEmpty()) {
+            throw new AssertionError("Expected skills in skillTempDir");
+        }
+        var payload = knw.buildChatPayload(List.of("comparison-video.md"), "So sánh Java 17 và Python", "", true);
+        if (!Boolean.TRUE.equals(payload.get("stream"))) {
+            throw new AssertionError("Expected stream=true in knowledge payload");
+        }
+
+        // 6. Test MuseApiProxy.supportsCapability for video vs creative accounts
+        Map<String, Object> videoOnlyAcc = Map.of("supported_models", List.of("video"));
+        Map<String, Object> creativeAcc = Map.of("supported_models", List.of("chat", "image", "speech"));
+        if (!MuseApiProxy.supportsCapability(videoOnlyAcc, "video")
+                || MuseApiProxy.supportsCapability(videoOnlyAcc, "chat")
+                || MuseApiProxy.supportsCapability(videoOnlyAcc, "image")) {
+            throw new AssertionError("Video-only account should only support video");
+        }
+        if (MuseApiProxy.supportsCapability(creativeAcc, "video")
+                || !MuseApiProxy.supportsCapability(creativeAcc, "chat")
+                || !MuseApiProxy.supportsCapability(creativeAcc, "image")) {
+            throw new AssertionError("Creative account should support chat/image and NOT video");
+        }
+
+        // 7. Test BatchStudioService resolution dimensions
+        int[] d1080v = BatchStudioService.resolveDimensions("9:16", "1080p");
+        int[] d720h = BatchStudioService.resolveDimensions("16:9", "720p");
+        int[] d1440s = BatchStudioService.resolveDimensions("1:1", "1440p");
+        if (d1080v[0] != 1080 || d1080v[1] != 1920) {
+            throw new AssertionError("Expected 1080x1920 for 9:16 1080p");
+        }
+        if (d720h[0] != 1280 || d720h[1] != 720) {
+            throw new AssertionError("Expected 1280x720 for 16:9 720p");
+        }
+        if (d1440s[0] != 1440 || d1440s[1] != 1440) {
+            throw new AssertionError("Expected 1440x1440 for 1:1 1440p");
+        }
+
+        // 8. Test Affiliate CSV, SRT, and ZIP export
+        String csvSample = new String(BatchStudioService.buildSampleCsv(), java.nio.charset.StandardCharsets.UTF_8);
+        if (!csvSample.contains("Link Affiliate") || !csvSample.contains("Gia Sale")) {
+            throw new AssertionError("Sample CSV missing Affiliate headers");
+        }
+        String affSrt = BatchStudioService.buildSrtFromScenes(List.of(
+                Map.of("durationSec", 4.5, "subtitle", "Bấm giỏ hàng góc trái ngay")
+        ));
+        if (!affSrt.contains("00:00:00,000 --> 00:00:04,500") || !affSrt.contains("Bấm giỏ hàng góc trái ngay")) {
+            throw new AssertionError("Affiliate SRT failed: " + affSrt);
+        }
+        BatchStudioService batchSvc = new BatchStudioService(cfg, null, vault, studio);
+        byte[] zipBytes = batchSvc.exportAffiliateZip(Map.of("items", List.of(
+                Map.of("name", "Sản phẩm A", "affiliateLink", "https://shope.ee/a", "salePrice", "199k")
+        )));
+        if (zipBytes == null || zipBytes.length < 50) {
+            throw new AssertionError("Affiliate ZIP export returned empty bytes");
+        }
+
+        // 9. Test AffiliatePresetCatalog (39 built-in formats across 3 groups) & AffiliateStudioService
+        AffiliatePresetCatalog presetCatalog = new AffiliatePresetCatalog();
+        var allPresets = presetCatalog.listAllFormats();
+        if (allPresets.size() < 39) {
+            throw new AssertionError("Expected >= 39 Affiliate presets, got " + allPresets.size());
+        }
+        AffiliateStudioService affStudio = new AffiliateStudioService(cfg, null, studio, () -> "");
+        byte[] studioZip = affStudio.exportJobsZip(Map.of());
+        if (studioZip == null || studioZip.length < 20) {
+            throw new AssertionError("AffiliateStudioService ZIP failed");
+        }
+
         System.out.println("ALL_SELF_TESTS_PASSED");
     }
 }

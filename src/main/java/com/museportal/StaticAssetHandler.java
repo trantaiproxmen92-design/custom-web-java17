@@ -22,6 +22,8 @@ public final class StaticAssetHandler {
             Map.entry(".svg", "image/svg+xml"),
             Map.entry(".png", "image/png"),
             Map.entry(".jpg", "image/jpeg"),
+            Map.entry(".webp", "image/webp"),
+            Map.entry(".ttf", "font/ttf"),
             Map.entry(".ico", "image/x-icon")
     );
 

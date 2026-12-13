@@ -310,9 +310,48 @@ def delete_account(account_id: str, request: Request):
 
 @router.post("/accounts/{account_id}/test")
 def test_account(account_id: str, request: Request):
+    db = request.app.state.db
     pool = request.app.state.wss_pool
-    res = pool.test_account(account_id)
+    res = dict(pool.test_account(account_id))
+    acc = db.get_account(account_id)
+    if res.get("ok") and acc and acc.get("status") != "resetting" and not pool.is_resetting(account_id):
+        try:
+            _fetch_and_save_quota(request.app.state, acc)
+        except Exception:
+            pass
+        acc = db.get_account(account_id) or acc
+    if acc:
+        res["account"] = _serialize_account(acc, pool.is_connected(account_id))
     return res
+
+
+@router.post("/accounts/test-all")
+def test_all_accounts(request: Request):
+    db = request.app.state.db
+    pool = request.app.state.wss_pool
+    enabled_accs = [
+        a for a in db.list_accounts()
+        if a["enabled"] and a.get("status") != "resetting" and not pool.is_resetting(a["id"])
+    ]
+    results: list[dict[str, Any]] = []
+    if enabled_accs:
+        def _test_one(a: dict[str, Any]) -> dict[str, Any]:
+            r = dict(pool.test_account(a["id"]))
+            if r.get("ok"):
+                try:
+                    fresh = db.get_account(a["id"]) or a
+                    _fetch_and_save_quota(request.app.state, fresh)
+                except Exception:
+                    pass
+            fresh_acc = db.get_account(a["id"])
+            if fresh_acc:
+                r["account"] = _serialize_account(fresh_acc, pool.is_connected(a["id"]))
+            r["account_id"] = a["id"]
+            return r
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:
+            results = list(ex.map(_test_one, enabled_accs))
+    return {"results": results}
 
 
 @router.post("/accounts/{account_id}/quota")
@@ -454,12 +493,41 @@ def reset_account_manual(account_id: str, request: Request):
 
 @router.post("/accounts/{account_id}/keepalive")
 def keepalive_one(account_id: str, request: Request):
-    return request.app.state.keepalive.run_one(account_id)
+    db = request.app.state.db
+    pool = request.app.state.wss_pool
+    res = dict(request.app.state.keepalive.run_one(account_id))
+    acc = db.get_account(account_id)
+    if res.get("ok") and acc and acc.get("status") != "resetting" and not pool.is_resetting(account_id):
+        try:
+            _fetch_and_save_quota(request.app.state, acc)
+        except Exception:
+            pass
+        acc = db.get_account(account_id) or acc
+    if acc:
+        res["account"] = _serialize_account(acc, pool.is_connected(account_id))
+    return res
 
 
 @router.post("/accounts/keepalive")
 def keepalive_all(request: Request):
-    results = request.app.state.keepalive.run_all()
+    db = request.app.state.db
+    pool = request.app.state.wss_pool
+    raw_results = request.app.state.keepalive.run_all()
+    results = []
+    for r in raw_results:
+        item = dict(r)
+        aid = item.get("account_id")
+        if aid:
+            acc = db.get_account(aid)
+            if item.get("ok") and acc and acc.get("status") != "resetting" and not pool.is_resetting(aid):
+                try:
+                    _fetch_and_save_quota(request.app.state, acc)
+                except Exception:
+                    pass
+                acc = db.get_account(aid) or acc
+            if acc:
+                item["account"] = _serialize_account(acc, pool.is_connected(aid))
+        results.append(item)
     return {"results": results}
 
 

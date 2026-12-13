@@ -51,10 +51,7 @@ public final class PortalConfig {
 
     private static String defaultMuseRepoPath() {
         Path localRepo = Paths.get("muse2api").toAbsolutePath();
-        if (Files.isRegularFile(localRepo.resolve("packages").resolve("backend").resolve("main.py"))) {
-            return localRepo.toString();
-        }
-        return "D:\\Project\\muse2api";
+        return localRepo.toString();
     }
 
     private static String defaultUvPath() {

@@ -43,6 +43,12 @@ def list_proxies(request: Request):
     return {"proxies": [_serialize_proxy(p) for p in db.list_proxies()]}
 
 
+@router.get("/proxies/export")
+def export_proxies(request: Request):
+    db = request.app.state.db
+    return {"proxies": db.list_proxies()}
+
+
 @router.get("/proxies/{proxy_id}/raw")
 def get_proxy_raw(proxy_id: str, request: Request):
     p = request.app.state.db.get_proxy(proxy_id)

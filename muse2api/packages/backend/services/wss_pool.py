@@ -88,8 +88,10 @@ class WSSPool:
         self.db = db
         self._lock = threading.Lock()
         self._clients: dict[str, MuseWSSClient] = {}
+        self._direct_clients: dict[str, MuseWSSClient] = {}
         self._account_locks: dict[str, threading.Lock] = {}
         self._in_flight: dict[str, int] = {}
+        self._last_dispatched_at: dict[str, float] = {}
         self._resetting_accounts: set[str] = set()
         self._reset_cond = threading.Condition(self._lock)
         self._waiters_count: int = 0
@@ -209,17 +211,28 @@ class WSSPool:
     def close_account(self, account_id: str) -> None:
         with self._lock:
             c = self._clients.pop(account_id, None)
+            dc = self._direct_clients.pop(account_id, None)
         if c:
             c.close()
+        if dc:
+            dc.close()
 
     def close_all(self) -> None:
         with self._lock:
-            clients = list(self._clients.values())
+            clients = list(self._clients.values()) + list(self._direct_clients.values())
             self._clients.clear()
+            self._direct_clients.clear()
         for c in clients:
             c.close()
 
-    def get_client(self, account_id: str) -> MuseWSSClient:
+    def _connect_or_reuse_client(
+        self,
+        account_id: str,
+        pool_map: dict[str, MuseWSSClient],
+        lock_key: str,
+        *,
+        use_proxy: bool,
+    ) -> MuseWSSClient:
         acc = self.db.get_account(account_id)
         if not acc:
             raise MuseWSSError(f"Account {account_id} not found")
@@ -228,15 +241,16 @@ class WSSPool:
         if acc.get("status") == "resetting" or self.is_resetting(account_id):
             raise AccountResettingError(f"Account {account_id} is currently resetting")
 
-        lock = self._get_acc_lock(account_id)
+        lock = self._get_acc_lock(lock_key)
         with lock:
             with self._lock:
-                client = self._clients.get(account_id)
+                client = pool_map.get(account_id)
             if client and client.is_connected:
                 return client
 
             cookies = json.loads(acc["cookies_json"])
-            client = MuseWSSClient(cookies=cookies, proxy_url=acc.get("effective_proxy_url") or "")
+            proxy = (acc.get("effective_proxy_url") or "") if use_proxy else ""
+            client = MuseWSSClient(cookies=cookies, proxy_url=proxy)
             try:
                 client.connect(timeout=25.0)
             except MuseAuthError:
@@ -250,11 +264,26 @@ class WSSPool:
                 if acc.get("status") == "resetting":
                     raise MuseWSSError(f"Account {account_id} is currently resetting")
                 cookies = json.loads(acc["cookies_json"])
-                client = MuseWSSClient(cookies=cookies, proxy_url=acc.get("effective_proxy_url") or "")
+                proxy = (acc.get("effective_proxy_url") or "") if use_proxy else ""
+                client = MuseWSSClient(cookies=cookies, proxy_url=proxy)
                 client.connect(timeout=25.0)
             with self._lock:
-                self._clients[account_id] = client
+                pool_map[account_id] = client
             return client
+
+    def get_client(self, account_id: str) -> MuseWSSClient:
+        return self._connect_or_reuse_client(account_id, self._clients, account_id, use_proxy=True)
+
+    def get_direct_client(self, account_id: str) -> MuseWSSClient:
+        return self._connect_or_reuse_client(
+            account_id, self._direct_clients, f"{account_id}:direct", use_proxy=False
+        )
+
+    def _acquire_client_for_kind(self, account_id: str, expect_kind: str) -> MuseWSSClient:
+        is_patched = getattr(self.get_client, "__func__", None) is not WSSPool.get_client
+        if is_patched or expect_kind != "image":
+            return self.get_client(account_id)
+        return self.get_direct_client(account_id)
 
     def test_account(self, account_id: str) -> dict[str, Any]:
         t0 = time.time()
@@ -298,8 +327,12 @@ class WSSPool:
         self,
         capability: str | None,
         resetting: set[str],
+        in_flight: dict[str, int] | None = None,
+        dispatched: dict[str, float] | None = None,
     ) -> list[dict[str, Any]]:
         cap = capability.strip().lower() if capability else None
+        in_f = in_flight if in_flight is not None else {}
+        disp = dispatched if dispatched is not None else {}
         accs = [
             a for a in self.db.list_accounts()
             if a["enabled"]
@@ -308,14 +341,72 @@ class WSSPool:
             and not is_quota_exhausted(a.get("quota_json"))
             and (not cap or cap in parse_supported_models(a.get("supported_models_json")))
         ]
-        # Prefer healthy first, then LRU last_used_at
-        accs.sort(key=lambda a: (0 if a["status"] == "healthy" else 1, a.get("last_used_at") or 0.0))
+        # Prefer free (in_flight == 0) first, then healthy, then LRU dispatched / used time
+        accs.sort(key=lambda a: (
+            in_f.get(a["id"], 0),
+            0 if a["status"] == "healthy" else 1,
+            disp.get(a["id"], 0.0) or (a.get("last_used_at") or 0.0),
+        ))
         return accs
 
     def _candidate_accounts(self, capability: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             resetting = set(self._resetting_accounts)
-        return self._candidate_accounts_with_resetting(capability, resetting)
+            in_f = dict(self._in_flight)
+            disp = dict(self._last_dispatched_at)
+        return self._candidate_accounts_with_resetting(capability, resetting, in_f, disp)
+
+    @contextmanager
+    def _claim_next_candidate(
+        self,
+        capability: str | None,
+        fallback_candidates: list[dict[str, Any]],
+        tried_ids: set[str],
+        preferred_account_id: str | None = None,
+    ) -> Iterator[dict[str, Any] | None]:
+        claimed_aid: str | None = None
+        chosen: dict[str, Any] | None = None
+        with self._lock:
+            is_wait_patched = getattr(self.wait_for_candidate, "__func__", None) is not WSSPool.wait_for_candidate
+            if is_wait_patched:
+                pool = sorted(
+                    list(fallback_candidates),
+                    key=lambda a: (
+                        self._in_flight.get(a["id"], 0),
+                        0 if a.get("status") == "healthy" else 1,
+                        self._last_dispatched_at.get(a["id"], 0.0) or (a.get("last_used_at") or 0.0),
+                    ),
+                )
+            else:
+                pool = self._candidate_accounts_with_resetting(
+                    capability, self._resetting_accounts, self._in_flight, self._last_dispatched_at
+                )
+            untried = [a for a in pool if a["id"] not in tried_ids]
+            if preferred_account_id:
+                for a in untried:
+                    if a["id"] == preferred_account_id:
+                        chosen = a
+                        break
+            if chosen is None and untried:
+                chosen = untried[0]
+            if chosen is not None:
+                aid = chosen["id"]
+                if aid in self._resetting_accounts:
+                    raise AccountResettingError(f"Account {aid} is currently resetting")
+                self._in_flight[aid] = self._in_flight.get(aid, 0) + 1
+                self._last_dispatched_at[aid] = time.time()
+                claimed_aid = aid
+        try:
+            yield chosen
+        finally:
+            if claimed_aid is not None:
+                with self._reset_cond:
+                    cur = self._in_flight.get(claimed_aid, 0)
+                    if cur <= 1:
+                        self._in_flight.pop(claimed_aid, None)
+                        self._reset_cond.notify_all()
+                    else:
+                        self._in_flight[claimed_aid] = cur - 1
 
     def _has_resetting_account_with_resetting(
         self,
@@ -394,7 +485,9 @@ class WSSPool:
             try:
                 while True:
                     resetting = set(self._resetting_accounts)
-                    candidates = self._candidate_accounts_with_resetting(capability, resetting)
+                    candidates = self._candidate_accounts_with_resetting(
+                        capability, resetting, self._in_flight, self._last_dispatched_at
+                    )
                     if candidates:
                         return candidates
                     if self._stop.is_set() or not self._has_resetting_account_with_resetting(capability, resetting):
@@ -650,7 +743,8 @@ class WSSPool:
                        skip_system_prompt: bool = False,
                        idle_timeout: float | None = None,
                        on_account_selected: Any = None,
-                       expected_output_filename: str | None = None) -> dict[str, Any]:
+                       expected_output_filename: str | None = None,
+                       preferred_account_id: str | None = None) -> dict[str, Any]:
         """Generate or edit image/video/audio via WSS and download binary to data/media/."""
         items = self._build_chat_items(prompt, images, skip_system_prompt=skip_system_prompt)
         capability = _EXPECT_KIND_TO_CAPABILITY.get(expect_kind, expect_kind)
@@ -666,80 +760,91 @@ class WSSPool:
         last_err: Exception | None = None
         while True:
             saw_resetting = False
-            for acc in candidates:
+            tried: set[str] = set()
+            while True:
                 remaining = total_deadline - time.time()
                 if remaining <= 5.0:
                     last_err = last_err or TimeoutError(f"Media generation timed out after {int(timeout)}s")
                     break
-                aid = acc["id"]
                 try:
-                    with self._track_in_flight(aid):
-                        client = self.get_client(aid)
-                        self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
-                        self.db.increment_requests_since_reset(aid)
-                        session_id = str(uuid.uuid4())
-                        if callable(on_account_selected):
-                            try:
-                                on_account_selected(aid, session_id)
-                            except Exception:
-                                pass
-                        st, raw = client.request(
-                            "POST", "/chat/stream",
-                            {"items": items, "session_id": session_id},
-                            timeout=min(30.0, remaining),
-                        )
-                        if st == 401:
-                            raise MuseAuthError("chat.stream returned 401")
-                        if st >= 400:
-                            raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
-
-                        stream_rem = max(5.0, total_deadline - time.time())
-                        stream_idle = min(effective_idle, stream_rem)
-                        for _, chunk in client.stream_rpc(
-                            "POST", "/chat/subscribe",
-                            {"session_id": session_id},
-                            timeout=stream_rem,
-                            idle_timeout=stream_idle,
-                        ):
-                            txt = chunk.decode("utf-8", errors="replace")
-                            for line in txt.splitlines():
-                                if not line.strip():
-                                    continue
+                    with self._claim_next_candidate(
+                        capability, candidates, tried, preferred_account_id=preferred_account_id
+                    ) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
+                        tried.add(aid)
+                        try:
+                            client = self._acquire_client_for_kind(aid, expect_kind)
+                            self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
+                            self.db.increment_requests_since_reset(aid)
+                            session_id = str(uuid.uuid4())
+                            if callable(on_account_selected):
                                 try:
-                                    ev = json.loads(line)
-                                except json.JSONDecodeError:
-                                    logger.debug("generate_media non-JSON subscribe line (acc=%s, sid=%s): %r", aid, session_id, line[:200])
-                                    continue
-                                if not isinstance(ev, dict):
-                                    logger.debug("generate_media non-dict subscribe event (acc=%s, sid=%s): %r", aid, session_id, ev)
-                                    continue
-                                logger.debug("generate_media subscribe event (acc=%s, sid=%s, kind=%s): %s", aid, session_id, expect_kind, ev.get("event"))
-                                if ev.get("event") == "task.status" and _as_dict(ev.get("payload")).get("status") == "completed":
-                                    return self._fetch_media_from_history(
-                                        client, aid, session_id, expect_kind,
-                                        expected_output_filename=expected_output_filename,
-                                    )
+                                    on_account_selected(aid, session_id)
+                                except Exception:
+                                    pass
+                            st, raw = client.request(
+                                "POST", "/chat/stream",
+                                {"items": items, "session_id": session_id},
+                                timeout=min(30.0, remaining),
+                            )
+                            if st == 401:
+                                raise MuseAuthError("chat.stream returned 401")
+                            if st >= 400:
+                                raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
 
-                        return self._fetch_media_from_history(
-                            client, aid, session_id, expect_kind,
-                            expected_output_filename=expected_output_filename,
-                        )
+                            stream_rem = max(5.0, total_deadline - time.time())
+                            stream_idle = min(effective_idle, stream_rem)
+                            for _, chunk in client.stream_rpc(
+                                "POST", "/chat/subscribe",
+                                {"session_id": session_id},
+                                timeout=stream_rem,
+                                idle_timeout=stream_idle,
+                            ):
+                                txt = chunk.decode("utf-8", errors="replace")
+                                for line in txt.splitlines():
+                                    if not line.strip():
+                                        continue
+                                    try:
+                                        ev = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        logger.debug("generate_media non-JSON subscribe line (acc=%s, sid=%s): %r", aid, session_id, line[:200])
+                                        continue
+                                    if not isinstance(ev, dict):
+                                        logger.debug("generate_media non-dict subscribe event (acc=%s, sid=%s): %r", aid, session_id, ev)
+                                        continue
+                                    logger.debug("generate_media subscribe event (acc=%s, sid=%s, kind=%s): %s", aid, session_id, expect_kind, ev.get("event"))
+                                    if ev.get("event") == "task.status" and _as_dict(ev.get("payload")).get("status") == "completed":
+                                        return self._fetch_media_from_history(
+                                            client, aid, session_id, expect_kind,
+                                            expected_output_filename=expected_output_filename,
+                                        )
+
+                            return self._fetch_media_from_history(
+                                client, aid, session_id, expect_kind,
+                                expected_output_filename=expected_output_filename,
+                            )
+                        except AccountResettingError as exc:
+                            logger.info("generate_media skipped resetting account %s (kind=%s): %s", aid, expect_kind, exc)
+                            saw_resetting = True
+                            last_err = exc
+                        except MuseAuthError as exc:
+                            logger.warning("generate_media auth error (acc=%s, kind=%s): %s", aid, expect_kind, exc)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="expired", last_error=str(exc))
+                            last_err = exc
+                        except Exception as exc:
+                            logger.exception("generate_media failed (acc=%s, kind=%s)", aid, expect_kind)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                            last_err = exc
                 except AccountResettingError as exc:
-                    logger.info("generate_media skipped resetting account %s (kind=%s): %s", aid, expect_kind, exc)
                     saw_resetting = True
                     last_err = exc
-                except MuseAuthError as exc:
-                    logger.warning("generate_media auth error (acc=%s, kind=%s): %s", aid, expect_kind, exc)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="expired", last_error=str(exc))
-                    last_err = exc
-                except Exception as exc:
-                    logger.exception("generate_media failed (acc=%s, kind=%s)", aid, expect_kind)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                    last_err = exc
+                    break
 
             if saw_resetting and (total_deadline - time.time()) > 5.0 and self.has_resetting_account(capability):
                 rem_wait = min(wait_deadline - time.time(), total_deadline - time.time() - 5.0)

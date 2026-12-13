@@ -28,6 +28,12 @@ public final class MuseApiProxy {
     private final BrowserLauncherService browserLauncher;
     private final CharacterVaultService characterVault;
     private final ScriptStudioService scriptStudio;
+    private final SkillKnowledgeService skillKnowledge;
+    private final WorkspaceStateService workspaceState;
+    private final BatchStudioService batchStudio;
+    private final AccountProxyRuntimeService runtimeService;
+    private final AffiliateStudioService affiliateStudio;
+    private final ComicStudioService comicStudio;
     private final AtomicReference<String> cachedApiKey = new AtomicReference<>("");
 
     public MuseApiProxy(
@@ -37,7 +43,27 @@ public final class MuseApiProxy {
             FreeProxyService freeProxyService,
             BrowserLauncherService browserLauncher,
             CharacterVaultService characterVault,
-            ScriptStudioService scriptStudio) {
+            ScriptStudioService scriptStudio,
+            SkillKnowledgeService skillKnowledge,
+            WorkspaceStateService workspaceState,
+            BatchStudioService batchStudio) {
+        this(config, httpClient, pythonCore, freeProxyService, browserLauncher, characterVault,
+                scriptStudio, skillKnowledge, workspaceState, batchStudio,
+                new AccountProxyRuntimeService(config, httpClient));
+    }
+
+    public MuseApiProxy(
+            PortalConfig config,
+            HttpClient httpClient,
+            PythonCoreManager pythonCore,
+            FreeProxyService freeProxyService,
+            BrowserLauncherService browserLauncher,
+            CharacterVaultService characterVault,
+            ScriptStudioService scriptStudio,
+            SkillKnowledgeService skillKnowledge,
+            WorkspaceStateService workspaceState,
+            BatchStudioService batchStudio,
+            AccountProxyRuntimeService runtimeService) {
         this.config = config;
         this.httpClient = httpClient;
         this.pythonCore = pythonCore;
@@ -45,6 +71,18 @@ public final class MuseApiProxy {
         this.browserLauncher = browserLauncher;
         this.characterVault = characterVault;
         this.scriptStudio = scriptStudio;
+        this.skillKnowledge = skillKnowledge;
+        this.workspaceState = workspaceState;
+        this.batchStudio = batchStudio;
+        this.runtimeService = runtimeService;
+        this.affiliateStudio = new AffiliateStudioService(config, httpClient, scriptStudio, this::resolveApiKey);
+        this.affiliateStudio.setCapabilityRouter(cap -> assignProxyForCapability(cap, "", "", java.util.Set.of()));
+        this.comicStudio = new ComicStudioService(config, httpClient, characterVault, this::resolveApiKey);
+        this.comicStudio.setCapabilityRouter((cap, accId, prxId) -> assignProxyForCapability(cap, accId, prxId, java.util.Set.of()));
+        this.comicStudio.setOnChangeCallback(() -> this.runtimeService.broadcast("comic_changed", Map.of("ts", System.currentTimeMillis())));
+        if (this.freeProxyService != null) {
+            this.freeProxyService.setOnChangeCallback(() -> this.runtimeService.broadcast("free_proxies_changed", Map.of()));
+        }
     }
 
     public void handle(HttpExchange exchange) throws IOException {
@@ -60,25 +98,38 @@ public final class MuseApiProxy {
         }
 
         try {
-            // 1. He thong Java 17 & quan ly loi Python
+            // 1. He thong Java 17 & quan ly loi Python & SSE Runtime Sync
+            if ("/api/runtime/events".equals(path) && "GET".equals(method)) {
+                runtimeService.handleSseConnect(exchange);
+                return;
+            }
             if ("/api/system/status".equals(path) && "GET".equals(method)) {
                 sendJson(exchange, 200, buildSystemStatus());
                 return;
             }
             if ("/api/system/config".equals(path) && "POST".equals(method)) {
                 handleUpdateConfig(exchange);
+                runtimeService.broadcast("system_changed", Map.of("action", "config"));
                 return;
             }
             if ("/api/system/python/start".equals(path) && "POST".equals(method)) {
-                sendJson(exchange, 200, pythonCore.start());
+                Map<String, Object> r = pythonCore.start();
+                runtimeService.broadcast("system_changed", Map.of("action", "start"));
+                runtimeService.triggerSyncSoon(true);
+                sendJson(exchange, 200, r);
                 return;
             }
             if ("/api/system/python/stop".equals(path) && "POST".equals(method)) {
-                sendJson(exchange, 200, pythonCore.stop());
+                Map<String, Object> r = pythonCore.stop();
+                runtimeService.broadcast("system_changed", Map.of("action", "stop"));
+                sendJson(exchange, 200, r);
                 return;
             }
             if ("/api/system/python/restart".equals(path) && "POST".equals(method)) {
-                sendJson(exchange, 200, pythonCore.restart());
+                Map<String, Object> r = pythonCore.restart();
+                runtimeService.broadcast("system_changed", Map.of("action", "restart"));
+                runtimeService.triggerSyncSoon(true);
+                sendJson(exchange, 200, r);
                 return;
             }
             if ("/api/system/python/logs".equals(path) && "GET".equals(method)) {
@@ -145,6 +196,51 @@ public final class MuseApiProxy {
                 }
                 return;
             }
+            if (path.startsWith("/batch-uploads/") && "GET".equals(method)) {
+                String fn = path.substring("/batch-uploads/".length());
+                byte[] bytes = batchStudio.readUploadBytes(fn);
+                if (bytes == null) {
+                    sendError(exchange, 404, "Không tìm thấy file upload");
+                    return;
+                }
+                Headers h = exchange.getResponseHeaders();
+                addCorsHeaders(h);
+                String lower = fn.toLowerCase();
+                String ct = lower.endsWith(".png") ? "image/png"
+                        : (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "image/jpeg"
+                        : lower.endsWith(".webp") ? "image/webp"
+                        : lower.endsWith(".mp4") ? "video/mp4"
+                        : "application/octet-stream";
+                h.set("Content-Type", ct);
+                exchange.sendResponseHeaders(200, bytes.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(bytes);
+                }
+                return;
+            }
+            if (path.startsWith("/api/batch/")) {
+                handleBatch(exchange, method, path);
+                return;
+            }
+            if (path.startsWith("/affiliate-media/") && "GET".equals(method)) {
+                affiliateStudio.serveAffiliateMedia(exchange, path.substring("/affiliate-media/".length()));
+                return;
+            }
+            if (path.startsWith("/api/affiliate/")) {
+                if ("POST".equals(method) && (path.endsWith("/submit") || path.endsWith("/dispatch"))) {
+                    assignProxyForCapability("video", "", "", java.util.Set.of());
+                }
+                affiliateStudio.handleHttp(exchange, method, path, query);
+                return;
+            }
+            if (path.startsWith("/comic-media/") && "GET".equals(method)) {
+                handleComicMedia(exchange, path.substring("/comic-media/".length()));
+                return;
+            }
+            if (path.startsWith("/api/comic/")) {
+                handleComic(exchange, method, path, query);
+                return;
+            }
             if (path.equals("/api/characters") || path.startsWith("/api/characters/")) {
                 handleCharacters(exchange, method, path, query);
                 return;
@@ -152,6 +248,66 @@ public final class MuseApiProxy {
             if (path.startsWith("/api/script-video/")) {
                 handleScriptVideo(exchange, method, path);
                 return;
+            }
+            if (path.startsWith("/api/knowledge/")) {
+                handleKnowledge(exchange, method, path);
+                return;
+            }
+            if (path.startsWith("/api/wizard/")) {
+                handleWizard(exchange, method, path);
+                return;
+            }
+            if ("/api/portal-tasks".equals(path)) {
+                if ("GET".equals(method)) {
+                    String tab = "";
+                    if (query != null) {
+                        for (String part : query.split("&")) {
+                            int eq = part.indexOf('=');
+                            if (eq > 0 && "tab".equals(part.substring(0, eq))) {
+                                tab = java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+                            }
+                        }
+                    }
+                    sendJson(exchange, 200, workspaceState.listPortalTasks(tab));
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    byte[] raw = exchange.getRequestBody().readAllBytes();
+                    Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+                    Map<String, Object> res = workspaceState.addPortalTask(body);
+                    runtimeService.broadcast("portal_tasks_changed", Map.of("action", "add"));
+                    sendJson(exchange, 200, res);
+                    return;
+                }
+            }
+            if ("/api/portal-tasks/clear".equals(path) && "POST".equals(method)) {
+                Map<String, Object> res = workspaceState.clearPortalTasks();
+                runtimeService.broadcast("portal_tasks_changed", Map.of("action", "clear"));
+                sendJson(exchange, 200, res);
+                return;
+            }
+            if (path.startsWith("/api/portal-tasks/") && "DELETE".equals(method)) {
+                String id = path.substring("/api/portal-tasks/".length());
+                Map<String, Object> res = workspaceState.deletePortalTask(id);
+                runtimeService.broadcast("portal_tasks_changed", Map.of("action", "delete", "id", id));
+                sendJson(exchange, 200, res);
+                return;
+            }
+            if ("/api/state/history".equals(path)) {
+                if ("GET".equals(method)) {
+                    sendJson(exchange, 200, workspaceState.getState());
+                    return;
+                }
+                if ("POST".equals(method)) {
+                    byte[] raw = exchange.getRequestBody().readAllBytes();
+                    Map<String, Object> body = raw.length > 0
+                            ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                            : Map.of();
+                    Map<String, Object> res = workspaceState.updateState(body);
+                    runtimeService.broadcast("state_changed", Map.of("ts", System.currentTimeMillis()));
+                    sendJson(exchange, 200, res);
+                    return;
+                }
             }
 
             // 2. Public media & voice preview proxies
@@ -166,17 +322,21 @@ public final class MuseApiProxy {
                 return;
             }
 
-            // 3. OpenAI /v1/* proxies (tu dong chen Bearer API Key)
+            // 3. OpenAI /v1/* proxies (tu dong chen Bearer API Key + phan phoi Proxy & Tai khoan runtime)
             if ("/api/models".equals(path)) {
                 forwardRequest(exchange, method, "/v1/models" + qs, true, false);
                 return;
             }
             if ("/api/chat/completions".equals(path)) {
+                assignProxyForCapability("chat", "", "", java.util.Set.of());
                 forwardChatStream(exchange, "/v1/chat/completions" + qs);
                 return;
             }
             if (path.startsWith("/api/images/")) {
                 String suffix = path.substring("/api/images".length());
+                if ("POST".equals(method)) {
+                    assignProxyForCapability("image", "", "", java.util.Set.of());
+                }
                 forwardRequest(exchange, method, "/v1/images" + suffix + qs, true, false);
                 return;
             }
@@ -199,11 +359,22 @@ public final class MuseApiProxy {
                 return;
             }
             if ("/api/audio/speech".equals(path)) {
+                if ("POST".equals(method)) {
+                    assignProxyForCapability("speech", "", "", java.util.Set.of());
+                }
                 forwardRequest(exchange, method, "/v1/audio/speech" + qs, true, false);
                 return;
             }
 
-            // 4. Admin Console API proxies
+            // 4. Admin Console API proxies (co luu tru Runtime JSON cuc bo + dong bo 2 chieu)
+            if ("/api/admin/accounts".equals(path) && "GET".equals(method)) {
+                handleGetAdminAccounts(exchange, qs);
+                return;
+            }
+            if ("/api/admin/proxies".equals(path) && "GET".equals(method)) {
+                handleGetAdminProxies(exchange, qs);
+                return;
+            }
             if ("/api/admin/accounts".equals(path) && "POST".equals(method)) {
                 handleAccountCreateWithAutoProxy(exchange);
                 return;
@@ -212,12 +383,37 @@ public final class MuseApiProxy {
                 handleAccountPatchWithAutoProxy(exchange, path);
                 return;
             }
+            if (path.startsWith("/api/admin/accounts/") && "DELETE".equals(method)) {
+                String accId = path.substring("/api/admin/accounts/".length());
+                runtimeService.recordAccountDeleted(accId);
+                try {
+                    forwardRequest(exchange, method, "/admin/accounts/" + accId + qs, false, false);
+                } catch (IOException ioEx) {
+                    if (!isOfflineException(ioEx)) throw ioEx;
+                    sendJson(exchange, 200, Map.of("ok", true, "offlineSaved", true));
+                }
+                return;
+            }
+            if (path.startsWith("/api/admin/proxies/") && "DELETE".equals(method)) {
+                String proxyId = path.substring("/api/admin/proxies/".length());
+                runtimeService.recordProxyDeleted(proxyId);
+                try {
+                    forwardRequest(exchange, method, "/admin/proxies/" + proxyId + qs, false, false);
+                } catch (IOException ioEx) {
+                    if (!isOfflineException(ioEx)) throw ioEx;
+                    sendJson(exchange, 200, Map.of("ok", true, "offlineSaved", true));
+                }
+                return;
+            }
             if (path.startsWith("/api/admin/")) {
                 String targetPath = path.substring("/api".length()) + qs;
                 if ("/api/admin/apikey/rotate".equals(path)) {
                     cachedApiKey.set("");
                 }
                 forwardRequest(exchange, method, targetPath, false, false);
+                if ("POST".equals(method) && (path.startsWith("/api/admin/accounts") || path.startsWith("/api/admin/proxies"))) {
+                    runtimeService.syncNowBlocking(true);
+                }
                 return;
             }
 
@@ -250,7 +446,7 @@ public final class MuseApiProxy {
 
         int maxAttempts = preferredProxyId.isEmpty() ? 3 : 1;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            Map<String, String> pick = assignProxyForVideo(preferredAccountId, preferredProxyId, triedProxies);
+            Map<String, String> pick = assignProxyForCapability("video", preferredAccountId, preferredProxyId, triedProxies);
             if (!pick.isEmpty()) {
                 assignedInfo = pick.getOrDefault("info", "");
                 String pid = pick.getOrDefault("proxyId", "");
@@ -325,8 +521,14 @@ public final class MuseApiProxy {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, String> assignProxyForVideo(
-            String preferredAccountId, String preferredProxyId, java.util.Set<String> excludeProxyIds) {
+    private Map<String, String> assignProxyForCapability(
+            String capability,
+            String preferredAccountId,
+            String preferredProxyId,
+            java.util.Set<String> excludeProxyIds) {
+        if ("image".equalsIgnoreCase(capability)) {
+            return resolveDirectAccountWithoutProxy(capability, preferredAccountId);
+        }
         try {
             Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
             java.util.List<Map<String, Object>> proxies = new java.util.ArrayList<>();
@@ -371,23 +573,32 @@ public final class MuseApiProxy {
             }
 
             Map<String, Object> targetAcc = null;
-            for (Object o : accList) {
-                if (!(o instanceof Map<?, ?> rawAcc)) continue;
-                Map<String, Object> acc = (Map<String, Object>) rawAcc;
-                String id = LocalJson.getString(acc, "id", "");
-                if (!preferredAccountId.isEmpty()) {
-                    if (preferredAccountId.equals(id)) {
+            if (!preferredAccountId.isEmpty()) {
+                for (Object o : accList) {
+                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
+                    String id = LocalJson.getString(acc, "id", "");
+                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
+                    String status = LocalJson.getString(acc, "status", "");
+                    if (preferredAccountId.equals(id) && enabled && !"expired".equals(status) && !"resetting".equals(status)
+                            && supportsCapability(acc, capability)) {
                         targetAcc = acc;
                         break;
                     }
-                    continue;
                 }
-                boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
-                String status = LocalJson.getString(acc, "status", "");
-                if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
-                if (targetAcc == null || "healthy".equals(status)) {
-                    targetAcc = acc;
-                    if ("healthy".equals(status)) break;
+            }
+            if (targetAcc == null) {
+                for (Object o : accList) {
+                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
+                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
+                    String status = LocalJson.getString(acc, "status", "");
+                    if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
+                    if (!supportsCapability(acc, capability)) continue;
+                    if (targetAcc == null || "healthy".equals(status)) {
+                        targetAcc = acc;
+                        if ("healthy".equals(status)) break;
+                    }
                 }
             }
             if (targetAcc == null) {
@@ -413,13 +624,73 @@ public final class MuseApiProxy {
                     httpClient.send(patchReq, HttpResponse.BodyHandlers.ofString());
                 }
                 String info = bestProxyMasked + " (" + bestLatency + " ms) · " + accLabel;
-                pythonCore.appendLog("[Video AI] Chọn proxy: " + info);
+                pythonCore.appendLog("[" + ("video".equalsIgnoreCase(capability) ? "Video AI" : "Creative AI") + "] Chọn proxy: " + info);
                 return Map.of("proxyId", bestProxyId, "accountId", accId, "info", info);
             }
             return Map.of("accountId", accId, "info", "Trực tiếp · " + accLabel);
         } catch (Exception e) {
             return Map.of();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, String> resolveDirectAccountWithoutProxy(String capability, String preferredAccountId) {
+        try {
+            Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
+            if (!(accountsRoot.get("accounts") instanceof java.util.List<?> accList) || accList.isEmpty()) {
+                return Map.of();
+            }
+            Map<String, Object> targetAcc = null;
+            if (!preferredAccountId.isEmpty()) {
+                for (Object o : accList) {
+                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
+                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
+                    String status = LocalJson.getString(acc, "status", "");
+                    if (preferredAccountId.equals(LocalJson.getString(acc, "id", ""))
+                            && enabled && !"expired".equals(status) && !"resetting".equals(status)
+                            && supportsCapability(acc, capability)) {
+                        targetAcc = acc;
+                        break;
+                    }
+                }
+            }
+            if (targetAcc == null) {
+                for (Object o : accList) {
+                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
+                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
+                    String status = LocalJson.getString(acc, "status", "");
+                    if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
+                    if (!supportsCapability(acc, capability)) continue;
+                    if (targetAcc == null || "healthy".equals(status)) {
+                        targetAcc = acc;
+                        if ("healthy".equals(status)) break;
+                    }
+                }
+            }
+            if (targetAcc == null) return Map.of();
+            String accId = LocalJson.getString(targetAcc, "id", "");
+            String accLabel = LocalJson.getString(targetAcc, "label", accId);
+            return Map.of("accountId", accId, "info", "Trực tiếp (không proxy) · " + accLabel);
+        } catch (Exception e) {
+            return Map.of();
+        }
+    }
+
+    static boolean supportsCapability(Map<String, Object> acc, String capability) {
+        if (acc == null || capability == null || capability.isBlank()) return true;
+        Object raw = acc.get("supported_models");
+        if (!(raw instanceof java.util.List<?> list) || list.isEmpty()) {
+            return true;
+        }
+        String target = capability.trim().toLowerCase();
+        for (Object item : list) {
+            if (item != null && target.equals(String.valueOf(item).trim().toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Map<String, Object> fetchAdminJson(String path) throws IOException, InterruptedException {
@@ -464,6 +735,76 @@ public final class MuseApiProxy {
         return fallback;
     }
 
+    private void handleGetAdminAccounts(HttpExchange exchange, String qs) throws IOException, InterruptedException {
+        try {
+            Map<String, Object> cached = runtimeService.getCachedAccountsResponse();
+            boolean hasLocal = cached.get("accounts") instanceof java.util.List<?> l && !l.isEmpty();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts" + qs))
+                    .timeout(Duration.ofSeconds(8))
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                String bodyStr = new String(resp.body(), StandardCharsets.UTF_8);
+                Map<String, Object> parsed = LocalJson.parseObject(bodyStr);
+                boolean remoteEmpty = !(parsed.get("accounts") instanceof java.util.List<?> rl) || rl.isEmpty();
+                if (remoteEmpty && hasLocal) {
+                    runtimeService.syncNowBlocking(false);
+                    resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                } else {
+                    runtimeService.triggerSyncSoon(false);
+                }
+            }
+            addCorsHeaders(exchange.getResponseHeaders());
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            byte[] out = resp.body();
+            exchange.sendResponseHeaders(resp.statusCode(), out.length == 0 ? -1 : out.length);
+            if (out.length > 0) {
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(out);
+                }
+            }
+        } catch (IOException ioEx) {
+            if (!isOfflineException(ioEx)) throw ioEx;
+            sendJson(exchange, 200, runtimeService.getCachedAccountsResponse());
+        }
+    }
+
+    private void handleGetAdminProxies(HttpExchange exchange, String qs) throws IOException, InterruptedException {
+        try {
+            Map<String, Object> cached = runtimeService.getCachedProxiesResponse();
+            boolean hasLocal = cached.get("proxies") instanceof java.util.List<?> l && !l.isEmpty();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/proxies" + qs))
+                    .timeout(Duration.ofSeconds(8))
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                String bodyStr = new String(resp.body(), StandardCharsets.UTF_8);
+                Map<String, Object> parsed = LocalJson.parseObject(bodyStr);
+                boolean remoteEmpty = !(parsed.get("proxies") instanceof java.util.List<?> rl) || rl.isEmpty();
+                if (remoteEmpty && hasLocal) {
+                    runtimeService.syncNowBlocking(false);
+                    resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                }
+            }
+            addCorsHeaders(exchange.getResponseHeaders());
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            byte[] out = resp.body();
+            exchange.sendResponseHeaders(resp.statusCode(), out.length == 0 ? -1 : out.length);
+            if (out.length > 0) {
+                try (OutputStream os = exchange.getResponseBody()) {
+                    os.write(out);
+                }
+            }
+        } catch (IOException ioEx) {
+            if (!isOfflineException(ioEx)) throw ioEx;
+            sendJson(exchange, 200, runtimeService.getCachedProxiesResponse());
+        }
+    }
+
     private void handleAccountCreateWithAutoProxy(HttpExchange exchange) throws IOException, InterruptedException {
         byte[] raw = exchange.getRequestBody().readAllBytes();
         Map<String, Object> body = new LinkedHashMap<>(LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8)));
@@ -472,7 +813,26 @@ public final class MuseApiProxy {
             String bestId = resolveBestAliveProxyId();
             if (!bestId.isEmpty()) body.put("proxy_id", bestId);
         }
-        forwardJsonToAdmin(exchange, "POST", "/admin/accounts", body);
+        try {
+            HttpResponse<byte[]> resp = sendAdminJson("/admin/accounts", "POST", body);
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                try {
+                    Map<String, Object> pyResp = LocalJson.parseObject(new String(resp.body(), StandardCharsets.UTF_8));
+                    runtimeService.recordAccountCreated(body, pyResp);
+                    runtimeService.triggerSyncSoon(true);
+                } catch (Exception ignored) {
+                }
+            }
+            writeByteResponse(exchange, resp);
+        } catch (IOException ioEx) {
+            if (!isOfflineException(ioEx)) throw ioEx;
+            if (LocalJson.getString(body, "cookies_raw", "").trim().isEmpty()) {
+                sendError(exchange, 400, "Vui lòng nhập Cookie Header trước khi lưu tài khoản.");
+                return;
+            }
+            Map<String, Object> saved = runtimeService.recordAccountCreated(body, null);
+            sendJson(exchange, 201, Map.of("ok", true, "savedLocal", true, "account", saved));
+        }
     }
 
     private void handleAccountPatchWithAutoProxy(HttpExchange exchange, String path)
@@ -484,7 +844,58 @@ public final class MuseApiProxy {
             if (!bestId.isEmpty()) body.put("proxy_id", bestId);
         }
         String targetPath = path.substring("/api".length());
-        forwardJsonToAdmin(exchange, "PATCH", targetPath, body);
+        String accId = targetPath.substring("/admin/accounts/".length());
+        try {
+            HttpResponse<byte[]> resp = sendAdminJson(targetPath, "PATCH", body);
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                try {
+                    Map<String, Object> pyResp = LocalJson.parseObject(new String(resp.body(), StandardCharsets.UTF_8));
+                    runtimeService.recordAccountPatched(accId, body, pyResp);
+                } catch (Exception ignored) {
+                }
+            }
+            writeByteResponse(exchange, resp);
+        } catch (IOException ioEx) {
+            if (!isOfflineException(ioEx)) throw ioEx;
+            Map<String, Object> patched = runtimeService.recordAccountPatched(accId, body, null);
+            if (patched == null) {
+                sendError(exchange, 404, "Không tìm thấy tài khoản trong bộ nhớ máy.");
+                return;
+            }
+            sendJson(exchange, 200, Map.of("ok", true, "offlineSaved", true, "account", patched));
+        }
+    }
+
+    private static boolean isOfflineException(Throwable t) {
+        while (t != null) {
+            if (t instanceof java.net.ConnectException) return true;
+            t = t.getCause();
+        }
+        return false;
+    }
+
+    private HttpResponse<byte[]> sendAdminJson(String targetPath, String method, Map<String, Object> body)
+            throws IOException, InterruptedException {
+        byte[] bytes = LocalJson.stringify(body).getBytes(StandardCharsets.UTF_8);
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + targetPath))
+                .timeout(Duration.ofSeconds(25))
+                .header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .build();
+        return httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static void writeByteResponse(HttpExchange exchange, HttpResponse<byte[]> resp) throws IOException {
+        addCorsHeaders(exchange.getResponseHeaders());
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        byte[] out = resp.body() != null ? resp.body() : new byte[0];
+        exchange.sendResponseHeaders(resp.statusCode(), out.length == 0 ? -1 : out.length);
+        if (out.length > 0) {
+            try (OutputStream os = exchange.getResponseBody()) {
+                os.write(out);
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -562,6 +973,7 @@ public final class MuseApiProxy {
         if ("/api/characters/generate-image".equals(path) && "POST".equals(method)) {
             byte[] raw = exchange.getRequestBody().readAllBytes();
             Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            assignProxyForCapability("image", "", "", java.util.Set.of());
             String dataUrl = generateCharacterImageDataUrl(body);
             sendJson(exchange, 200, Map.of("ok", true, "imageData", dataUrl));
             return;
@@ -573,17 +985,22 @@ public final class MuseApiProxy {
             String imgUrl = LocalJson.getString(body, "imageUrl", "").trim();
             if (imgData.isEmpty() && imgUrl.isEmpty() && !Boolean.FALSE.equals(body.get("autoGenerateImage"))) {
                 try {
+                    assignProxyForCapability("image", "", "", java.util.Set.of());
                     String generated = generateCharacterImageDataUrl(body);
                     if (!generated.isEmpty()) body.put("imageData", generated);
                 } catch (Exception ignored) {
                 }
             }
-            sendJson(exchange, 200, characterVault.upsert(body));
+            Map<String, Object> res = characterVault.upsert(body);
+            runtimeService.broadcast("characters_changed", Map.of("action", "upsert"));
+            sendJson(exchange, 200, res);
             return;
         }
         if (path.startsWith("/api/characters/") && "DELETE".equals(method)) {
             String id = path.substring("/api/characters/".length());
-            sendJson(exchange, 200, characterVault.delete(id));
+            Map<String, Object> res = characterVault.delete(id);
+            runtimeService.broadcast("characters_changed", Map.of("action", "delete", "id", id));
+            sendJson(exchange, 200, res);
             return;
         }
         sendError(exchange, 404, "Không tìm thấy endpoint nhân vật: " + path);
@@ -672,7 +1089,9 @@ public final class MuseApiProxy {
         }
         if (path.startsWith("/api/script-video/saved/") && "DELETE".equals(method)) {
             String id = path.substring("/api/script-video/saved/".length());
-            sendJson(exchange, 200, scriptStudio.deleteSavedScript(id));
+            Map<String, Object> res = scriptStudio.deleteSavedScript(id);
+            runtimeService.broadcast("scripts_changed", Map.of("action", "delete", "id", id));
+            sendJson(exchange, 200, res);
             return;
         }
         if (!"POST".equals(method)) {
@@ -685,7 +1104,9 @@ public final class MuseApiProxy {
                 : Map.of();
 
         if ("/api/script-video/saved".equals(path)) {
-            sendJson(exchange, 200, scriptStudio.saveScript(body));
+            Map<String, Object> res = scriptStudio.saveScript(body);
+            runtimeService.broadcast("scripts_changed", Map.of("action", "save"));
+            sendJson(exchange, 200, res);
             return;
         }
         if ("/api/script-video/suggest-message".equals(path)) {
@@ -695,6 +1116,7 @@ public final class MuseApiProxy {
                 sendError(exchange, 400, "Vui lòng nhập TÊN PHIM trước.");
                 return;
             }
+            assignProxyForCapability("chat", "", "", java.util.Set.of());
             String suggested = suggestMovieMessage(movieTitle, genre, resolveApiKey());
             sendJson(exchange, 200, Map.of("ok", true, "message", suggested));
             return;
@@ -702,14 +1124,14 @@ public final class MuseApiProxy {
         if ("/api/script-video/plan".equals(path)) {
             String accId = LocalJson.getString(body, "account_id", "");
             String prxId = LocalJson.getString(body, "proxy_id", "");
-            assignProxyForVideo(accId, prxId, java.util.Set.of());
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
             sendJson(exchange, 200, scriptStudio.generatePlan(body, resolveApiKey()));
             return;
         }
         if ("/api/script-video/render-scene".equals(path)) {
             String accId = LocalJson.getString(body, "account_id", "");
             String prxId = LocalJson.getString(body, "proxy_id", "");
-            assignProxyForVideo(accId, prxId, java.util.Set.of());
+            assignProxyForCapability("video", accId, prxId, java.util.Set.of());
 
             String prompt = scriptStudio.buildSceneVideoPrompt(body);
             String aspectRatio = LocalJson.getString(body, "aspectRatio", "9:16");
@@ -797,6 +1219,314 @@ public final class MuseApiProxy {
         sendError(exchange, 404, "Không tìm thấy endpoint script-video: " + path);
     }
 
+    @SuppressWarnings("unchecked")
+    private void handleWizard(HttpExchange exchange, String method, String path) throws Exception {
+        if (!"POST".equals(method)) {
+            sendError(exchange, 405, "Chỉ hỗ trợ POST");
+            return;
+        }
+        byte[] raw = exchange.getRequestBody().readAllBytes();
+        Map<String, Object> body = raw.length > 0
+                ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                : Map.of();
+
+        String accId = LocalJson.getString(body, "account_id", "");
+        String prxId = LocalJson.getString(body, "proxy_id", "");
+        assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+        String apiKey = resolveApiKey();
+
+        if ("/api/wizard/suggest-prompt".equals(path)) {
+            String kind = LocalJson.getString(body, "kind", "image").trim();
+            String seed = LocalJson.getString(body, "seed", "").trim();
+            String aspect = LocalJson.getString(body, "aspectRatio", "16:9").trim();
+            boolean isVideo = "video".equalsIgnoreCase(kind);
+            String sys = isVideo
+                    ? "Bạn là đạo diễn hình ảnh AI. Hãy viết 1 prompt tạo video ngắn (2-3 câu, mô tả rõ bối cảnh, chuyển động máy quay, ánh sáng, cảm xúc, tỉ lệ " + aspect + "). Chỉ trả về nội dung prompt."
+                    : "Bạn là họa sĩ ý tưởng AI. Hãy viết 1 prompt tạo ảnh nghệ thuật chi tiết (2-3 câu, mô tả rõ chủ thể, bố cục, ánh sáng, màu sắc, phong cách điện ảnh, tỉ lệ " + aspect + "). Chỉ trả về nội dung prompt.";
+            String usr = seed.isEmpty()
+                    ? ("Hãy nghĩ ngẫu nhiên 1 ý tưởng " + (isVideo ? "video" : "hình ảnh") + " thật đẹp và ấn tượng.")
+                    : ("Hãy phát triển ý tưởng ngắn sau thành prompt chi tiết, sống động: \"" + seed + "\"");
+            sendJson(exchange, 200, Map.of("ok", true, "prompt", callWizardChat(sys, usr, apiKey)));
+            return;
+        }
+
+        if ("/api/wizard/drama/suggest-setup".equals(path)) {
+            String title = LocalJson.getString(body, "title", "").trim();
+            String sys = "Bạn là biên kịch phim Drama ngắn Việt Nam. Hãy gợi ý bối cảnh, xung đột chính và nhân vật kịch tính (3-4 câu ngắn gọn, lôi cuốn, đời thực). Chỉ trả về nội dung gợi ý.";
+            String usr = title.isEmpty()
+                    ? "Gợi ý 1 ý tưởng phim Drama ngắn hấp dẫn về gia đình/tình cảm/công sở."
+                    : ("Gợi ý bối cảnh và xung đột Drama cho phim có tên: \"" + title + "\"");
+            sendJson(exchange, 200, Map.of("ok", true, "suggestion", callWizardChat(sys, usr, apiKey)));
+            return;
+        }
+
+        if ("/api/wizard/drama/suggest-twists".equals(path)) {
+            String title = LocalJson.getString(body, "title", "Drama ngắn").trim();
+            String setup = LocalJson.getString(body, "setup", "").trim();
+            String sys = """
+                    Bạn là biên kịch chuyên viết cú Twist Drama. Hãy trả về DUY NHẤT JSON hợp lệ theo schema:
+                    {"options":[{"title":"Tên hướng Twist","summary":"Tóm tắt diễn biến bất ngờ (2-3 câu)","hook":"Câu kết gây sốc/tò mò"}]}
+                    Tạo đúng 4 phương án Twist khác nhau (từ nhẹ nhàng bất ngờ đến lật kèo cực gắt).
+                    """;
+            String usr = "Tên phim: " + title + "\nThiết lập ban đầu: " + setup;
+            String reply = callWizardChat(sys, usr, apiKey);
+            sendJson(exchange, 200, parseWizardOptions(reply));
+            return;
+        }
+
+        if ("/api/wizard/animal/random".equals(path)) {
+            String sys = """
+                    Bạn là đạo diễn sáng tạo phim Hài Thú Nhân Hóa 3D. Hãy nghĩ ra 1 ý tưởng thú nhân hóa ngẫu nhiên thật hài hước, duyên dáng, độc lạ.
+                    Trả về DUY NHẤT JSON hợp lệ: {"species":"Loài vật","role":"Nghề nghiệp/Vai trò","trait":"Tính cách hài hước đặc trưng"}
+                    """;
+            String reply = callWizardChat(sys, "Tạo ngẫu nhiên 1 nhân vật thú nhân hóa hài hước.", apiKey);
+            String s = reply.trim();
+            int fb = s.indexOf('{');
+            int lb = s.lastIndexOf('}');
+            if (fb >= 0 && lb > fb) s = s.substring(fb, lb + 1);
+            Map<String, Object> parsed = LocalJson.parseObject(s);
+            sendJson(exchange, 200, Map.of(
+                    "ok", true,
+                    "species", LocalJson.getString(parsed, "species", "Cáp-y-ba-ra"),
+                    "role", LocalJson.getString(parsed, "role", "Trưởng phòng nhân sự"),
+                    "trait", LocalJson.getString(parsed, "trait", "Mặt lạnh nhưng mê trà sữa")
+            ));
+            return;
+        }
+
+        if ("/api/wizard/animal/forge".equals(path)) {
+            String species = LocalJson.getString(body, "species", "Mèo mướp").trim();
+            String role = LocalJson.getString(body, "role", "Nhân viên văn phòng").trim();
+            String trait = LocalJson.getString(body, "trait", "Lười biếng nhưng hay ra vẻ").trim();
+            String sys = "Bạn là đạo diễn phim hoạt hình 3D Hài Thú Nhân Hóa. Hãy viết mô tả ngoại hình nhân vật thú nhân hóa chi tiết (tên gọi dễ nhớ, trang phục, biểu cảm, phụ kiện, phong cách Pixar/3D) trong 3-4 câu tiếng Việt.";
+            String usr = "Đúc thú nhân hóa: Loài=" + species + ", Nghề nghiệp/Vai trò=" + role + ", Tính cách=" + trait;
+            String desc = callWizardChat(sys, usr, apiKey);
+            String imgData = "";
+            try {
+                imgData = generateCharacterImageDataUrl(Map.of(
+                        "name", species + " " + role,
+                        "category", "Con vật",
+                        "description", "3D Pixar anthropomorphic funny animal character portrait, expressive face, wearing outfit: " + desc
+                ));
+            } catch (Exception ignored) {
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("name", species + " " + role);
+            out.put("description", desc);
+            out.put("imageData", imgData);
+            sendJson(exchange, 200, out);
+            return;
+        }
+
+        if ("/api/wizard/animal/suggest-comedy".equals(path)) {
+            String animalDesc = LocalJson.getString(body, "animalDesc", "").trim();
+            String setting = LocalJson.getString(body, "setting", "").trim();
+            String sys = """
+                    Bạn là biên kịch phim Hài Thú Nhân Hóa (phong cách đời thường, lầy lội, duyên dáng). Hãy trả về DUY NHẤT JSON hợp lệ theo schema:
+                    {"suggestedSetting":"Bối cảnh phù hợp nhất với các nhân vật thú","options":[{"title":"Tên tình huống hài","summary":"Tình huống & mảng miếng gây cười (2-3 câu)","hook":"Cú chốt hài hước cuối tập"}]}
+                    Tạo đúng 4 hướng hài khác nhau dựa trên đúng các nhân vật đã cho.
+                    """;
+            String usr = "Danh sách nhân vật thú ở Bước 1:\n" + animalDesc
+                    + (setting.isEmpty() ? "\n(Hãy tự đề xuất bối cảnh phù hợp nhất)" : ("\nBối cảnh gợi ý: " + setting));
+            String reply = callWizardChat(sys, usr, apiKey);
+            String s = reply.trim();
+            int fb = s.indexOf('{');
+            int lb = s.lastIndexOf('}');
+            if (fb >= 0 && lb > fb) s = s.substring(fb, lb + 1);
+            Map<String, Object> parsed = LocalJson.parseObject(s);
+            Map<String, Object> res = new LinkedHashMap<>();
+            res.put("ok", true);
+            res.put("suggestedSetting", LocalJson.getString(parsed, "suggestedSetting", setting));
+            res.put("options", parsed.getOrDefault("options", java.util.List.of()));
+            sendJson(exchange, 200, res);
+            return;
+        }
+
+        sendError(exchange, 404, "Không tìm thấy endpoint wizard: " + path);
+    }
+
+    private String callWizardChat(String systemPrompt, String userPrompt, String apiKey)
+            throws IOException, InterruptedException {
+        Map<String, Object> chatBody = new LinkedHashMap<>();
+        chatBody.put("model", "muse-spark");
+        chatBody.put("stream", false);
+        chatBody.put("temperature", 0.75);
+        chatBody.put("messages", java.util.List.of(
+                Map.of("role", "system", "content", systemPrompt),
+                Map.of("role", "user", "content", userPrompt)
+        ));
+        HttpRequest.Builder b = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + "/v1/chat/completions"))
+                .timeout(Duration.ofMinutes(2))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(chatBody)));
+        if (apiKey != null && !apiKey.isEmpty()) b.header("Authorization", "Bearer " + apiKey);
+        HttpResponse<String> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            throw new IllegalStateException("Muse AI lỗi (HTTP " + resp.statusCode() + ")");
+        }
+        Map<String, Object> root = LocalJson.parseObject(resp.body());
+        if (root.get("choices") instanceof java.util.List<?> choices && !choices.isEmpty()
+                && choices.get(0) instanceof Map<?, ?> c0 && c0.get("message") instanceof Map<?, ?> msg) {
+            Object content = msg.get("content");
+            if (content != null) return String.valueOf(content).trim();
+        }
+        throw new IllegalStateException("Không nhận được phản hồi từ Muse AI.");
+    }
+
+    private Map<String, Object> parseWizardOptions(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        int fb = s.indexOf('{');
+        int lb = s.lastIndexOf('}');
+        if (fb >= 0 && lb > fb) {
+            s = s.substring(fb, lb + 1);
+        }
+        Map<String, Object> parsed = LocalJson.parseObject(s);
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("ok", true);
+        res.put("options", parsed.getOrDefault("options", java.util.List.of()));
+        return res;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleKnowledge(HttpExchange exchange, String method, String path) throws Exception {
+        if ("/api/knowledge/skills".equals(path) && "GET".equals(method)) {
+            sendJson(exchange, 200, skillKnowledge.listSkills());
+            return;
+        }
+        if ("/api/knowledge/skills".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            String fn = LocalJson.getString(body, "filename", "");
+            String content = LocalJson.getString(body, "content", "");
+            Map<String, Object> res = skillKnowledge.saveSkill(fn, content);
+            runtimeService.broadcast("knowledge_changed", Map.of("action", "save_skill"));
+            sendJson(exchange, 200, res);
+            return;
+        }
+        if (path.startsWith("/api/knowledge/skills/")) {
+            String fn = java.net.URLDecoder.decode(path.substring("/api/knowledge/skills/".length()), StandardCharsets.UTF_8);
+            if ("GET".equals(method)) {
+                sendJson(exchange, 200, skillKnowledge.getSkillContent(fn));
+                return;
+            }
+            if ("DELETE".equals(method)) {
+                Map<String, Object> res = skillKnowledge.deleteSkill(fn);
+                runtimeService.broadcast("knowledge_changed", Map.of("action", "delete_skill"));
+                sendJson(exchange, 200, res);
+                return;
+            }
+        }
+        if ("/api/knowledge/history".equals(path) && "GET".equals(method)) {
+            sendJson(exchange, 200, skillKnowledge.listHistory());
+            return;
+        }
+        if ("/api/knowledge/history".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            Map<String, Object> res = skillKnowledge.saveHistory(body);
+            runtimeService.broadcast("knowledge_changed", Map.of("action", "save_history"));
+            sendJson(exchange, 200, res);
+            return;
+        }
+        if (path.startsWith("/api/knowledge/history/") && "DELETE".equals(method)) {
+            String id = path.substring("/api/knowledge/history/".length());
+            Map<String, Object> res = skillKnowledge.deleteHistory(id);
+            runtimeService.broadcast("knowledge_changed", Map.of("action", "delete_history"));
+            sendJson(exchange, 200, res);
+            return;
+        }
+        if ("/api/knowledge/generate-video".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            java.util.List<String> skills = new java.util.ArrayList<>();
+            if (body.get("skills") instanceof java.util.List<?> l) {
+                for (Object o : l) skills.add(String.valueOf(o));
+            }
+            String topic = LocalJson.getString(body, "topic", "");
+            String extraNotes = LocalJson.getString(body, "extraNotes", "");
+            String aspectRatio = LocalJson.getString(body, "aspect_ratio", "9:16");
+            int duration = getInt(body, "duration", 60);
+
+            String accId = LocalJson.getString(body, "account_id", "");
+            String prxId = LocalJson.getString(body, "proxy_id", "");
+            assignProxyForCapability("video", accId, prxId, java.util.Set.of());
+
+            String prompt = skillKnowledge.buildVideoPrompt(skills, topic, extraNotes);
+            Map<String, Object> vidReq = new LinkedHashMap<>();
+            vidReq.put("model", "muse-video");
+            vidReq.put("prompt", prompt);
+            vidReq.put("duration", duration);
+            vidReq.put("aspect_ratio", aspectRatio);
+
+            HttpRequest.Builder reqB = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/generations"))
+                    .timeout(Duration.ofMinutes(3))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(vidReq)));
+            String apiKey = resolveApiKey();
+            if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
+
+            HttpResponse<byte[]> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
+            addCorsHeaders(exchange.getResponseHeaders());
+            exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+            byte[] outBytes = resp.body();
+            exchange.sendResponseHeaders(resp.statusCode(), outBytes.length == 0 ? -1 : outBytes.length);
+            if (outBytes.length > 0) {
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(outBytes);
+                }
+            }
+            return;
+        }
+        if ("/api/knowledge/generate".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            java.util.List<String> skills = new java.util.ArrayList<>();
+            if (body.get("skills") instanceof java.util.List<?> l) {
+                for (Object o : l) skills.add(String.valueOf(o));
+            }
+            String topic = LocalJson.getString(body, "topic", "");
+            String extraNotes = LocalJson.getString(body, "extraNotes", "");
+            boolean stream = !(body.get("stream") instanceof Boolean b) || b;
+
+            String accId = LocalJson.getString(body, "account_id", "");
+            String prxId = LocalJson.getString(body, "proxy_id", "");
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+
+            Map<String, Object> chatPayload = skillKnowledge.buildChatPayload(skills, topic, extraNotes, stream);
+            byte[] payloadBytes = LocalJson.stringify(chatPayload).getBytes(StandardCharsets.UTF_8);
+
+            HttpRequest.Builder builder = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/v1/chat/completions"))
+                    .timeout(Duration.ofMinutes(5))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream, application/json")
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payloadBytes));
+            String apiKey = resolveApiKey();
+            if (!apiKey.isEmpty()) builder.header("Authorization", "Bearer " + apiKey);
+
+            HttpResponse<InputStream> resp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
+            Headers respHeaders = exchange.getResponseHeaders();
+            addCorsHeaders(respHeaders);
+            String ct = resp.headers().firstValue("Content-Type").orElse("application/json; charset=utf-8");
+            respHeaders.set("Content-Type", ct);
+            respHeaders.set("Cache-Control", "no-cache");
+            exchange.sendResponseHeaders(resp.statusCode(), 0);
+            try (InputStream in = resp.body(); OutputStream out = exchange.getResponseBody()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                    out.flush();
+                }
+            }
+            return;
+        }
+        sendError(exchange, 404, "Không tìm thấy endpoint knowledge: " + path);
+    }
+
     private void handleFreeProxies(HttpExchange exchange, String method, String path, String query) throws Exception {
         if ("/api/free-proxies".equals(path) && "GET".equals(method)) {
             String statusFilter = "";
@@ -873,7 +1603,9 @@ public final class MuseApiProxy {
                 if (body.get("count") instanceof Number n) count = n.intValue();
                 specificUrl = LocalJson.getString(body, "proxyUrl", "");
             }
-            sendJson(exchange, 200, freeProxyService.promoteBestProxies(count, specificUrl));
+            Map<String, Object> res = freeProxyService.promoteBestProxies(count, specificUrl);
+            runtimeService.syncNowBlocking(true);
+            sendJson(exchange, 200, res);
             return;
         }
         sendError(exchange, 404, "Không tìm thấy endpoint free-proxies: " + path);
@@ -1039,6 +1771,251 @@ public final class MuseApiProxy {
         } catch (Exception ignored) {
         }
         return "";
+    }
+
+    private void handleBatch(HttpExchange exchange, String method, String path) throws Exception {
+        if ("/api/batch/history".equals(path) && "GET".equals(method)) {
+            sendJson(exchange, 200, batchStudio.listBatches());
+            return;
+        }
+        if ("/api/batch/sample-csv".equals(path) && "GET".equals(method)) {
+            byte[] csv = BatchStudioService.buildSampleCsv();
+            Headers h = exchange.getResponseHeaders();
+            addCorsHeaders(h);
+            h.set("Content-Type", "text/csv; charset=utf-8");
+            h.set("Content-Disposition", "attachment; filename=\"affiliate-products-sample.csv\"");
+            exchange.sendResponseHeaders(200, csv.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(csv);
+            }
+            return;
+        }
+        if (path.startsWith("/api/batch/history/") && "DELETE".equals(method)) {
+            String id = path.substring("/api/batch/history/".length());
+            Map<String, Object> res = batchStudio.deleteBatch(id);
+            runtimeService.broadcast("batch_changed", Map.of("action", "delete", "id", id));
+            sendJson(exchange, 200, res);
+            return;
+        }
+        if (!"POST".equals(method)) {
+            sendError(exchange, 405, "Chỉ hỗ trợ POST");
+            return;
+        }
+        byte[] raw = exchange.getRequestBody().readAllBytes();
+        Map<String, Object> body = raw.length > 0
+                ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                : Map.of();
+
+        if ("/api/batch/history".equals(path)) {
+            Map<String, Object> res = batchStudio.saveBatch(body);
+            runtimeService.broadcast("batch_changed", Map.of("action", "save"));
+            sendJson(exchange, 200, res);
+            return;
+        }
+        if ("/api/batch/upload".equals(path)) {
+            sendJson(exchange, 200, batchStudio.saveUpload(body));
+            return;
+        }
+        if ("/api/batch/export-zip".equals(path)) {
+            byte[] zip = batchStudio.exportAffiliateZip(body);
+            Headers h = exchange.getResponseHeaders();
+            addCorsHeaders(h);
+            h.set("Content-Type", "application/zip");
+            h.set("Content-Disposition", "attachment; filename=\"affiliate-bundle.zip\"");
+            exchange.sendResponseHeaders(200, zip.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(zip);
+            }
+            return;
+        }
+        String accId = LocalJson.getString(body, "account_id", "");
+        String prxId = LocalJson.getString(body, "proxy_id", "");
+        if ("/api/batch/fetch-product".equals(path)) {
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+            sendJson(exchange, 200, batchStudio.fetchProductFromUrl(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/batch/clone-analyze".equals(path)) {
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+            sendJson(exchange, 200, batchStudio.analyzeCloneSource(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/batch/plan-item".equals(path)) {
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+            sendJson(exchange, 200, batchStudio.planItemScript(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/batch/render-storyboard".equals(path)) {
+            assignProxyForCapability("image", accId, prxId, java.util.Set.of());
+            sendJson(exchange, 200, batchStudio.renderStoryboardItem(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/batch/merge".equals(path)) {
+            sendJson(exchange, 200, batchStudio.mergeVideoClips(body));
+            return;
+        }
+        sendError(exchange, 404, "Endpoint không tồn tại: " + path);
+    }
+
+    private void handleComicMedia(HttpExchange exchange, String subPath) throws IOException {
+        int slash = subPath.indexOf('/');
+        if (slash <= 0 || slash >= subPath.length() - 1) {
+            sendError(exchange, 404, "Không tìm thấy tệp truyện tranh");
+            return;
+        }
+        String projectId = subPath.substring(0, slash);
+        String relPath = subPath.substring(slash + 1);
+        byte[] bytes = comicStudio.readMediaBytes(projectId, relPath);
+        if (bytes == null) {
+            sendError(exchange, 404, "Không tìm thấy ảnh truyện tranh");
+            return;
+        }
+        Headers h = exchange.getResponseHeaders();
+        addCorsHeaders(h);
+        String lower = relPath.toLowerCase();
+        String ct = lower.endsWith(".pdf") ? "application/pdf"
+                : (lower.endsWith(".zip") || lower.endsWith(".cbz")) ? "application/zip"
+                : ComicRenderer.detectImageMime(bytes,
+                        (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "image/jpeg" : "image/png");
+        h.set("Content-Type", ct);
+        h.set("Cache-Control", "no-cache");
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleComic(HttpExchange exchange, String method, String path, String query) throws Exception {
+        if ("/api/comic/projects".equals(path) && "GET".equals(method)) {
+            sendJson(exchange, 200, comicStudio.listProjects());
+            return;
+        }
+        if ("/api/comic/script".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = raw.length > 0
+                    ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                    : Map.of();
+            sendJson(exchange, 200, comicStudio.generateScript(body));
+            return;
+        }
+        if (path.startsWith("/api/comic/jobs/")) {
+            String rest = path.substring("/api/comic/jobs/".length());
+            if (rest.endsWith("/cancel") && "POST".equals(method)) {
+                String jobId = rest.substring(0, rest.length() - "/cancel".length());
+                sendJson(exchange, 200, comicStudio.cancelJob(jobId));
+                return;
+            }
+            if ("GET".equals(method) && !rest.isEmpty()) {
+                sendJson(exchange, 200, comicStudio.getJobStatus(rest));
+                return;
+            }
+        }
+        if ("/api/comic/projects".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = raw.length > 0
+                    ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                    : Map.of();
+            sendJson(exchange, 200, comicStudio.saveProject(LocalJson.getString(body, "id", ""), body));
+            return;
+        }
+        if (path.startsWith("/api/comic/projects/")) {
+            String rest = path.substring("/api/comic/projects/".length());
+            int slash = rest.indexOf('/');
+            String projectId = slash < 0 ? rest : rest.substring(0, slash);
+            String action = slash < 0 ? "" : rest.substring(slash + 1);
+
+            if (action.isEmpty()) {
+                if ("GET".equals(method)) {
+                    sendJson(exchange, 200, comicStudio.getProject(projectId));
+                    return;
+                }
+                if ("POST".equals(method) || "PATCH".equals(method)) {
+                    byte[] raw = exchange.getRequestBody().readAllBytes();
+                    Map<String, Object> body = raw.length > 0
+                            ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                            : Map.of();
+                    sendJson(exchange, 200, comicStudio.saveProject(projectId, body));
+                    return;
+                }
+                if ("DELETE".equals(method)) {
+                    sendJson(exchange, 200, comicStudio.deleteProject(projectId));
+                    return;
+                }
+            }
+            if ("export".equals(action) && "GET".equals(method)) {
+                String fmt = "zip";
+                int partNum = 0;
+                if (query != null) {
+                    for (String qPart : query.split("&")) {
+                        int eq = qPart.indexOf('=');
+                        if (eq <= 0) continue;
+                        String k = qPart.substring(0, eq);
+                        String v = java.net.URLDecoder.decode(qPart.substring(eq + 1), StandardCharsets.UTF_8);
+                        if ("format".equals(k)) fmt = v;
+                        if ("part".equals(k)) {
+                            try {
+                                partNum = Integer.parseInt(v);
+                            } catch (NumberFormatException ignored) {
+                            }
+                        }
+                    }
+                }
+                ComicStudioService.ExportResult exp = comicStudio.exportProject(projectId, fmt, partNum);
+                Headers h = exchange.getResponseHeaders();
+                addCorsHeaders(h);
+                h.set("Content-Type", exp.contentType());
+                h.set("Content-Disposition", "attachment; filename=\"" + exp.filename() + "\"");
+                exchange.sendResponseHeaders(200, exp.bytes().length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(exp.bytes());
+                }
+                return;
+            }
+            if ("POST".equals(method)) {
+                byte[] raw = exchange.getRequestBody().readAllBytes();
+                Map<String, Object> body = raw.length > 0
+                        ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                        : Map.of();
+                switch (action) {
+                    case "sheets", "anchor", "pages", "redo", "auto" -> {
+                        String jobAction = "auto".equals(action) ? "auto_all" : action;
+                        sendJson(exchange, 200, comicStudio.startJob(projectId, jobAction, body));
+                        return;
+                    }
+                    case "upload" -> {
+                        sendJson(exchange, 200, comicStudio.uploadAsset(
+                                projectId,
+                                LocalJson.getString(body, "key", ""),
+                                LocalJson.getString(body, "dataUrl", "")));
+                        return;
+                    }
+                    case "proof" -> {
+                        java.util.List<String> pageIds = new java.util.ArrayList<>();
+                        if (body.get("pageIds") instanceof java.util.List<?> pl) {
+                            for (Object o : pl) pageIds.add(String.valueOf(o));
+                        }
+                        sendJson(exchange, 200, comicStudio.proofProject(projectId, pageIds));
+                        return;
+                    }
+                    case "sheets/batch" -> {
+                        Map<String, Object> res = comicStudio.batchAddSheets(projectId, body);
+                        if (res.get("vaultSavedCount") instanceof Number n && n.intValue() > 0) {
+                            runtimeService.broadcast("characters_changed", Map.of("action", "batch"));
+                        }
+                        sendJson(exchange, 200, res);
+                        return;
+                    }
+                    case "cards" -> {
+                        sendJson(exchange, 200, comicStudio.buildCards(projectId));
+                        return;
+                    }
+                    default -> {
+                    }
+                }
+            }
+        }
+        sendError(exchange, 404, "Endpoint Comic Studio không tồn tại: " + path);
     }
 
     public static void sendJson(HttpExchange exchange, int status, Object data) throws IOException {

@@ -272,11 +272,12 @@ public final class ScriptStudioService {
         if (mediaUrls == null || mediaUrls.isEmpty()) {
             throw new IllegalArgumentException("Chưa có video cảnh nào để ghép.");
         }
-        if (!isFfmpegAvailable()) {
+        String ffmpegExe = resolveFfmpegExecutable();
+        if (ffmpegExe == null) {
             return Map.of(
                     "ok", false,
                     "ffmpegAvailable", false,
-                    "message", "Máy chưa cài ffmpeg trong PATH. Bạn có thể tải từng cảnh 10s và file phụ đề .srt."
+                    "message", "Máy chưa cài ffmpeg. Hãy cài ffmpeg hoặc imageio-ffmpeg trong Python venv."
             );
         }
 
@@ -309,13 +310,26 @@ public final class ScriptStudioService {
         Path outFile = mergedDir.resolve(outName);
 
         ProcessBuilder pb = new ProcessBuilder(
-                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                ffmpegExe, "-y", "-f", "concat", "-safe", "0",
                 "-i", listFile.toString(), "-c", "copy", outFile.toString()
         );
         pb.redirectErrorStream(true);
         Process p = pb.start();
         String log = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         int code = p.waitFor();
+        if (code != 0 || !Files.isRegularFile(outFile)) {
+            // Fallback re-encode neu cac canh khac codec/stream
+            ProcessBuilder pb2 = new ProcessBuilder(
+                    ffmpegExe, "-y", "-f", "concat", "-safe", "0",
+                    "-i", listFile.toString(),
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
+                    "-c:a", "aac", outFile.toString()
+            );
+            pb2.redirectErrorStream(true);
+            Process p2 = pb2.start();
+            log = new String(p2.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            code = p2.waitFor();
+        }
         if (code != 0 || !Files.isRegularFile(outFile)) {
             throw new IllegalStateException("ffmpeg ghép video thất bại: " + log);
         }
@@ -338,13 +352,27 @@ public final class ScriptStudioService {
         return Files.readAllBytes(p);
     }
 
-    private boolean isFfmpegAvailable() {
+    public String resolveFfmpegExecutable() {
         try {
             Process p = new ProcessBuilder("ffmpeg", "-version").start();
-            return p.waitFor() == 0;
-        } catch (Exception e) {
-            return false;
+            if (p.waitFor() == 0) return "ffmpeg";
+        } catch (Exception ignored) {
         }
+        // Tim ffmpeg trong .venv cua muse2api (imageio-ffmpeg)
+        Path venvBins = Paths.get("muse2api", "packages", "backend", ".venv",
+                "Lib", "site-packages", "imageio_ffmpeg", "binaries").toAbsolutePath();
+        if (Files.isDirectory(venvBins)) {
+            try (var s = Files.list(venvBins)) {
+                var found = s.filter(Files::isRegularFile)
+                        .filter(f -> f.getFileName().toString().toLowerCase().contains("ffmpeg"))
+                        .findFirst();
+                if (found.isPresent()) return found.get().toString();
+            } catch (IOException ignored) {
+            }
+        }
+        Path cFfmpeg = Paths.get("C:\\ffmpeg\\bin\\ffmpeg.exe");
+        if (Files.isRegularFile(cFfmpeg)) return cFfmpeg.toString();
+        return null;
     }
 
     private String callMuseChat(Map<String, Object> body, String apiKey) throws IOException, InterruptedException {
