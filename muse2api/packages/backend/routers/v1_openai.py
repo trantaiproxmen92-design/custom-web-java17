@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import json
 import logging
 import math
@@ -135,6 +136,7 @@ class VideoGenReq(BaseModel):
     files: list[Any] | None = None
     image_url: Any = None
     reference_image: str | None = None
+    account_id: str | None = None
 
 
 class SpeechReq(BaseModel):
@@ -543,7 +545,10 @@ def images_generations(body: ImageGenReq, request: Request):
 
     db.create_task(task_id, "image", status="running", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
     t0 = time.time()
-    try:
+    count = max(1, min(int(body.n or 1), 24))
+    base = str(request.base_url).rstrip("/")
+
+    def _run_one_image(_idx: int) -> tuple[dict[str, Any], dict[str, Any]]:
         gen_kwargs: dict[str, Any] = {
             "expect_kind": "image",
             "images": refs,
@@ -553,15 +558,6 @@ def images_generations(body: ImageGenReq, request: Request):
         if pref_acc:
             gen_kwargs["preferred_account_id"] = pref_acc
         res = pool.generate_media(prompt, **gen_kwargs)
-        db.update_task(
-            task_id,
-            status="completed",
-            account_id=res["account_id"],
-            session_id=res["session_id"],
-            media_filename=res["filename"],
-            latency_ms=int((time.time() - t0) * 1000),
-        )
-        base = str(request.base_url).rstrip("/")
         item: dict[str, Any] = {
             "revised_prompt": body.prompt,
             "url": f"{base}/v1/media/{res['filename']}",
@@ -572,7 +568,42 @@ def images_generations(body: ImageGenReq, request: Request):
         if body.response_format == "b64_json":
             with open(os.path.join(cfg.media_dir, res["filename"]), "rb") as f:
                 item["b64_json"] = base64.b64encode(f.read()).decode("ascii")
-        return {"created": int(time.time()), "data": [item]}
+        return res, item
+
+    try:
+        if count == 1:
+            res, item = _run_one_image(0)
+            db.update_task(
+                task_id,
+                status="completed",
+                account_id=res["account_id"],
+                session_id=res["session_id"],
+                media_filename=res["filename"],
+                latency_ms=int((time.time() - t0) * 1000),
+            )
+            return {"created": int(time.time()), "data": [item]}
+
+        results: list[tuple[dict[str, Any], dict[str, Any]]] = []
+        last_exc: Exception | None = None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=count) as ex:
+            futs = [ex.submit(_run_one_image, idx) for idx in range(count)]
+            for fut in futs:
+                try:
+                    results.append(fut.result())
+                except Exception as exc:
+                    last_exc = exc
+        if not results:
+            raise last_exc or RuntimeError("All image generation slots failed")
+        first_res = results[0][0]
+        db.update_task(
+            task_id,
+            status="completed",
+            account_id=first_res["account_id"],
+            session_id=first_res["session_id"],
+            media_filename=first_res["filename"],
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+        return {"created": int(time.time()), "data": [pair[1] for pair in results]}
     except NoCandidateAccountError as exc:
         _safe_fail_task(db, task_id, str(exc), int((time.time() - t0) * 1000))
         raise HTTPException(status_code=503, detail={"error": {"message": str(exc), "type": "service_unavailable_error"}})
@@ -817,7 +848,9 @@ def create_video_task(body: VideoGenReq, request: Request):
         prompt_preview=body.prompt,
         input_request=body.model_dump(exclude_none=True),
     )
-    threading.Thread(target=_run_async_media, args=(db, pool, task_id, prompt, "video", refs, timeout), daemon=True).start()
+    pref_acc = (body.account_id or "").strip() or None
+    thread_args = (db, pool, task_id, prompt, "video", refs, timeout, pref_acc) if pref_acc else (db, pool, task_id, prompt, "video", refs, timeout)
+    threading.Thread(target=_run_async_media, args=thread_args, daemon=True).start()
     return {"id": task_id, "status": "queued", "progress": 10}
 
 

@@ -1740,12 +1740,13 @@
             </div>
           </div>
 
-          <!-- Thanh 4 bước Wizard -->
+          <!-- Thanh 5 bước Wizard -->
           <div class="wizard-steps" id="cmStepBar" style="margin-bottom:14px;">
             <button type="button" class="wizard-step active" data-step="1">1. Ý tưởng &amp; Kịch bản <span class="badge badge-ghost comic-step-badge" id="cmStepBadge1">0 tr</span></button>
             <button type="button" class="wizard-step" data-step="2">2. Sheet Nhân vật &amp; Bối cảnh <span class="badge badge-ghost comic-step-badge" id="cmStepBadge2">0/0</span></button>
             <button type="button" class="wizard-step" data-step="3">3. Vẽ trang Neo &amp; Hàng loạt <span class="badge badge-ghost comic-step-badge" id="cmStepBadge3">0/0</span></button>
             <button type="button" class="wizard-step" data-step="4">4. Soát chữ, Đọc &amp; Xuất <span class="badge badge-ghost comic-step-badge" id="cmStepBadge4">0</span></button>
+            <button type="button" class="wizard-step" data-step="5">5. Tạo Hoạt Hình <span class="badge badge-ghost comic-step-badge" id="cmStepBadge5">0/0</span></button>
           </div>
 
           <!-- BƯỚC 1: Ý TƯỞNG & KỊCH BẢN -->
@@ -2022,6 +2023,104 @@
 
             <div id="cmProofContainer" class="comic-proof-container"></div>
           </div>
+
+          <!-- BƯỚC 5: TẠO HOẠT HÌNH AI -->
+          <div id="cmStep5" class="comic-step hidden">
+            <div class="card" style="margin-bottom:14px;">
+              <div class="card-header">
+                <h3>🎬 Bước 5: Tạo Hoạt Hình AI (Từ Truyện &amp; Panel)</h3>
+                <span class="badge badge-ghost" id="cmAnimSummaryBadge">Chưa lập storyboard</span>
+              </div>
+
+              <div class="form-row comic-anim-grid-controls">
+                <div class="form-group">
+                  <label for="cmAnimPart">Phạm vi Phần / Chương</label>
+                  <select id="cmAnimPart">
+                    <option value="0">Tất cả các Phần</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimInputMode">Nguồn Keyframe đầu vào</label>
+                  <select id="cmAnimInputMode">
+                    <option value="panel">Cắt từng khung Panel (Khuyên dùng)</option>
+                    <option value="page">Nguyên trang truyện (Tiết kiệm Video)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimAspect">Tỉ lệ Video Hoạt Hình</label>
+                  <select id="cmAnimAspect">
+                    <option value="9:16">Dọc 9:16 (Shorts / Reels / TikTok)</option>
+                    <option value="16:9">Ngang 16:9 (YouTube / Anime)</option>
+                    <option value="1:1">Vuông 1:1</option>
+                    <option value="3:4">Dọc 3:4</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimDuration">Thời lượng mặc định / cảnh</label>
+                  <select id="cmAnimDuration">
+                    <option value="5">5 giây / cảnh</option>
+                    <option value="10">10 giây / cảnh</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimAudioMode">Âm thanh &amp; Lời thoại</label>
+                  <select id="cmAnimAudioMode">
+                    <option value="tts">Lồng tiếng Muse TTS + Phụ đề .SRT</option>
+                    <option value="native">Giữ âm thanh gốc AI Video + .SRT</option>
+                    <option value="silent">Tắt tiếng + Chỉ phụ đề .SRT</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimVoice">Giọng đọc Muse TTS</label>
+                  <select id="cmAnimVoice">
+                    <option value="">Tự động chọn giọng Việt</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimAccountSelect">Tài khoản Video Muse</label>
+                  <select id="cmAnimAccountSelect">
+                    <option value="">Tự động (All TK Video rảnh song song)</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimProxySelect">Proxy cho Video</label>
+                  <select id="cmAnimProxySelect">
+                    <option value="">Tự động (Nhanh nhất)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:8px 0 12px;">
+                <label class="checkbox-inline" style="margin:0;">
+                  <input type="checkbox" id="cmAnimBurnSubs" checked />
+                  <span>Ghi đè phụ đề tiếng Việt (.SRT) lên Video tập phim hoàn chỉnh</span>
+                </label>
+              </div>
+
+              <div class="btn-group" style="flex-wrap:wrap;">
+                <button class="btn btn-primary btn-sm" id="btnCmAnimPlan" type="button">🧠 Lên Storyboard Hoạt Hình</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmAnimSave" type="button">💾 Lưu Storyboard</button>
+                <button class="btn btn-primary btn-sm" id="btnCmAnimRenderAll" type="button">🎬 Render cảnh còn thiếu</button>
+                <button class="btn btn-secondary btn-sm hidden" id="btnCmAnimRetryFailed" type="button">↻ Render lại cảnh lỗi</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmAnimMerge" type="button">🎞️ Ghép Tập MP4 + SRT</button>
+                <button class="btn btn-primary btn-sm" id="btnCmAnimAutoAll" type="button">⚡ Chạy Tự Động A-Z (Bước 5)</button>
+              </div>
+            </div>
+
+            <div class="card hidden" id="cmAnimFinalBox" style="margin-bottom:14px;">
+              <div class="card-header">
+                <h3 id="cmAnimFinalTitle">🎬 Tập Phim Hoạt Hình Hoàn Chỉnh</h3>
+                <span class="badge badge-ok" id="cmAnimFinalStatus">Sẵn sàng</span>
+              </div>
+              <video id="cmAnimFinalPlayer" controls playsinline style="width:100%;max-height:460px;border-radius:10px;background:#05080f;margin-bottom:10px;"></video>
+              <div class="btn-group" style="flex-wrap:wrap;">
+                <a class="btn btn-primary btn-sm" id="cmAnimFinalDownloadMp4" href="#" download="comic_anim.mp4">⬇️ Tải Tập Phim MP4</a>
+                <a class="btn btn-secondary btn-sm hidden" id="cmAnimFinalDownloadSrt" href="#" download="comic_anim.srt">📄 Tải Phụ Đề .SRT</a>
+              </div>
+            </div>
+
+            <div id="cmAnimScenesList" class="comic-anim-list"></div>
+          </div>
         </section>
 
         <!-- TAB 5: GIỌNG NÓI TTS -->
@@ -2102,6 +2201,7 @@
                 <span class="badge badge-ok" id="runtimeSseBadge">🟢 Runtime Sync</span>
               </div>
               <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnAllAccountsFullRole" type="button" title="Cho phép tất cả tài khoản chạy cả Tạo Video + Tạo ảnh + Chat + TTS">🌟 Bật Đa năng tất cả</button>
                 <button class="btn btn-secondary btn-sm" id="btnTestAllAccounts" type="button">⚡ Kiểm tra tất cả</button>
                 <button class="btn btn-secondary btn-sm" id="btnKeepAliveAllAccounts" type="button">💓 KeepAlive tất cả</button>
                 <button class="btn btn-secondary btn-sm" id="btnRefreshAllQuota" type="button">↻ Cập nhật Quota</button>
@@ -2352,6 +2452,7 @@
         <div class="form-group">
           <label for="accRoleType">Loại tài khoản</label>
           <select id="accRoleType">
+            <option value="all">🌟 Đa năng (Video + Ảnh + Ý tưởng + TTS)</option>
             <option value="video">🎬 Tạo Video (chỉ dùng cho tạo video)</option>
             <option value="creative" selected>🎨 Tạo ảnh, lên ý tưởng, chat...</option>
           </select>

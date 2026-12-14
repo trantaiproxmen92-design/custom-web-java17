@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -32,6 +33,8 @@ public final class MuseApiProxy {
     private final WorkspaceStateService workspaceState;
     private final BatchStudioService batchStudio;
     private final AccountProxyRuntimeService runtimeService;
+    private final AtomicInteger accountRrCursor = new java.util.concurrent.atomic.AtomicInteger(0);
+    private final Object proxyAssignLock = new Object();
     private final AffiliateStudioService affiliateStudio;
     private final ComicStudioService comicStudio;
     private final AtomicReference<String> cachedApiKey = new AtomicReference<>("");
@@ -367,6 +370,10 @@ public final class MuseApiProxy {
             }
 
             // 4. Admin Console API proxies (co luu tru Runtime JSON cuc bo + dong bo 2 chieu)
+            if ("/api/admin/concurrency".equals(path) && "GET".equals(method)) {
+                sendJson(exchange, 200, computeConcurrencyStats());
+                return;
+            }
             if ("/api/admin/accounts".equals(path) && "GET".equals(method)) {
                 handleGetAdminAccounts(exchange, qs);
                 return;
@@ -441,7 +448,11 @@ public final class MuseApiProxy {
 
         String preferredAccountId = LocalJson.getString(body, "account_id", "").trim();
         String preferredProxyId = LocalJson.getString(body, "proxy_id", "").trim();
-        body.remove("account_id");
+        if (preferredAccountId.isEmpty()) {
+            body.remove("account_id");
+        } else {
+            body.put("account_id", preferredAccountId);
+        }
         body.remove("proxy_id");
         byte[] forwardBytes = LocalJson.stringify(body).getBytes(StandardCharsets.UTF_8);
 
@@ -526,6 +537,41 @@ public final class MuseApiProxy {
     }
 
     @SuppressWarnings("unchecked")
+    private Map<String, Object> computeConcurrencyStats() {
+        int totalEnabled = 0;
+        int chat = 0;
+        int image = 0;
+        int video = 0;
+        int speech = 0;
+        try {
+            Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
+            if (accountsRoot.get("accounts") instanceof java.util.List<?> accList) {
+                for (Object o : accList) {
+                    if (!(o instanceof Map<?, ?> raw)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) raw;
+                    if (!Boolean.TRUE.equals(acc.get("enabled"))) continue;
+                    String status = LocalJson.getString(acc, "status", "");
+                    if ("expired".equals(status) || "resetting".equals(status)) continue;
+                    totalEnabled++;
+                    if (supportsCapability(acc, "chat")) chat++;
+                    if (supportsCapability(acc, "image")) image++;
+                    if (supportsCapability(acc, "video")) video++;
+                    if (supportsCapability(acc, "speech")) speech++;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return Map.of(
+                "ok", true,
+                "totalEnabled", Math.max(1, totalEnabled),
+                "chat", Math.max(1, chat),
+                "image", Math.max(1, image),
+                "video", Math.max(1, video),
+                "speech", Math.max(1, speech)
+        );
+    }
+
+    @SuppressWarnings("unchecked")
     private Map<String, String> assignProxyForCapability(
             String capability,
             String preferredAccountId,
@@ -534,65 +580,66 @@ public final class MuseApiProxy {
         if ("image".equalsIgnoreCase(capability)) {
             return resolveDirectAccountWithoutProxy(capability, preferredAccountId);
         }
-        try {
-            Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
-            java.util.List<Map<String, Object>> proxies = new java.util.ArrayList<>();
-            if (proxiesRoot.get("proxies") instanceof java.util.List<?> list) {
-                for (Object o : list) {
-                    if (o instanceof Map<?, ?> m) proxies.add((Map<String, Object>) m);
-                }
-            }
-
-            Map<String, Object> chosenProxy = null;
-            if (!preferredProxyId.isEmpty()) {
-                for (Map<String, Object> p : proxies) {
-                    if (preferredProxyId.equals(LocalJson.getString(p, "id", ""))) {
-                        chosenProxy = p;
-                        break;
+        synchronized (proxyAssignLock) {
+            try {
+                Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
+                java.util.List<Map<String, Object>> proxies = new java.util.ArrayList<>();
+                if (proxiesRoot.get("proxies") instanceof java.util.List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Map<?, ?> m) proxies.add((Map<String, Object>) m);
                     }
                 }
-            } else {
-                chosenProxy = findLowestLatencyAliveProxy(proxies, true, excludeProxyIds);
-                if (chosenProxy == null && excludeProxyIds.isEmpty()) {
+
+                Map<String, Map<String, Object>> aliveProxyById = new LinkedHashMap<>();
+                for (Map<String, Object> p : proxies) {
+                    String pid = LocalJson.getString(p, "id", "");
+                    String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
+                    if (!pid.isEmpty()
+                            && "alive".equals(LocalJson.getString(p, "status", ""))
+                            && ("http".equals(scheme) || "https".equals(scheme))
+                            && (excludeProxyIds == null || !excludeProxyIds.contains(pid))) {
+                        aliveProxyById.put(pid, p);
+                    }
+                }
+
+                Map<String, Object> explicitProxy = null;
+                if (!preferredProxyId.isEmpty()) {
+                    for (Map<String, Object> p : proxies) {
+                        if (preferredProxyId.equals(LocalJson.getString(p, "id", ""))) {
+                            explicitProxy = p;
+                            break;
+                        }
+                    }
+                } else if (aliveProxyById.isEmpty() && (excludeProxyIds == null || excludeProxyIds.isEmpty())) {
                     try {
-                        freeProxyService.promoteBestProxies(1, "");
+                        freeProxyService.promoteBestProxies(3, "");
                         proxiesRoot = fetchAdminJson("/admin/proxies");
                         proxies.clear();
                         if (proxiesRoot.get("proxies") instanceof java.util.List<?> list2) {
                             for (Object o : list2) {
-                                if (o instanceof Map<?, ?> m) proxies.add((Map<String, Object>) m);
+                                if (o instanceof Map<?, ?> m) {
+                                    Map<String, Object> pm = (Map<String, Object>) m;
+                                    proxies.add(pm);
+                                    String pid = LocalJson.getString(pm, "id", "");
+                                    String scheme = LocalJson.getString(pm, "scheme", "").toLowerCase();
+                                    if (!pid.isEmpty() && "alive".equals(LocalJson.getString(pm, "status", ""))
+                                            && ("http".equals(scheme) || "https".equals(scheme))) {
+                                        aliveProxyById.put(pid, pm);
+                                    }
+                                }
                             }
                         }
-                        chosenProxy = findLowestLatencyAliveProxy(proxies, true, excludeProxyIds);
                     } catch (Exception ignored) {
                     }
                 }
-                if (chosenProxy == null) {
-                    chosenProxy = findLowestLatencyAliveProxy(proxies, false, excludeProxyIds);
-                }
-            }
 
-            Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
-            if (!(accountsRoot.get("accounts") instanceof java.util.List<?> accList) || accList.isEmpty()) {
-                return Map.of();
-            }
-
-            Map<String, Object> targetAcc = null;
-            if (!preferredAccountId.isEmpty()) {
-                for (Object o : accList) {
-                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
-                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
-                    String id = LocalJson.getString(acc, "id", "");
-                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
-                    String status = LocalJson.getString(acc, "status", "");
-                    if (preferredAccountId.equals(id) && enabled && !"expired".equals(status) && !"resetting".equals(status)
-                            && supportsCapability(acc, capability)) {
-                        targetAcc = acc;
-                        break;
-                    }
+                Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
+                if (!(accountsRoot.get("accounts") instanceof java.util.List<?> accList) || accList.isEmpty()) {
+                    return Map.of();
                 }
-            }
-            if (targetAcc == null) {
+
+                java.util.List<Map<String, Object>> eligible = new java.util.ArrayList<>();
+                java.util.List<Map<String, Object>> healthyOnly = new java.util.ArrayList<>();
                 for (Object o : accList) {
                     if (!(o instanceof Map<?, ?> rawAcc)) continue;
                     Map<String, Object> acc = (Map<String, Object>) rawAcc;
@@ -600,42 +647,103 @@ public final class MuseApiProxy {
                     String status = LocalJson.getString(acc, "status", "");
                     if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
                     if (!supportsCapability(acc, capability)) continue;
-                    if (targetAcc == null || "healthy".equals(status)) {
-                        targetAcc = acc;
-                        if ("healthy".equals(status)) break;
+                    eligible.add(acc);
+                    if ("healthy".equals(status)) healthyOnly.add(acc);
+                }
+                if (eligible.isEmpty()) return Map.of();
+
+                java.util.List<Map<String, Object>> poolAccs = healthyOnly.isEmpty() ? eligible : healthyOnly;
+                Map<String, Object> targetAcc = null;
+                if (!preferredAccountId.isEmpty()) {
+                    for (Map<String, Object> acc : eligible) {
+                        if (preferredAccountId.equals(LocalJson.getString(acc, "id", ""))) {
+                            targetAcc = acc;
+                            break;
+                        }
                     }
                 }
-            }
-            if (targetAcc == null) {
+                if (targetAcc == null) {
+                    int idx = Math.floorMod(accountRrCursor.getAndIncrement(), poolAccs.size());
+                    targetAcc = poolAccs.get(idx);
+                }
+
+                if (!preferredAccountId.isEmpty() || explicitProxy != null) {
+                    String accId = LocalJson.getString(targetAcc, "id", "");
+                    String accLabel = LocalJson.getString(targetAcc, "label", accId);
+                    String curProxyId = LocalJson.getString(targetAcc, "proxy_id", "");
+                    Map<String, Object> chosen = explicitProxy != null ? explicitProxy : aliveProxyById.get(curProxyId);
+                    if (chosen == null) {
+                        chosen = findLowestLatencyAliveProxy(proxies, true, excludeProxyIds);
+                        if (chosen == null) chosen = findLowestLatencyAliveProxy(proxies, false, excludeProxyIds);
+                    }
+                    if (chosen != null) {
+                        String bestProxyId = LocalJson.getString(chosen, "id", "");
+                        String bestProxyMasked = LocalJson.getString(chosen, "proxy_masked", bestProxyId);
+                        int bestLatency = getInt(chosen, "latency_ms", 0);
+                        if (!bestProxyId.equals(curProxyId)) {
+                            patchAccountProxy(accId, bestProxyId);
+                        }
+                        String info = bestProxyMasked + " (" + bestLatency + " ms) · " + accLabel;
+                        return Map.of("proxyId", bestProxyId, "accountId", accId, "info", info);
+                    }
+                    return Map.of("accountId", accId, "info", "Trực tiếp · " + accLabel);
+                }
+
+                // Auto mode: bao dam TAT CA tai khoan du dieu kien deu co proxy song (khong bo sot TK 2..18)
+                java.util.List<Map<String, Object>> sortedAlive = new java.util.ArrayList<>(aliveProxyById.values());
+                sortedAlive.sort((a, b) -> {
+                    int ca = getInt(a, "account_count", 0);
+                    int cb = getInt(b, "account_count", 0);
+                    if (ca != cb) return Integer.compare(ca, cb);
+                    return Integer.compare(getInt(a, "latency_ms", Integer.MAX_VALUE), getInt(b, "latency_ms", Integer.MAX_VALUE));
+                });
+
+                int rrP = 0;
+                Map<String, Object> targetProxy = null;
+                for (Map<String, Object> acc : eligible) {
+                    String aid = LocalJson.getString(acc, "id", "");
+                    String curP = LocalJson.getString(acc, "proxy_id", "");
+                    Map<String, Object> keep = aliveProxyById.get(curP);
+                    if (keep != null) {
+                        if (acc == targetAcc) targetProxy = keep;
+                        continue;
+                    }
+                    if (!sortedAlive.isEmpty()) {
+                        Map<String, Object> assignP = sortedAlive.get(rrP % sortedAlive.size());
+                        rrP++;
+                        String newPid = LocalJson.getString(assignP, "id", "");
+                        if (!newPid.isEmpty() && !newPid.equals(curP)) {
+                            patchAccountProxy(aid, newPid);
+                            assignP.put("account_count", getInt(assignP, "account_count", 0) + 1);
+                        }
+                        if (acc == targetAcc) targetProxy = assignP;
+                    }
+                }
+
+                String tId = LocalJson.getString(targetAcc, "id", "");
+                String tLabel = LocalJson.getString(targetAcc, "label", tId);
+                if (targetProxy != null) {
+                    String pid = LocalJson.getString(targetProxy, "id", "");
+                    String pMask = LocalJson.getString(targetProxy, "proxy_masked", pid);
+                    int pLat = getInt(targetProxy, "latency_ms", 0);
+                    return Map.of("proxyId", pid, "accountId", tId, "info", pMask + " (" + pLat + " ms) · " + tLabel);
+                }
+                return Map.of("accountId", tId, "info", "Trực tiếp · " + tLabel);
+            } catch (Exception e) {
                 return Map.of();
             }
-
-            String accId = LocalJson.getString(targetAcc, "id", "");
-            String accLabel = LocalJson.getString(targetAcc, "label", accId);
-            String currentProxyId = LocalJson.getString(targetAcc, "proxy_id", "");
-
-            if (chosenProxy != null) {
-                String bestProxyId = LocalJson.getString(chosenProxy, "id", "");
-                String bestProxyMasked = LocalJson.getString(chosenProxy, "proxy_masked", bestProxyId);
-                int bestLatency = getInt(chosenProxy, "latency_ms", 0);
-                if (!bestProxyId.equals(currentProxyId)) {
-                    String patchBody = LocalJson.stringify(Map.of("proxy_id", bestProxyId));
-                    HttpRequest patchReq = HttpRequest.newBuilder()
-                            .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts/" + accId))
-                            .timeout(Duration.ofSeconds(5))
-                            .header("Content-Type", "application/json")
-                            .method("PATCH", HttpRequest.BodyPublishers.ofString(patchBody))
-                            .build();
-                    httpClient.send(patchReq, HttpResponse.BodyHandlers.ofString());
-                }
-                String info = bestProxyMasked + " (" + bestLatency + " ms) · " + accLabel;
-                pythonCore.appendLog("[" + ("video".equalsIgnoreCase(capability) ? "Video AI" : "Creative AI") + "] Chọn proxy: " + info);
-                return Map.of("proxyId", bestProxyId, "accountId", accId, "info", info);
-            }
-            return Map.of("accountId", accId, "info", "Trực tiếp · " + accLabel);
-        } catch (Exception e) {
-            return Map.of();
         }
+    }
+
+    private void patchAccountProxy(String accId, String proxyId) throws IOException, InterruptedException {
+        String patchBody = LocalJson.stringify(Map.of("proxy_id", proxyId));
+        HttpRequest patchReq = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts/" + accId))
+                .timeout(Duration.ofSeconds(5))
+                .header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(patchBody))
+                .build();
+        httpClient.send(patchReq, HttpResponse.BodyHandlers.ofString());
     }
 
     @SuppressWarnings("unchecked")
@@ -645,36 +753,32 @@ public final class MuseApiProxy {
             if (!(accountsRoot.get("accounts") instanceof java.util.List<?> accList) || accList.isEmpty()) {
                 return Map.of();
             }
+            java.util.List<Map<String, Object>> eligible = new java.util.ArrayList<>();
+            java.util.List<Map<String, Object>> healthyOnly = new java.util.ArrayList<>();
+            for (Object o : accList) {
+                if (!(o instanceof Map<?, ?> rawAcc)) continue;
+                Map<String, Object> acc = (Map<String, Object>) rawAcc;
+                boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
+                String status = LocalJson.getString(acc, "status", "");
+                if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
+                if (!supportsCapability(acc, capability)) continue;
+                eligible.add(acc);
+                if ("healthy".equals(status)) healthyOnly.add(acc);
+            }
+            if (eligible.isEmpty()) return Map.of();
             Map<String, Object> targetAcc = null;
             if (!preferredAccountId.isEmpty()) {
-                for (Object o : accList) {
-                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
-                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
-                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
-                    String status = LocalJson.getString(acc, "status", "");
-                    if (preferredAccountId.equals(LocalJson.getString(acc, "id", ""))
-                            && enabled && !"expired".equals(status) && !"resetting".equals(status)
-                            && supportsCapability(acc, capability)) {
+                for (Map<String, Object> acc : eligible) {
+                    if (preferredAccountId.equals(LocalJson.getString(acc, "id", ""))) {
                         targetAcc = acc;
                         break;
                     }
                 }
             }
             if (targetAcc == null) {
-                for (Object o : accList) {
-                    if (!(o instanceof Map<?, ?> rawAcc)) continue;
-                    Map<String, Object> acc = (Map<String, Object>) rawAcc;
-                    boolean enabled = Boolean.TRUE.equals(acc.get("enabled"));
-                    String status = LocalJson.getString(acc, "status", "");
-                    if (!enabled || "expired".equals(status) || "resetting".equals(status)) continue;
-                    if (!supportsCapability(acc, capability)) continue;
-                    if (targetAcc == null || "healthy".equals(status)) {
-                        targetAcc = acc;
-                        if ("healthy".equals(status)) break;
-                    }
-                }
+                java.util.List<Map<String, Object>> poolAccs = healthyOnly.isEmpty() ? eligible : healthyOnly;
+                targetAcc = poolAccs.get(Math.floorMod(accountRrCursor.getAndIncrement(), poolAccs.size()));
             }
-            if (targetAcc == null) return Map.of();
             String accId = LocalJson.getString(targetAcc, "id", "");
             String accLabel = LocalJson.getString(targetAcc, "label", accId);
             return Map.of("accountId", accId, "info", "Trực tiếp (không proxy) · " + accLabel);
@@ -1934,23 +2038,99 @@ public final class MuseApiProxy {
         }
         String projectId = subPath.substring(0, slash);
         String relPath = subPath.substring(slash + 1);
-        byte[] bytes = comicStudio.readMediaBytes(projectId, relPath);
-        if (bytes == null) {
-            sendError(exchange, 404, "Không tìm thấy ảnh truyện tranh");
+        java.nio.file.Path file = comicStudio.resolveMediaFile(projectId, relPath);
+        if (file == null) {
+            sendError(exchange, 404, "Không tìm thấy tệp media truyện tranh");
             return;
         }
+        long totalLen = java.nio.file.Files.size(file);
+        String lower = relPath.toLowerCase();
+        String ct;
+        if (lower.endsWith(".mp4")) {
+            ct = "video/mp4";
+        } else if (lower.endsWith(".webm")) {
+            ct = "video/webm";
+        } else if (lower.endsWith(".srt")) {
+            ct = "text/plain; charset=utf-8";
+        } else if (lower.endsWith(".mp3")) {
+            ct = "audio/mpeg";
+        } else if (lower.endsWith(".wav")) {
+            ct = "audio/wav";
+        } else if (lower.endsWith(".pdf")) {
+            ct = "application/pdf";
+        } else if (lower.endsWith(".zip") || lower.endsWith(".cbz")) {
+            ct = "application/zip";
+        } else {
+            byte[] head = new byte[(int) Math.min(32, totalLen)];
+            try (InputStream in = java.nio.file.Files.newInputStream(file)) {
+                int n = in.readNBytes(head, 0, head.length);
+                byte[] sample = (n == head.length) ? head : java.util.Arrays.copyOf(head, n);
+                ct = ComicRenderer.detectImageMime(sample,
+                        (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "image/jpeg" : "image/png");
+            }
+        }
+
         Headers h = exchange.getResponseHeaders();
         addCorsHeaders(h);
-        String lower = relPath.toLowerCase();
-        String ct = lower.endsWith(".pdf") ? "application/pdf"
-                : (lower.endsWith(".zip") || lower.endsWith(".cbz")) ? "application/zip"
-                : ComicRenderer.detectImageMime(bytes,
-                        (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) ? "image/jpeg" : "image/png");
         h.set("Content-Type", ct);
+        h.set("Accept-Ranges", "bytes");
         h.set("Cache-Control", "no-cache");
-        exchange.sendResponseHeaders(200, bytes.length);
-        try (OutputStream out = exchange.getResponseBody()) {
-            out.write(bytes);
+
+        String rangeHeader = exchange.getRequestHeaders().getFirst("Range");
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
+            String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                try {
+                    long start;
+                    long end;
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    if (sPart.isEmpty()) {
+                        long suffix = Long.parseLong(ePart);
+                        start = Math.max(0, totalLen - suffix);
+                        end = totalLen - 1;
+                    } else {
+                        start = Long.parseLong(sPart);
+                        end = ePart.isEmpty() ? (totalLen - 1) : Math.min(totalLen - 1, Long.parseLong(ePart));
+                    }
+                    if (start < 0 || start >= totalLen || end < start) {
+                        h.set("Content-Range", "bytes */" + totalLen);
+                        exchange.sendResponseHeaders(416, -1);
+                        return;
+                    }
+                    long chunkLen = (end - start) + 1;
+                    h.set("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                    exchange.sendResponseHeaders(206, chunkLen);
+                    try (var ch = java.nio.file.Files.newByteChannel(file, java.nio.file.StandardOpenOption.READ);
+                         OutputStream out = exchange.getResponseBody()) {
+                        ch.position(start);
+                        byte[] buf = new byte[65536];
+                        var bb = java.nio.ByteBuffer.wrap(buf);
+                        long rem = chunkLen;
+                        while (rem > 0) {
+                            bb.clear();
+                            if (rem < buf.length) bb.limit((int) rem);
+                            int read = ch.read(bb);
+                            if (read <= 0) break;
+                            out.write(buf, 0, read);
+                            rem -= read;
+                        }
+                    }
+                    return;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
+        exchange.sendResponseHeaders(200, totalLen);
+        try (InputStream in = java.nio.file.Files.newInputStream(file);
+             OutputStream out = exchange.getResponseBody()) {
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                out.write(buf, 0, r);
+            }
         }
     }
 
@@ -2122,6 +2302,26 @@ public final class MuseApiProxy {
                         sendJson(exchange, 200, comicStudio.buildCards(projectId));
                         return;
                     }
+                    case "anim/plan" -> {
+                        sendJson(exchange, 200, comicStudio.planAnimationStoryboard(projectId, body));
+                        return;
+                    }
+                    case "anim/save" -> {
+                        sendJson(exchange, 200, comicStudio.saveAnimationStoryboard(projectId, body));
+                        return;
+                    }
+                    case "anim/render" -> {
+                        sendJson(exchange, 200, comicStudio.startJob(projectId, "anim_render", body));
+                        return;
+                    }
+                    case "anim/auto" -> {
+                        sendJson(exchange, 200, comicStudio.startJob(projectId, "anim_auto", body));
+                        return;
+                    }
+                    case "anim/merge" -> {
+                        sendJson(exchange, 200, comicStudio.mergeAnimationEpisode(projectId, body));
+                        return;
+                    }
                     default -> {
                     }
                 }
@@ -2161,6 +2361,6 @@ public final class MuseApiProxy {
     private static void addCorsHeaders(Headers headers) {
         headers.set("Access-Control-Allow-Origin", "*");
         headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
-        headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+        headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range");
     }
 }

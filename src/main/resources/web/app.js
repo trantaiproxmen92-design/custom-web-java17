@@ -6,7 +6,7 @@
     "script-video": ["Video Kịch Bản", "Đạo diễn AI lên kịch bản 6 cảnh × 10s, duyệt nhân vật & xuất tập phim"],
     drama: ["Video Drama (3 Bước)", "Thiết lập → Hướng Twist → Sản xuất & Ghép tập với AI"],
     "animal-comedy": ["Hài Thú Nhân Hóa (3 Bước)", "Đúc thú & Thiết lập → Hướng hài → Dựng cảnh & Ghép phim"],
-    comic: ["Truyện Tranh AI (4 Bước)", "Core comic-skill · Nhân vật đa Look · Bóng thoại tiếng Việt · Proof & PDF/CBZ"],
+    comic: ["Truyện Tranh AI (5 Bước)", "Core comic-skill · Nhân vật đa Look · Bóng thoại TV · Proof · Hoạt hình AI"],
     batch: ["Sản xuất hàng loạt", "Tự động Clone video FB Reel / YouTube Short hoặc bật Tạo Affiliate theo danh sách sản phẩm"],
     "aff-sales": ["Xưởng Affiliate AI · Tạo video bán hàng", "Bóc link TikTok Shop/Shopee · AI soi từng màu · 39 dạng video · Chạy A-Z"],
     "aff-dance": ["Xưởng Affiliate AI · Nhảy theo trend", "Quét trend nhảy VN · 1-3 KOC · Mặc đúng sản phẩm · Nối mượt tới 60s"],
@@ -29,6 +29,29 @@
   };
 
   const $ = (id) => document.getElementById(id);
+
+  async function getFreeConcurrency(capability = "video") {
+    try {
+      const c = await apiJson("/api/admin/concurrency");
+      const n = Number(c?.[capability] || c?.totalEnabled || 1);
+      return Math.max(1, Math.min(32, n));
+    } catch {
+      return 4;
+    }
+  }
+
+  async function runWithConcurrency(indices, concurrency, workerFn, stopCheckFn = null) {
+    const queue = [...indices];
+    const limit = Math.max(1, Math.min(concurrency, queue.length || 1));
+    const runners = Array.from({ length: limit }, async () => {
+      while (queue.length > 0) {
+        if (stopCheckFn && stopCheckFn()) return;
+        const idx = queue.shift();
+        await workerFn(idx);
+      }
+    });
+    await Promise.all(runners);
+  }
 
   function toast(msg, type = "info") {
     const box = $("toastContainer");
@@ -1575,10 +1598,20 @@
   window.__renderAllScenes = async (epIdx) => {
     const ep = currentScriptPlan?.episodes?.[epIdx];
     if (!ep) return;
-    $("svReviewBadge").textContent = "Đang render tập...";
-    for (let i = 0; i < (ep.scenes || []).length; i++) {
-      await window.__renderSingleScene(epIdx, i);
-    }
+    const total = (ep.scenes || []).length;
+    if (!total) return;
+    const workers = $("svAccountSelect")?.value ? 1 : await getFreeConcurrency("video");
+    $("svReviewBadge").textContent = `Đang render song song (${Math.min(workers, total)} luồng)...`;
+    let doneCnt = 0;
+    await runWithConcurrency(
+      ep.scenes.map((_, i) => i),
+      workers,
+      async (i) => {
+        await window.__renderSingleScene(epIdx, i);
+        doneCnt++;
+        $("svReviewBadge").textContent = `Đã xong ${doneCnt}/${total} cảnh...`;
+      }
+    );
     $("svReviewBadge").textContent = "Hoàn tất";
     toast(`Đã tạo xong toàn bộ cảnh của Tập ${ep.episodeNumber || epIdx + 1}!`, "ok");
   };
@@ -2106,9 +2139,13 @@
   async function wizRenderAll(prefix) {
     const plan = prefix === "dr" ? dramaPlan : animalPlan;
     const scenes = plan?.episodes?.[0]?.scenes || [];
-    for (let i = 0; i < scenes.length; i++) {
-      await window.__wizRenderOne(prefix, i);
-    }
+    if (!scenes.length) return;
+    const workers = await getFreeConcurrency("video");
+    await runWithConcurrency(
+      scenes.map((_, i) => i),
+      workers,
+      (i) => window.__wizRenderOne(prefix, i)
+    );
     toast("Đã tạo xong toàn bộ cảnh!", "ok");
   }
 
@@ -2683,9 +2720,10 @@
     const models = Array.isArray(a?.supported_models) ? a.supported_models : ["chat", "image", "video", "speech"];
     const hasVideo = models.includes("video");
     const hasCreative = models.includes("chat") || models.includes("image");
-    if (hasVideo && !hasCreative) return "video";
-    if (!hasVideo && hasCreative) return "creative";
-    return "mixed";
+    if (hasVideo && hasCreative) return "all";
+    if (hasVideo) return "video";
+    if (hasCreative) return "creative";
+    return "all";
   }
 
   function isVideoAccount(a) {
@@ -2735,8 +2773,8 @@
             ${data.offlineCache ? `<div class="muted" style="font-size:11px;">💾 Runtime cục bộ</div>` : ""}
           </td>
           <td>
-            <select style="min-width:175px;padding:6px 8px;font-size:12px;" onchange="window.__changeAccountRole('${a.id}', this.value)">
-              ${roleType === "mixed" ? `<option value="" selected>⚠ Tất cả (chưa phân loại)</option>` : ""}
+            <select style="min-width:190px;padding:6px 8px;font-size:12px;" onchange="window.__changeAccountRole('${a.id}', this.value)">
+              <option value="all" ${roleType === "all" ? "selected" : ""}>🌟 Đa năng (Video + Ảnh + Chat)</option>
               <option value="video" ${roleType === "video" ? "selected" : ""}>🎬 Tạo Video</option>
               <option value="creative" ${roleType === "creative" ? "selected" : ""}>🎨 Tạo ảnh & Ý tưởng</option>
             </select>
@@ -2770,7 +2808,9 @@
 
   window.__changeAccountRole = async (accId, roleVal) => {
     if (!roleVal) return;
-    const supported_models = roleVal === "video" ? ["video"] : ["chat", "image", "speech"];
+    const supported_models = roleVal === "video"
+      ? ["video"]
+      : (roleVal === "all" ? ["chat", "image", "video", "speech"] : ["chat", "image", "speech"]);
     try {
       await apiJson(`/api/admin/accounts/${accId}`, {
         method: "PATCH",
@@ -2778,7 +2818,9 @@
       });
       toast(roleVal === "video"
         ? "Đã chuyển sang loại: 🎬 Tạo Video (chỉ dùng cho tạo video)."
-        : "Đã chuyển sang loại: 🎨 Tạo ảnh, lên ý tưởng, chat...", "ok");
+        : (roleVal === "all"
+          ? "Đã chuyển sang loại: 🌟 Đa năng (Video + Ảnh + Chat + TTS)."
+          : "Đã chuyển sang loại: 🎨 Tạo ảnh, lên ý tưởng, chat..."), "ok");
       refreshAllAccountDependents();
     } catch (err) {
       toast("Lỗi đổi loại tài khoản: " + err.message, "err");
@@ -2864,6 +2906,30 @@
     }
   };
 
+  if ($("btnAllAccountsFullRole")) {
+    $("btnAllAccountsFullRole").addEventListener("click", async () => {
+      const btn = $("btnAllAccountsFullRole");
+      const targets = (cachedAccountsList || []).filter((a) => a.enabled !== false);
+      if (!targets.length) return toast("Chưa có tài khoản Muse nào.", "err");
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = `⏳ Đang bật (${targets.length})...`;
+      try {
+        await Promise.all(targets.map((a) => apiJson(`/api/admin/accounts/${a.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ supported_models: ["chat", "image", "video", "speech"] })
+        })));
+        toast(`Đã bật 🌟 Đa năng (Video + Ảnh + Chat + TTS) cho ${targets.length} tài khoản!`, "ok");
+        refreshAllAccountDependents();
+      } catch (err) {
+        toast("Lỗi cập nhật phân quyền: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  }
+
   if ($("btnTestAllAccounts")) {
     $("btnTestAllAccounts").addEventListener("click", async () => {
       const btn = $("btnTestAllAccounts");
@@ -2937,7 +3003,9 @@
     }
     try {
       const roleVal = $("accRoleType")?.value || "creative";
-      const supported_models = roleVal === "video" ? ["video"] : ["chat", "image", "speech"];
+      const supported_models = roleVal === "video"
+        ? ["video"]
+        : (roleVal === "all" ? ["chat", "image", "video", "speech"] : ["chat", "image", "speech"]);
       const res = await apiJson("/api/admin/accounts", {
         method: "POST",
         body: JSON.stringify({
@@ -4411,29 +4479,41 @@
     }
 
     if (cfg.renderMode === "muse_video") {
-      const clipUrls = [];
       const totalSc = item.plan.scenes.length;
-      for (let sIdx = 0; sIdx < totalSc; sIdx++) {
-        const sc = item.plan.scenes[sIdx];
-        if (batchPaused) throw new Error("Đã tạm dừng bởi người dùng");
-        item.progress = 45 + Math.round(((sIdx + 0.5) / totalSc) * 40);
-        item.statusText = `Đang dựng cảnh Video Muse AI ${sIdx + 1}/${totalSc}...`;
-        renderBatchQueue();
-        const r = await apiJson("/api/script-video/render-scene", {
-          method: "POST",
-          body: JSON.stringify({
-            aspectRatio: cfg.aspectRatio,
-            visualPrompt: sc.visualPrompt,
-            dialogue: sc.narration,
-            subtitle: sc.subtitle || sc.narration,
-            referenceImages: refImages.slice(0, 3)
-          })
-        });
-        const taskId = r.id || r.task_id;
-        if (!taskId) throw new Error(r.error || "Không tạo được tác vụ video");
-        const clipUrl = await pollVideoTaskUntilDone(taskId);
-        if (clipUrl) clipUrls.push(clipUrl);
-      }
+      const clipUrls = new Array(totalSc).fill("");
+      let doneSc = 0;
+      const vidWorkers = await getFreeConcurrency("video");
+      item.statusText = `Đang dựng song song ${totalSc} cảnh (${Math.min(vidWorkers, totalSc)} luồng Video Muse AI)...`;
+      renderBatchQueue();
+      await runWithConcurrency(
+        item.plan.scenes.map((_, sIdx) => sIdx),
+        vidWorkers,
+        async (sIdx) => {
+          const sc = item.plan.scenes[sIdx];
+          if (batchPaused) throw new Error("Đã tạm dừng bởi người dùng");
+          const r = await apiJson("/api/script-video/render-scene", {
+            method: "POST",
+            body: JSON.stringify({
+              aspectRatio: cfg.aspectRatio,
+              visualPrompt: sc.visualPrompt,
+              dialogue: sc.narration,
+              subtitle: sc.subtitle || sc.narration,
+              referenceImages: refImages.slice(0, 3)
+            })
+          });
+          const taskId = r.id || r.task_id;
+          if (!taskId) throw new Error(r.error || "Không tạo được tác vụ video");
+          const clipUrl = await pollVideoTaskUntilDone(taskId);
+          if (clipUrl) clipUrls[sIdx] = clipUrl;
+          doneSc++;
+          item.progress = 45 + Math.round((doneSc / Math.max(1, totalSc)) * 40);
+          item.statusText = `Đã xong ${doneSc}/${totalSc} cảnh Video Muse AI...`;
+          renderBatchQueue();
+        },
+        () => batchPaused
+      );
+      if (batchPaused) throw new Error("Đã tạm dừng bởi người dùng");
+      const orderedClipUrls = clipUrls.filter(Boolean);
       item.progress = 90;
       item.statusText = "Đang ghép các cảnh theo độ phân giải " + cfg.resolution + "...";
       renderBatchQueue();
@@ -4443,7 +4523,7 @@
           title: item.name,
           aspectRatio: cfg.aspectRatio,
           resolution: cfg.resolution,
-          videoUrls: clipUrls,
+          videoUrls: orderedClipUrls,
           scenes: item.plan.scenes,
           burnSubtitles: cfg.burnSubtitles,
           keepOriginalAudio: cfg.keepOriginalAudio,
@@ -4545,26 +4625,44 @@
     if ($("btnCloneRunAuto")) $("btnCloneRunAuto").disabled = true;
 
     try {
+      const targetIndices = [];
       for (let i = 0; i < batchQueue.length; i++) {
-        if (batchPaused) {
-          toast("Đã tạm dừng hàng đợi.", "info");
-          break;
-        }
         const item = batchQueue[i];
         if (!planOnly && item.status === "completed") continue;
         if (planOnly && item.status === "planned") continue;
-        const pct = Math.round(((i) / batchQueue.length) * 100);
-        $("batchProgressFill").style.width = pct + "%";
-        $("batchProgressPct").textContent = pct + "%";
-        $("batchProgressText").textContent = `${planOnly ? "Đang lên kịch bản" : "Đang sản xuất"} (${i + 1}/${batchQueue.length}): ${item.name}`;
-        try {
-          if (planOnly) await planBatchItem(i);
-          else await renderBatchItem(i);
-        } catch (err) {
-          item.status = "error";
-          item.error = err.message;
-          renderBatchQueue();
-        }
+        targetIndices.push(i);
+      }
+      if (targetIndices.length) {
+        const cap = planOnly ? "chat" : ($("batchRenderMode")?.value === "muse_video" ? "video" : "image");
+        const workers = await getFreeConcurrency(cap);
+        const effWorkers = Math.min(workers, targetIndices.length);
+        let completed = 0;
+        $("batchProgressText").textContent = `${planOnly ? "Đang lên kịch bản" : "Đang sản xuất"} song song ${targetIndices.length} mục qua ${effWorkers} luồng tài khoản...`;
+        await runWithConcurrency(
+          targetIndices,
+          workers,
+          async (i) => {
+            const item = batchQueue[i];
+            try {
+              if (planOnly) await planBatchItem(i);
+              else await renderBatchItem(i);
+            } catch (err) {
+              item.status = "error";
+              item.error = err.message;
+              renderBatchQueue();
+            } finally {
+              completed++;
+              const pct = Math.round((completed / targetIndices.length) * 100);
+              $("batchProgressFill").style.width = pct + "%";
+              $("batchProgressPct").textContent = pct + "%";
+              $("batchProgressText").textContent = `${planOnly ? "Đã lên kịch bản" : "Đã xử lý"} (${completed}/${targetIndices.length}): ${item.name}`;
+            }
+          },
+          () => {
+            if (batchPaused) toast("Đã tạm dừng hàng đợi.", "info");
+            return batchPaused;
+          }
+        );
       }
       if (!batchPaused) {
         $("batchProgressFill").style.width = "100%";

@@ -174,7 +174,7 @@ def refresh_all_quotas(request: Request):
 
     results = []
     if enabled_accs:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(enabled_accs))) as ex:
             results = list(ex.map(lambda a: _fetch_and_save_quota(request.app.state, a), enabled_accs))
     return {"results": results}
 
@@ -349,7 +349,7 @@ def test_all_accounts(request: Request):
             r["account_id"] = a["id"]
             return r
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(enabled_accs))) as ex:
             results = list(ex.map(_test_one, enabled_accs))
     return {"results": results}
 
@@ -454,7 +454,7 @@ def refresh_all_accounts(request: Request):
     ]
     results: list[dict[str, Any]] = []
     if enabled_accs:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(enabled_accs))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(enabled_accs))) as ex:
             results = list(ex.map(lambda a: _refresh_account_full(request.app.state, a["id"]), enabled_accs))
     return {"results": results}
 

@@ -65,7 +65,16 @@ public final class AffiliateStudioService {
 
     private final Object dataLock = new Object();
     private final CopyOnWriteArrayList<OutputStream> sseClients = new CopyOnWriteArrayList<>();
-    private final ExecutorService workerPool = Executors.newFixedThreadPool(4);
+    private final ExecutorService workerPool = Executors.newFixedThreadPool(32, r -> {
+        Thread t = new Thread(r, "affiliate-dag-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ExecutorService scenePool = Executors.newFixedThreadPool(36, r -> {
+        Thread t = new Thread(r, "affiliate-scene-worker");
+        t.setDaemon(true);
+        return t;
+    });
     private final ScheduledExecutorService danceCronScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "affiliate-dance-cron");
         t.setDaemon(true);
@@ -1001,7 +1010,7 @@ public final class AffiliateStudioService {
                 }
 
                 if (autoScreen && !freshItems.isEmpty()) {
-                    screenDanceSamplesParallel(freshItems, 3);
+                    screenDanceSamplesParallel(freshItems, Math.max(3, countFreeAccounts("chat")));
                     // Khu trung lap noi dung fileHash neu co video re-up
                     freshItems.removeIf(item -> {
                         String fh = LocalJson.getString(item, "fileHash", "");
@@ -1070,7 +1079,7 @@ public final class AffiliateStudioService {
         }
 
         if (autoScreen && !needScreen.isEmpty()) {
-            screenDanceSamplesParallel(needScreen, 3);
+            screenDanceSamplesParallel(needScreen, Math.max(3, countFreeAccounts("chat")));
         }
 
         if (appendCatalog && !results.isEmpty()) {
@@ -1114,7 +1123,7 @@ public final class AffiliateStudioService {
             return Map.of("ok", false, "error", "Không có video nào để sàng lọc Vision.");
         }
 
-        screenDanceSamplesParallel(targets, 3);
+        screenDanceSamplesParallel(targets, Math.max(3, countFreeAccounts("chat")));
         for (int i = targets.size() - 1; i >= 0; i--) {
             upsertCatalogItem(targets.get(i));
         }
@@ -1206,9 +1215,44 @@ public final class AffiliateStudioService {
         return results;
     }
 
+    @SuppressWarnings("unchecked")
+    private int countFreeAccounts(String capability) {
+        try {
+            String apiKey = resolveApiKeySafe();
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts"))
+                    .timeout(Duration.ofSeconds(4))
+                    .GET();
+            if (!apiKey.isEmpty()) b.header("Authorization", "Bearer " + apiKey);
+            HttpResponse<String> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                Map<String, Object> root = LocalJson.parseObject(resp.body());
+                if (root.get("accounts") instanceof List<?> list) {
+                    int cnt = 0;
+                    for (Object o : list) {
+                        if (!(o instanceof Map<?, ?> m)) continue;
+                        Map<String, Object> acc = (Map<String, Object>) m;
+                        if (!Boolean.TRUE.equals(acc.get("enabled"))) continue;
+                        String st = LocalJson.getString(acc, "status", "");
+                        if ("expired".equals(st) || "resetting".equals(st)) continue;
+                        if (acc.get("supported_models") instanceof List<?> sm && !sm.isEmpty()) {
+                            boolean ok = sm.stream().anyMatch(x -> capability.equalsIgnoreCase(String.valueOf(x)));
+                            if (!ok) continue;
+                        }
+                        cnt++;
+                    }
+                    return Math.max(1, cnt);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return 1;
+    }
+
     private void screenDanceSamplesParallel(List<Map<String, Object>> items, int concurrency) {
         if (items == null || items.isEmpty()) return;
-        ExecutorService pool = Executors.newFixedThreadPool(Math.max(1, Math.min(concurrency, items.size())));
+        int eff = Math.max(1, Math.min(24, Math.min(concurrency, items.size())));
+        ExecutorService pool = Executors.newFixedThreadPool(eff);
         try {
             List<java.util.concurrent.Future<?>> futures = new ArrayList<>();
             for (Map<String, Object> item : items) {
@@ -2023,63 +2067,96 @@ public final class AffiliateStudioService {
                 return;
             }
 
-            List<Path> readyClips = new ArrayList<>();
-            for (int i = 0; i < scenes.size(); i++) {
-                while (queuePaused) Thread.sleep(1000);
+            final int totalScenes = scenes.size();
+            final Path[] readyClipArr = new Path[totalScenes];
+            final List<Integer> toRunIndices = new ArrayList<>();
+            for (int i = 0; i < totalScenes; i++) {
                 Map<String, Object> sc = scenes.get(i);
                 String scStatus = LocalJson.getString(sc, "status", "pending");
                 String existingClip = LocalJson.getString(sc, "clipUrl", "");
                 Path localClipPath = resolveAffiliateMediaPath(existingClip);
-
                 boolean shouldRun = (onlySceneIdx < 0 || onlySceneIdx == i)
                         && (!"succeeded".equals(scStatus) || localClipPath == null || !Files.isRegularFile(localClipPath));
-
                 if (!shouldRun && localClipPath != null && Files.isRegularFile(localClipPath)) {
-                    readyClips.add(localClipPath);
-                    continue;
+                    readyClipArr[i] = localClipPath;
+                } else if (shouldRun) {
+                    toRunIndices.add(i);
                 }
+            }
 
-                int basePct = 25 + Math.round((i / (float) scenes.size()) * 60);
-                updateJobProgress(jobId, "processing", basePct, "Cảnh " + (i + 1) + "/" + scenes.size() + ": Tạo TTS + Video Muse AI...");
+            if (!toRunIndices.isEmpty()) {
+                final int[] dims = BatchStudioService.resolveDimensions(aspectRatio, resolution);
+                final java.util.concurrent.atomic.AtomicInteger doneScenes = new java.util.concurrent.atomic.AtomicInteger(0);
+                final java.util.concurrent.atomic.AtomicInteger failedIdx = new java.util.concurrent.atomic.AtomicInteger(-1);
+                final String fVoiceId = voiceId;
+                final List<Map<String, Object>> fScenes = scenes;
+                updateJobProgress(jobId, "processing", 25, "Đang chạy song song " + toRunIndices.size() + " cảnh qua tài khoản Muse...");
 
-                String prompt = LocalJson.getString(sc, "visualPrompt", "");
-                String narration = LocalJson.getString(sc, "narration", "").trim();
-                int dur = Math.max(5, Math.min(getInt(sc, "durationSec", 5), 10));
+                java.util.concurrent.CompletionService<Void> ecs = new java.util.concurrent.ExecutorCompletionService<>(scenePool);
+                List<java.util.concurrent.Future<Void>> futs = new ArrayList<>();
+                for (int idxVal : toRunIndices) {
+                    final int i = idxVal;
+                    futs.add(ecs.submit(() -> {
+                        while (queuePaused) Thread.sleep(1000);
+                        Map<String, Object> sc = fScenes.get(i);
+                        String prompt = LocalJson.getString(sc, "visualPrompt", "");
+                        String narration = LocalJson.getString(sc, "narration", "").trim();
+                        int dur = Math.max(5, Math.min(getInt(sc, "durationSec", 5), 10));
 
-                // 1) TTS streaming neu co loi thoai
-                Path voiceFile = rendersDir.resolve(jobId + "_voice_" + i + ".mp3");
-                boolean hasVoice = false;
-                if (!narration.isEmpty() && !voiceId.isEmpty()) {
-                    hasVoice = generateSpeechToFile(narration, voiceId, voiceFile);
-                    if (hasVoice) {
-                        double vd = probeDurationSeconds(ffmpeg, voiceFile);
-                        if (vd > 1.0) sc.put("durationSec", Math.round(vd * 10.0) / 10.0);
-                    }
+                        Path voiceFile = rendersDir.resolve(jobId + "_voice_" + i + ".mp3");
+                        boolean hasVoice = false;
+                        if (!narration.isEmpty() && !fVoiceId.isEmpty()) {
+                            hasVoice = generateSpeechToFile(narration, fVoiceId, voiceFile);
+                            if (hasVoice) {
+                                double vd = probeDurationSeconds(ffmpeg, voiceFile);
+                                if (vd > 1.0) {
+                                    synchronized (fScenes) { sc.put("durationSec", Math.round(vd * 10.0) / 10.0); }
+                                }
+                            }
+                        }
+
+                        String vidTaskUrl = submitMuseVideoWithRetry(prompt, dur >= 8 ? 10 : 5, aspectRatio, refDataUrls);
+                        if (vidTaskUrl.isEmpty()) {
+                            synchronized (fScenes) {
+                                sc.put("status", "failed");
+                                sc.put("error", "Tạo video cảnh " + (i + 1) + " thất bại.");
+                                updateJobFields(jobId, Map.of("scenes", fScenes));
+                            }
+                            failedIdx.compareAndSet(-1, i);
+                            return null;
+                        }
+
+                        Path rawClip = rendersDir.resolve(jobId + "_raw_" + i + ".mp4");
+                        downloadMediaFile(vidTaskUrl, rawClip);
+                        Path normClip = rendersDir.resolve(jobId + "_scene_" + i + ".mp4");
+                        normalizeAndMuxScene(ffmpeg, rawClip, hasVoice ? voiceFile : null, normClip, dims[0], dims[1]);
+
+                        int finishedCount = doneScenes.incrementAndGet();
+                        int pct = 25 + Math.round((finishedCount / (float) Math.max(1, toRunIndices.size())) * 60);
+                        synchronized (fScenes) {
+                            sc.put("status", "succeeded");
+                            sc.put("clipUrl", "/affiliate-media/renders/" + normClip.getFileName());
+                            sc.put("error", "");
+                            readyClipArr[i] = normClip;
+                            updateJobFields(jobId, Map.of("scenes", fScenes));
+                        }
+                        updateJobProgress(jobId, "processing", pct, "Xong cảnh " + (i + 1) + " (" + finishedCount + "/" + toRunIndices.size() + ")");
+                        return null;
+                    }));
                 }
-
-                // 2) Goi Muse Video (tu retry 2 lan neu loi mang)
-                String vidTaskUrl = submitMuseVideoWithRetry(prompt, dur >= 8 ? 10 : 5, aspectRatio, refDataUrls);
-                if (vidTaskUrl.isEmpty()) {
-                    sc.put("status", "failed");
-                    sc.put("error", "Tạo video cảnh " + (i + 1) + " thất bại.");
-                    updateJobFields(jobId, Map.of("scenes", scenes));
-                    updateJobProgress(jobId, "failed", basePct, "Cảnh " + (i + 1) + " lỗi — có thể bấm Sửa/Retry riêng cảnh này.");
+                for (int k = 0; k < futs.size(); k++) {
+                    try { ecs.take().get(); } catch (Exception ignored) {}
+                }
+                if (failedIdx.get() >= 0) {
+                    int fi = failedIdx.get();
+                    updateJobProgress(jobId, "failed", 40, "Cảnh " + (fi + 1) + " lỗi — có thể bấm Sửa/Retry riêng cảnh này.");
                     return;
                 }
+            }
 
-                Path rawClip = rendersDir.resolve(jobId + "_raw_" + i + ".mp4");
-                downloadMediaFile(vidTaskUrl, rawClip);
-
-                // 3) Mux voiceover (neu co) + chuan hoa kich thuoc ngay tren clip canh
-                int[] dims = BatchStudioService.resolveDimensions(aspectRatio, resolution);
-                Path normClip = rendersDir.resolve(jobId + "_scene_" + i + ".mp4");
-                normalizeAndMuxScene(ffmpeg, rawClip, hasVoice ? voiceFile : null, normClip, dims[0], dims[1]);
-
-                sc.put("status", "succeeded");
-                sc.put("clipUrl", "/affiliate-media/renders/" + normClip.getFileName());
-                sc.put("error", "");
-                readyClips.add(normClip);
-                updateJobFields(jobId, Map.of("scenes", scenes));
+            List<Path> readyClips = new ArrayList<>();
+            for (Path p : readyClipArr) {
+                if (p != null && Files.isRegularFile(p)) readyClips.add(p);
             }
 
             // Buoc D: Ghep clean_master.mp4 + xfade (neu la dance) + CTA / subtitles + audio remix

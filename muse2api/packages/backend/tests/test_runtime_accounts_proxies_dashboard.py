@@ -331,6 +331,99 @@ class TestRuntimeAccountsProxiesDashboard(unittest.TestCase):
             self.assertIn("https://", mounted_schemes)
             sess_inst.get.assert_called_once()
 
+    def test_18_accounts_saturate_chat_and_images(self):
+        # SetUp already creates acc_on (enabled healthy); create 17 more -> exact 18 enabled healthy accounts
+        for idx in range(2, 19):
+            self.db.create_account(
+                account_id=f"acc_bench_{idx}",
+                label=f"Muse {idx}",
+                cookies={"hatch_sess": f"sess_{idx}"},
+                enabled=True,
+                status="healthy",
+                supported_models=["chat", "image", "video", "speech"],
+            )
+
+        active_lock = threading.Lock()
+        active_cnt = 0
+        peak_cnt = 0
+
+        class _SlowMockWSSClient:
+            def __init__(self, cookies, proxy_url=""):
+                self.cookies = cookies
+                self.proxy_url = proxy_url
+                self.is_connected = False
+                self.vm_name = cookies.get("hatch_sess", "")
+
+            def connect(self, timeout=25.0):
+                self.is_connected = True
+
+            def close(self):
+                self.is_connected = False
+
+            def request(self, method, path, payload=None, timeout=30.0):
+                nonlocal active_cnt, peak_cnt
+                if path == "/chat/stream":
+                    with active_lock:
+                        active_cnt += 1
+                        if active_cnt > peak_cnt:
+                            peak_cnt = active_cnt
+                    try:
+                        time.sleep(0.18)
+                    finally:
+                        with active_lock:
+                            active_cnt -= 1
+                    return 200, b"{}"
+                if path.startswith("/chat/history"):
+                    return 200, json.dumps({
+                        "result": {
+                            "chat_events": [{
+                                "role": "assistant",
+                                "event_name": "message.assistant",
+                                "display_text": f"ok:{self.vm_name}",
+                                "resources": [{
+                                    "kind": "image",
+                                    "mime_type": "image/png",
+                                    "metadata": {"path": "/workspace/your_files/img.png"},
+                                }],
+                            }]
+                        }
+                    }).encode()
+                if path.startswith("/media/raw/"):
+                    return 200, b"\x89PNG\r\n\x1a\nMOCK18"
+                return 200, b"{}"
+
+            def stream_rpc(self, method, path, payload=None, timeout=30.0, idle_timeout=None):
+                yield 200, json.dumps({"event": "task.status", "payload": {"status": "completed"}}).encode()
+
+        with patch("services.wss_pool.MuseWSSClient", _SlowMockWSSClient):
+            # 18 simultaneous execute_chat calls must spread across all 18 accounts (not stampede acc #1)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=18) as ex:
+                chat_res = list(ex.map(lambda i: self.pool.execute_chat(f"hello {i}"), range(18)))
+            used_chat_accs = {r[0] for r in chat_res}
+            self.assertEqual(len(used_chat_accs), 18, f"Expected all 18 accounts used, got {len(used_chat_accs)}")
+            self.assertGreaterEqual(peak_cnt, 10, f"Expected parallel overlap across accounts, peak={peak_cnt}")
+
+            # 18 images in a single /v1/images/generations call with n=18 must return 18 images concurrently
+            async def _run_img_n18():
+                raw_k = self.db.get_api_key().get("raw_key") or "m2a_rt_key"
+                headers = [
+                    (b"content-type", b"application/json"),
+                    (b"authorization", f"Bearer {raw_k}".encode("ascii")),
+                ]
+                return await call_asgi(
+                    app,
+                    "POST",
+                    "/v1/images/generations",
+                    headers=headers,
+                    body=json.dumps({"model": "muse-image", "prompt": "18 batch", "n": 18, "aspect_ratio": "9:16"}).encode(),
+                )
+
+            st, _, raw = asyncio.run(_run_img_n18())
+            self.assertEqual(st, 200, raw.decode(errors="replace"))
+            data_items = json.loads(raw)["data"]
+            self.assertEqual(len(data_items), 18)
+            self.pool.close_all()
+
 
 if __name__ == "__main__":
     unittest.main()

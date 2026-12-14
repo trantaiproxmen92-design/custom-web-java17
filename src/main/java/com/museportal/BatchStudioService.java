@@ -37,6 +37,11 @@ public final class BatchStudioService {
     private final Path mergedDir;
     private final Path batchesFile;
     private final Object lock = new Object();
+    private final java.util.concurrent.ExecutorService scenePool = java.util.concurrent.Executors.newFixedThreadPool(24, r -> {
+        Thread t = new Thread(r, "batch-scene-worker");
+        t.setDaemon(true);
+        return t;
+    });
 
     public BatchStudioService(
             PortalConfig config,
@@ -528,43 +533,69 @@ public final class BatchStudioService {
         int height = dims[1];
 
         Path workDir = Files.createTempDirectory("muse-storyboard-");
+        final String fVoiceId = voiceId;
+        Path[] clipArr = new Path[scenes.size()];
+        @SuppressWarnings("unchecked")
+        Map<String, Object>[] sceneOutArr = new Map[scenes.size()];
+        java.util.concurrent.atomic.AtomicReference<String> sceneErr = new java.util.concurrent.atomic.AtomicReference<>("");
+
+        java.util.concurrent.CompletionService<Void> ecs = new java.util.concurrent.ExecutorCompletionService<>(scenePool);
+        List<java.util.concurrent.Future<Void>> futs = new ArrayList<>();
+        for (int idx = 0; idx < scenes.size(); idx++) {
+            final int i = idx;
+            futs.add(ecs.submit(() -> {
+                Map<String, Object> sc = scenes.get(i);
+                String visualPrompt = LocalJson.getString(sc, "visualPrompt", itemTitle);
+                String narration = LocalJson.getString(sc, "narration", "").trim();
+                int fallbackDur = Math.max(3, Math.min(getInt(sc, "durationSec", 5), 15));
+
+                Path imgPath = workDir.resolve("scene_" + i + ".png");
+                String imgUrl = generateSceneImage(visualPrompt, aspectRatio, refImages, imgPath, apiKey);
+                if (!Files.isRegularFile(imgPath)) {
+                    sceneErr.compareAndSet("", "Không tạo được ảnh cho cảnh " + (i + 1) + " (Muse AI không trả về dữ liệu ảnh).");
+                    return null;
+                }
+
+                Path audioPath = workDir.resolve("voice_" + i + ".mp3");
+                boolean hasAudio = false;
+                double durSec = fallbackDur;
+                if (!narration.isEmpty() && !fVoiceId.isEmpty()) {
+                    hasAudio = generateSpeechAudio(narration, fVoiceId, audioPath, apiKey);
+                    if (hasAudio) {
+                        double probed = probeDurationSeconds(ffmpeg, audioPath);
+                        if (probed > 0.5) durSec = probed + 0.45;
+                    }
+                }
+
+                Path clipPath = workDir.resolve("clip_" + i + ".mp4");
+                renderKenBurnsClip(ffmpeg, imgPath, hasAudio ? audioPath : null, clipPath, width, height, durSec, i);
+                clipArr[i] = clipPath;
+
+                Map<String, Object> scOut = new LinkedHashMap<>(sc);
+                scOut.put("imageUrl", imgUrl);
+                scOut.put("durationSec", Math.round(durSec * 10.0) / 10.0);
+                sceneOutArr[i] = scOut;
+                return null;
+            }));
+        }
+        for (int idx = 0; idx < futs.size(); idx++) {
+            try {
+                ecs.take().get();
+            } catch (Exception ex) {
+                sceneErr.compareAndSet("", "Lỗi dựng cảnh: " + (ex.getCause() != null ? ex.getCause().getMessage() : ex.getMessage()));
+            }
+        }
+        if (!sceneErr.get().isEmpty()) {
+            return Map.of("ok", false, "error", sceneErr.get());
+        }
         List<Path> sceneClips = new ArrayList<>();
         List<Map<String, Object>> renderedScenes = new ArrayList<>();
-
         for (int i = 0; i < scenes.size(); i++) {
-            Map<String, Object> sc = scenes.get(i);
-            String visualPrompt = LocalJson.getString(sc, "visualPrompt", itemTitle);
-            String narration = LocalJson.getString(sc, "narration", "").trim();
-            int fallbackDur = Math.max(3, Math.min(getInt(sc, "durationSec", 5), 15));
-
-            // 1. Sinh anh phan canh qua Muse AI (/v1/images/generations)
-            Path imgPath = workDir.resolve("scene_" + i + ".png");
-            String imgUrl = generateSceneImage(visualPrompt, aspectRatio, refImages, imgPath, apiKey);
-            if (!Files.isRegularFile(imgPath)) {
-                return Map.of("ok", false, "error", "Không tạo được ảnh cho cảnh " + (i + 1) + " (Muse AI không trả về dữ liệu ảnh).");
+            if (clipArr[i] == null || sceneOutArr[i] == null) {
+                return Map.of("ok", false, "error", "Không tạo đủ cảnh cho " + itemTitle);
             }
-
-            // 2. Sinh giong doc tieng Viet (/v1/audio/speech)
-            Path audioPath = workDir.resolve("voice_" + i + ".mp3");
-            boolean hasAudio = false;
-            double durSec = fallbackDur;
-            if (!narration.isEmpty() && !voiceId.isEmpty()) {
-                hasAudio = generateSpeechAudio(narration, voiceId, audioPath, apiKey);
-                if (hasAudio) {
-                    double probed = probeDurationSeconds(ffmpeg, audioPath);
-                    if (probed > 0.5) durSec = probed + 0.45;
-                }
-            }
-
-            // 3. Dung clip Pan/Zoom (Ken Burns) + ghep audio bang ffmpeg
-            Path clipPath = workDir.resolve("clip_" + i + ".mp4");
-            renderKenBurnsClip(ffmpeg, imgPath, hasAudio ? audioPath : null, clipPath, width, height, durSec, i);
-            sceneClips.add(clipPath);
-
-            Map<String, Object> scOut = new LinkedHashMap<>(sc);
-            scOut.put("imageUrl", imgUrl);
-            scOut.put("durationSec", Math.round(durSec * 10.0) / 10.0);
-            renderedScenes.add(scOut);
+            sceneClips.add(clipArr[i]);
+            renderedScenes.add(sceneOutArr[i]);
         }
 
         // 4. Ghep cac clip thanh 1 video hoan chinh trong data/merged

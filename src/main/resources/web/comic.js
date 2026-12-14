@@ -70,6 +70,8 @@
   let activeStep1Part = 0;
   let activeStep3Part = 0;
   let activeStep4Part = 0;
+  let activeStep5Part = 0;
+  let currentAnimation = null;
   let sheetFilterCat = "all";
   let sheetFilterPart = "all";
   let sheetSearchQuery = "";
@@ -161,16 +163,16 @@
     return data;
   }
 
-  // --- Navigation Steps (4 Steps) ---
+  // --- Navigation Steps (5 Steps) ---
   function setStep(stepNum) {
-    const n = Math.max(1, Math.min(4, Number(stepNum) || 1));
+    const n = Math.max(1, Math.min(5, Number(stepNum) || 1));
     currentStep = n;
     if ($("cmStepBar")) {
       $("cmStepBar").querySelectorAll(".wizard-step").forEach((b) => {
         b.classList.toggle("active", Number(b.dataset.step) === n);
       });
     }
-    for (let i = 1; i <= 4; i++) {
+    for (let i = 1; i <= 5; i++) {
       const el = $(`cmStep${i}`);
       if (el) el.classList.toggle("hidden", i !== n);
     }
@@ -178,6 +180,7 @@
     if (n === 2) renderSheetsGrid();
     if (n === 3) renderPagesGallery();
     if (n === 4) { renderProofList(); renderWebtoonReader(); }
+    if (n === 5) { renderAnimationStudio(); loadAnimVoices(); }
   }
   window.__cmSetStep = setStep;
 
@@ -259,24 +262,38 @@
         apiJson("/api/admin/proxies").catch(() => ({ proxies: [] }))
       ]);
       const accSel = $("cmAccountSelect");
+      const accs = (accData.accounts || []).filter((a) => a.enabled);
       if (accSel) {
         const prev = accSel.value;
-        const accs = (accData.accounts || []).filter((a) => a.enabled);
         accSel.innerHTML = `<option value="">Tự động (tất cả TK rảnh chạy song song)</option>` +
           accs.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.label || a.id)} (${escHtml(a.status || "unknown")})</option>`).join("");
         if ([...accSel.options].some((o) => o.value === prev)) accSel.value = prev;
       }
-      const prxSel = $("cmProxySelect");
-      if (prxSel) {
-        const prev = prxSel.value;
-        const list = (prxData.proxies || []).slice().sort((a, b) => (a.latency_ms || 99999) - (b.latency_ms || 99999));
-        prxSel.innerHTML = `<option value="">Tự động (rảnh + nhanh nhất)</option>` +
-          list.map((p) => {
-            const st = p.status === "alive" ? `✓ ${p.latency_ms || 0}ms` : (p.status || "chưa ktra");
-            return `<option value="${escHtml(p.id)}">${escHtml(p.proxy_masked || p.id)} (${st})</option>`;
-          }).join("");
-        if ([...prxSel.options].some((o) => o.value === prev)) prxSel.value = prev;
+      const animAccSel = $("cmAnimAccountSelect");
+      if (animAccSel) {
+        const prev = animAccSel.value;
+        const vidAccs = accs.filter((a) => !Array.isArray(a.supported_models) || !a.supported_models.length
+          || a.supported_models.some((m) => String(m).toLowerCase() === "video"));
+        const autoLbl = vidAccs.length
+          ? `Tự động (${vidAccs.length} TK Video rảnh song song)`
+          : "⚠ Chưa có TK bật Video (vào Tài khoản & Proxy)";
+        animAccSel.innerHTML = `<option value="">${escHtml(autoLbl)}</option>` +
+          vidAccs.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.label || a.id)} (${escHtml(a.status || "unknown")})</option>`).join("");
+        if ([...animAccSel.options].some((o) => o.value === prev)) animAccSel.value = prev;
       }
+      const list = (prxData.proxies || []).slice().sort((a, b) => (a.latency_ms || 99999) - (b.latency_ms || 99999));
+      const prxHtml = `<option value="">Tự động (rảnh + nhanh nhất)</option>` +
+        list.map((p) => {
+          const st = p.status === "alive" ? `✓ ${p.latency_ms || 0}ms` : (p.status || "chưa ktra");
+          return `<option value="${escHtml(p.id)}">${escHtml(p.proxy_masked || p.id)} (${st})</option>`;
+        }).join("");
+      ["cmProxySelect", "cmAnimProxySelect"].forEach((id) => {
+        const sel = $(id);
+        if (!sel) return;
+        const prev = sel.value;
+        sel.innerHTML = prxHtml;
+        if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+      });
     } catch {
       // ignore
     }
@@ -350,14 +367,22 @@
         activeStep1Part = 0;
         activeStep3Part = 0;
         activeStep4Part = 0;
+        activeStep5Part = 0;
       }
       currentComic = data.comic || null;
       currentAssets = data.assets || {};
       currentEstimate = data.estimate || null;
       currentProof = data.proof || null;
+      currentAnimation = data.animation || null;
       activeJob = data.activeJob || null;
 
-      if ($("cmProjectSelect")) $("cmProjectSelect").value = currentProjectId;
+      if ($("cmProjectSelect")) {
+        $("cmProjectSelect").value = currentProjectId;
+        const opt = $("cmProjectSelect").selectedOptions?.[0];
+        if (opt && currentEstimate) {
+          opt.textContent = `${currentComic?.title || currentProjectId} (${currentEstimate.pagesDone || 0}/${currentEstimate.pagesTotal || 0} trang)`;
+        }
+      }
       if ($("btnCmDeleteProject")) $("btnCmDeleteProject").classList.remove("hidden");
       if ($("btnCmContinuePart")) $("btnCmContinuePart").classList.remove("hidden");
       if ($("btnCmGoStep2")) $("btnCmGoStep2").classList.remove("hidden");
@@ -369,6 +394,7 @@
       if (currentStep === 2) renderSheetsGrid();
       if (currentStep === 3) renderPagesGallery();
       if (currentStep === 4) { renderProofList(); renderWebtoonReader(); }
+      if (currentStep === 5) renderAnimationStudio();
       renderJobStatus();
       if (activeJob && ["queued", "running"].includes(activeJob.status) && !jobWatchTimer) {
         startJobWatcher();
@@ -384,10 +410,12 @@
     currentAssets = {};
     currentEstimate = null;
     currentProof = null;
+    currentAnimation = null;
     activeJob = null;
     activeStep1Part = 0;
     activeStep3Part = 0;
     activeStep4Part = 0;
+    activeStep5Part = 0;
       if ($("btnCmDeleteProject")) $("btnCmDeleteProject").classList.add("hidden");
     if ($("btnCmContinuePart")) $("btnCmContinuePart").classList.add("hidden");
     if ($("btnCmGoStep2")) $("btnCmGoStep2").classList.add("hidden");
@@ -405,6 +433,7 @@
     renderSheetsGrid();
     renderPagesGallery();
     renderProofList();
+    renderAnimationStudio();
     renderJobStatus();
   }
 
@@ -455,6 +484,14 @@
       });
       b4.textContent = ocrErrs > 0 ? `! ${ocrErrs} lỗi` : (pKeys.length ? `${pKeys.length} proof` : "Xuất");
       b4.className = `badge comic-step-badge ${ocrErrs > 0 ? "badge-err" : "badge-ghost"}`;
+    }
+    const b5 = $("cmStepBadge5");
+    if (b5) {
+      const animScenes = Array.isArray(currentAnimation?.scenes) ? currentAnimation.scenes : [];
+      const doneClips = animScenes.filter((s) => s.status === "done" && s.videoUrl).length;
+      const failClips = animScenes.filter((s) => s.status === "failed").length;
+      b5.textContent = animScenes.length ? `${doneClips}/${animScenes.length}` : "0/0";
+      b5.className = `badge comic-step-badge ${failClips > 0 ? "badge-err" : (doneClips > 0 && doneClips === animScenes.length ? "badge-ok" : "badge-ghost")}`;
     }
   }
 
@@ -1685,8 +1722,12 @@
       renderJobStatus();
       if (currentStep === 2) renderSheetsGrid();
       if (currentStep === 3) renderPagesGallery();
+      if (currentStep === 5) renderAnimationStudio();
       startJobWatcher();
-      toast(res.alreadyRunning ? "Dự án đang có tác vụ vẽ chạy nền!" : "Đã bắt đầu vẽ bằng Muse AI...", "info");
+      const isAnim = action.startsWith("anim");
+      toast(res.alreadyRunning
+        ? "Dự án đang có tác vụ chạy nền!"
+        : (isAnim ? "🎬 Đã bắt đầu dựng video hoạt hình bằng Muse AI..." : "Đã bắt đầu vẽ bằng Muse AI..."), "info");
     } catch (err) {
       toast("Không khởi chạy được tác vụ vẽ: " + err.message, "err");
     }
@@ -1735,8 +1776,10 @@
     if ($("cmJobPct")) $("cmJobPct").textContent = `${activeJob.progress || 0}%`;
     if ($("cmJobFill")) $("cmJobFill").style.width = `${activeJob.progress || 0}%`;
     if ($("cmJobText")) {
+      const isAnimJob = String(activeJob.action || "").startsWith("anim");
+      const verb = isAnimJob ? "🎬 Đang dựng hoạt hình" : "Đang vẽ";
       $("cmJobText").textContent = isRunning
-        ? `Đang vẽ (${activeJob.done || 0}/${activeJob.total || 0}): ${activeJob.currentKey || "..."}`
+        ? `${verb} (${activeJob.done || 0}/${activeJob.total || 0}): ${activeJob.currentKey || "..."}`
         : `${activeJob.status === "completed" ? "✅ Hoàn tất" : activeJob.status === "cancelled" ? "⏹ Đã dừng" : "❌ Kết thúc"} (${activeJob.done || 0}/${activeJob.total || 0}${activeJob.failed ? `, lỗi ${activeJob.failed}` : ""})`;
     }
     if ($("cmJobLog")) {
@@ -1759,6 +1802,7 @@
         renderJobStatus();
         if (currentStep === 2) renderSheetsGrid();
         if (currentStep === 3) renderPagesGallery();
+        if (currentStep === 5) renderAnimationStudio();
         if (!["queued", "running"].includes(activeJob.status)) {
           clearInterval(jobWatchTimer);
           jobWatchTimer = null;
@@ -2893,6 +2937,356 @@
     });
   }
 
+  // --- Step 5: Animation Studio (Storyboard + Video Clips + Merge MP4/SRT) ---
+  async function loadAnimVoices() {
+    const vSel = $("cmAnimVoice");
+    if (!vSel) return;
+    const prevVoice = currentAnimation?.voice || vSel.value || "";
+    try {
+      const res = await apiJson("/api/voices?language=vi");
+      const list = res.voices || res.data || (Array.isArray(res) ? res : []);
+      if (!list.length) return;
+      vSel.innerHTML = [
+        `<option value="">Tự động chọn giọng Việt</option>`,
+        ...list.map((v) => {
+          const vid = v.voice_id || v.id || v.name || "";
+          const lbl = `${v.name || vid}${v.gender ? ` (${v.gender})` : ""}`;
+          return `<option value="${escHtml(vid)}">${escHtml(lbl)}</option>`;
+        })
+      ].join("");
+      if (prevVoice && [...vSel.options].some((o) => o.value === prevVoice)) {
+        vSel.value = prevVoice;
+      } else if (list[0]) {
+        vSel.value = list[0].voice_id || list[0].id || "";
+      }
+    } catch {
+      // Python TTS offline -> keep auto fallback
+    }
+  }
+
+  function syncAnimControlsFromState() {
+    const partSel = $("cmAnimPart");
+    if (partSel && currentComic) {
+      const allParts = collectAllComicParts(currentComic);
+      if (!allParts.length) allParts.push(1);
+      partSel.innerHTML = [
+        `<option value="0">Tất cả các Phần (${allParts.length} phần)</option>`,
+        ...allParts.map((p) => {
+          const title = currentComic.parts?.[String(p)]?.title;
+          return `<option value="${p}">Chỉ Phần ${p}${title ? ` · ${escHtml(title)}` : ""}</option>`;
+        })
+      ].join("");
+      partSel.value = String(activeStep5Part || 0);
+    }
+    const anim = currentAnimation || {};
+    if ($("cmAnimInputMode") && anim.inputMode) $("cmAnimInputMode").value = anim.inputMode;
+    if ($("cmAnimAspect")) $("cmAnimAspect").value = anim.aspectRatio || currentComic?.aspectRatio || "9:16";
+    if ($("cmAnimDuration") && anim.defaultDuration) $("cmAnimDuration").value = String(anim.defaultDuration);
+    if ($("cmAnimAudioMode") && anim.audioMode) $("cmAnimAudioMode").value = anim.audioMode;
+    if ($("cmAnimVoice") && anim.voice && [...$("cmAnimVoice").options].some((o) => o.value === anim.voice)) {
+      $("cmAnimVoice").value = anim.voice;
+    }
+    if ($("cmAnimBurnSubs") && typeof anim.burnSubtitles === "boolean") {
+      $("cmAnimBurnSubs").checked = anim.burnSubtitles;
+    }
+  }
+
+  function getFilteredAnimScenes() {
+    const all = Array.isArray(currentAnimation?.scenes) ? currentAnimation.scenes : [];
+    const part = Number(activeStep5Part || 0);
+    return all.filter((s) => part === 0 || Number(s.part || 1) === part);
+  }
+
+  function renderAnimFinalEpisodeBox() {
+    const box = $("cmAnimFinalBox");
+    if (!box) return;
+    const eps = currentAnimation?.episodes || {};
+    const partKey = String(Number(activeStep5Part || 0));
+    const ep = eps[partKey] || (partKey === "0" ? Object.values(eps)[0] : null);
+    const player = $("cmAnimFinalPlayer");
+    if (!ep?.videoUrl) {
+      box.classList.add("hidden");
+      if (player) {
+        player.pause();
+        player.removeAttribute("data-src");
+        player.removeAttribute("src");
+      }
+      return;
+    }
+    box.classList.remove("hidden");
+    if ($("cmAnimFinalTitle")) {
+      $("cmAnimFinalTitle").textContent = Number(partKey) > 0
+        ? `🎬 Tập Hoạt Hình · Phần ${partKey}`
+        : `🎬 Tập Hoạt Hình Hoàn Chỉnh`;
+    }
+    if ($("cmAnimFinalStatus")) {
+      $("cmAnimFinalStatus").textContent = `${ep.segmentCount || 0} cảnh · ~${Number(ep.durationSec || 0).toFixed(1)}s`;
+    }
+    if (player && player.getAttribute("data-src") !== ep.videoUrl) {
+      player.setAttribute("data-src", ep.videoUrl);
+      player.src = ep.videoUrl;
+      player.load();
+    }
+    if ($("cmAnimFinalDownloadMp4")) {
+      $("cmAnimFinalDownloadMp4").href = ep.videoUrl;
+      $("cmAnimFinalDownloadMp4").download = ep.filename || "comic_anim.mp4";
+    }
+    if ($("cmAnimFinalDownloadSrt")) {
+      $("cmAnimFinalDownloadSrt").classList.toggle("hidden", !ep.srtUrl);
+      if (ep.srtUrl) $("cmAnimFinalDownloadSrt").href = ep.srtUrl;
+    }
+  }
+
+  function renderAnimationStudio() {
+    syncAnimControlsFromState();
+    renderAnimFinalEpisodeBox();
+    const listBox = $("cmAnimScenesList");
+    if (!listBox) return;
+
+    if (!currentProjectId || !currentComic) {
+      if ($("cmAnimSummaryBadge")) $("cmAnimSummaryBadge").textContent = "Chưa mở dự án";
+      listBox.innerHTML = `<div class="empty-state">Mở 1 dự án truyện đã vẽ trang ở Bước 3, sau đó bấm <b>🧠 Lên Storyboard Hoạt Hình</b>.</div>`;
+      return;
+    }
+
+    const visible = getFilteredAnimScenes();
+    const drawingKeys = getActiveDrawingKeysSet();
+    const doneCount = visible.filter((s) => s.status === "done" && s.videoUrl).length;
+    const failCount = visible.filter((s) => s.status === "failed" && !drawingKeys.has(s.sceneId)).length;
+
+    if ($("cmAnimSummaryBadge")) {
+      $("cmAnimSummaryBadge").textContent = visible.length
+        ? `${doneCount}/${visible.length} cảnh đã render${failCount ? ` · ${failCount} lỗi` : ""}`
+        : "Chưa có Storyboard";
+    }
+    if ($("btnCmAnimRetryFailed")) {
+      $("btnCmAnimRetryFailed").classList.toggle("hidden", failCount === 0);
+      $("btnCmAnimRetryFailed").textContent = `↻ Render lại ${failCount} cảnh lỗi`;
+    }
+
+    if (!visible.length) {
+      listBox.innerHTML = `<div class="empty-state">Chưa có danh sách cảnh hoạt hình cho phạm vi này.<br/>Bấm <b>🧠 Lên Storyboard Hoạt Hình</b> để AI chuyển các khung truyện đã vẽ (Bước 3) thành kịch bản chuyển động Video + lời thoại, hoặc bấm <b>⚡ Chạy Tự Động A-Z</b>.</div>`;
+      return;
+    }
+
+    const allScenes = currentAnimation.scenes || [];
+    listBox.innerHTML = visible.map((sc, vIdx) => {
+      const realIdx = allScenes.indexOf(sc);
+      const isDrawing = drawingKeys.has(sc.sceneId);
+      const isDone = !isDrawing && sc.status === "done" && !!sc.videoUrl;
+      const isFailed = !isDrawing && sc.status === "failed";
+      const failErr = sc.lastError || "";
+      const refsHtml = (Array.isArray(sc.refs) ? sc.refs : [])
+        .map((r) => `<span class="badge badge-ghost" style="font-size:10px;">${escHtml(r)}</span>`)
+        .join(" ");
+      const kfHtml = sc.keyframeUrl
+        ? `<img class="comic-anim-thumb" src="${escHtml(sc.keyframeUrl)}" alt="${escHtml(sc.sceneId)}" title="Ảnh keyframe đầu vào" onclick="window.__cmPreviewUrl('${escHtml(sc.keyframeUrl)}', '${escHtml(sc.sceneId)}')" />`
+        : `<div class="comic-anim-placeholder">Chưa có ảnh khung hình</div>`;
+      const videoHtml = isDone
+        ? `<video class="comic-anim-clip-video" controls playsinline preload="metadata" src="${escHtml(sc.videoUrl)}"></video>`
+        : `<div class="comic-anim-placeholder">${isDrawing ? "⏳ Muse AI Video đang tạo chuyển động..." : (isFailed ? "❌ Render lỗi — bấm Render lại" : "Chưa render clip MP4")}</div>`;
+
+      return `
+        <div class="comic-anim-card ${isDrawing ? "is-drawing" : ""} ${isFailed ? "is-failed" : ""}">
+          <div class="comic-anim-left">
+            ${kfHtml}
+            <label class="checkbox-inline" style="margin:0;font-size:12px;">
+              <input type="checkbox" ${sc.enabled !== false ? "checked" : ""} onchange="window.__cmAnimFieldChange(${realIdx}, 'enabled', this.checked)" />
+              <span>Gộp khi ghép tập</span>
+            </label>
+            <select style="font-size:12px;padding:4px 8px;" onchange="window.__cmAnimFieldChange(${realIdx}, 'durationSec', Number(this.value))">
+              <option value="5" ${Number(sc.durationSec || 5) < 8 ? "selected" : ""}>5 giây</option>
+              <option value="10" ${Number(sc.durationSec || 5) >= 8 ? "selected" : ""}>10 giây</option>
+            </select>
+          </div>
+          <div class="comic-anim-fields">
+            <div class="comic-anim-head">
+              <strong>#${vIdx + 1} · Phần ${escHtml(sc.part || 1)} · Trang <code>${escHtml(sc.pageId || "")}</code> · Khung ${escHtml(sc.panelIndex || 1)}</strong>
+              ${renderAssetStatusBadge(isDrawing, isDone, isFailed, failErr)}
+            </div>
+            ${refsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${refsHtml}</div>` : ""}
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:11px;">Prompt chuyển động AI Video (tiếng Anh)</label>
+              <textarea rows="3" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'motionPrompt', this.value)">${escHtml(sc.motionPrompt || "")}</textarea>
+            </div>
+            <div class="form-group" style="margin:0;">
+              <label style="font-size:11px;">Lời thoại TTS / Phụ đề tiếng Việt</label>
+              <textarea rows="2" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'dialogue', this.value)">${escHtml(sc.dialogue || "")}</textarea>
+            </div>
+            ${isFailed && failErr ? `<div style="font-size:11px;color:#fda4af;">${escHtml(failErr.slice(0, 180))}</div>` : ""}
+          </div>
+          <div class="comic-anim-right">
+            ${videoHtml}
+            <div class="btn-group" style="flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" type="button" ${isDrawing ? "disabled" : ""} onclick="window.__cmAnimRenderOne('${escHtml(sc.sceneId)}')">${isDrawing ? "⏳ Đang dựng..." : (isDone ? "↻ Render lại" : "🎬 Render cảnh")}</button>
+              ${isDone ? `<a class="btn btn-ghost btn-sm" href="${escHtml(sc.videoUrl)}" download="${escHtml(sc.sceneId)}.mp4">⬇️ MP4</a>` : ""}
+              <button class="btn btn-ghost btn-sm" type="button" title="Xóa cảnh khỏi Storyboard" onclick="window.__cmAnimRemoveScene(${realIdx})">🗑️</button>
+            </div>
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  window.__cmPreviewUrl = (url, title) => {
+    if (!url) return;
+    lightboxContext = null;
+    if ($("cmLbTitle")) $("cmLbTitle").textContent = title || "🎬 Keyframe Hoạt Hình";
+    if ($("cmLbMeta")) $("cmLbMeta").textContent = "Bấm ngoài vùng tối hoặc ESC để đóng";
+    if ($("cmLbCurImg")) $("cmLbCurImg").src = url;
+    if ($("cmLbCurLabel")) $("cmLbCurLabel").textContent = "Ảnh keyframe đầu vào";
+    if ($("cmLbPrevWrap")) $("cmLbPrevWrap").classList.add("hidden");
+    if ($("cmLbPrevImg")) $("cmLbPrevImg").src = "";
+    if ($("btnCmLbAnchor")) $("btnCmLbAnchor").classList.add("hidden");
+    if ($("btnCmLbRedo")) $("btnCmLbRedo").classList.add("hidden");
+    $("cmLightboxModal")?.classList.remove("hidden");
+  };
+
+  window.__cmAnimFieldChange = (idx, field, val) => {
+    if (!currentAnimation?.scenes?.[idx]) return;
+    currentAnimation.scenes[idx][field] = val;
+  };
+
+  window.__cmAnimRemoveScene = (idx) => {
+    if (!currentAnimation?.scenes?.[idx]) return;
+    currentAnimation.scenes.splice(idx, 1);
+    renderAnimationStudio();
+    renderStepBadges();
+  };
+
+  function collectAnimPayload(partOverride = null) {
+    const part = partOverride !== null ? partOverride : Number($("cmAnimPart")?.value || activeStep5Part || 0);
+    return {
+      part,
+      inputMode: $("cmAnimInputMode")?.value || "panel",
+      aspectRatio: $("cmAnimAspect")?.value || "9:16",
+      defaultDuration: Number($("cmAnimDuration")?.value || 5),
+      audioMode: $("cmAnimAudioMode")?.value || "tts",
+      voice: $("cmAnimVoice")?.value || "",
+      burnSubtitles: !!$("cmAnimBurnSubs")?.checked,
+      account_id: $("cmAnimAccountSelect")?.value || "",
+      proxy_id: $("cmAnimProxySelect")?.value || ""
+    };
+  }
+
+  async function saveAnimationChanges(silent = false) {
+    if (!currentProjectId || !currentAnimation) return;
+    const payload = {
+      ...collectAnimPayload(0),
+      scenes: currentAnimation.scenes || []
+    };
+    const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/save`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+    if (res.animation) currentAnimation = res.animation;
+    renderStepBadges();
+    if (!silent) toast("Đã lưu Storyboard Hoạt Hình!", "ok");
+  }
+
+  window.__cmAnimRenderOne = async (sceneId) => {
+    if (!currentProjectId || !sceneId) return;
+    await saveAnimationChanges(true);
+    const p = collectAnimPayload();
+    await runComicJob("anim/render", [sceneId], p.part, p);
+  };
+
+  if ($("cmAnimPart")) {
+    $("cmAnimPart").addEventListener("change", () => {
+      activeStep5Part = Number($("cmAnimPart").value || 0);
+      renderAnimationStudio();
+    });
+  }
+  if ($("btnCmAnimPlan")) {
+    $("btnCmAnimPlan").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Vui lòng mở 1 dự án truyện trước.", "err");
+      const btn = $("btnCmAnimPlan");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ AI đang lập Storyboard...";
+      try {
+        await saveCurrentComic(true);
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/plan`, {
+          method: "POST",
+          body: JSON.stringify(collectAnimPayload())
+        });
+        if (res.animation) currentAnimation = res.animation;
+        if (res.project) {
+          currentComic = res.project.comic || currentComic;
+          currentAssets = res.project.assets || currentAssets;
+          currentProof = res.project.proof || currentProof;
+        }
+        renderAnimationStudio();
+        renderStepBadges();
+        toast(res.warning ? res.warning : `Đã tạo Storyboard Hoạt Hình gồm ${res.sceneCount || 0} cảnh!`, res.warning ? "info" : "ok");
+      } catch (err) {
+        toast("Lỗi lập Storyboard Hoạt Hình: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("btnCmAnimSave")) {
+    $("btnCmAnimSave").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Chưa mở dự án.", "err");
+      try {
+        await saveAnimationChanges(false);
+        renderAnimationStudio();
+      } catch (err) {
+        toast("Lỗi lưu Storyboard: " + err.message, "err");
+      }
+    });
+  }
+  if ($("btnCmAnimRenderAll")) {
+    $("btnCmAnimRenderAll").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Chưa mở dự án.", "err");
+      await saveAnimationChanges(true);
+      const p = collectAnimPayload();
+      await runComicJob("anim/render", [], p.part, p);
+    });
+  }
+  if ($("btnCmAnimRetryFailed")) {
+    $("btnCmAnimRetryFailed").addEventListener("click", async () => {
+      if (!currentProjectId) return;
+      await saveAnimationChanges(true);
+      const p = collectAnimPayload();
+      await runComicJob("anim/render", ["__failed__"], p.part, p);
+    });
+  }
+  if ($("btnCmAnimMerge")) {
+    $("btnCmAnimMerge").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Chưa mở dự án.", "err");
+      const btn = $("btnCmAnimMerge");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang ghép MP4 + SRT...";
+      try {
+        await saveAnimationChanges(true);
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/merge`, {
+          method: "POST",
+          body: JSON.stringify(collectAnimPayload())
+        });
+        if (res.animation) currentAnimation = res.animation;
+        renderAnimationStudio();
+        renderStepBadges();
+        toast(`Đã ghép xong tập phim (${res.segmentCount || 0} cảnh, ~${Number(res.durationSec || 0).toFixed(1)}s)!`, "ok");
+      } catch (err) {
+        toast("Lỗi ghép phim: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("btnCmAnimAutoAll")) {
+    $("btnCmAnimAutoAll").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Chưa mở dự án.", "err");
+      await saveAnimationChanges(true);
+      const p = collectAnimPayload();
+      await runComicJob("anim/auto", [], p.part, p);
+    });
+  }
+
   // --- Shared App Events & SSE Runtime ---
   window.addEventListener("muse:tab", (ev) => {
     if (ev.detail === "comic") {
@@ -2909,6 +3303,7 @@
         currentAssets = data.assets || currentAssets;
         currentEstimate = data.estimate || currentEstimate;
         currentProof = data.proof || currentProof;
+        currentAnimation = data.animation || currentAnimation;
         activeJob = data.activeJob || activeJob;
         if (currentStep !== 1 && data.comic) currentComic = data.comic;
         renderEstimateBadge();
@@ -2916,6 +3311,7 @@
         if (currentStep === 2) renderSheetsGrid();
         if (currentStep === 3) renderPagesGallery();
         if (currentStep === 4) { renderProofList(); renderWebtoonReader(); }
+        if (currentStep === 5) renderAnimationStudio();
       }).catch(() => {});
     } else if (t === "accounts_changed" || t === "proxies_changed" || t === "system_changed") {
       loadAccountAndProxySelectors();

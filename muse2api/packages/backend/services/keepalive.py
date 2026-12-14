@@ -1,6 +1,7 @@
 """Background keep-alive scheduler calling /api/session and /api/hatch/vm/wake."""
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import logging
 import threading
@@ -264,8 +265,8 @@ class KeepAliveService:
                 return {"ok": False, "account_id": account_id, "status": "cooldown", "error": str(exc)}
 
     def run_all(self) -> list[dict[str, Any]]:
-        results = []
-        for acc in self.db.list_accounts():
-            if acc["enabled"]:
-                results.append(self.run_one(acc["id"]))
-        return results
+        enabled = [acc for acc in self.db.list_accounts() if acc["enabled"]]
+        if not enabled:
+            return []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(enabled))) as ex:
+            return list(ex.map(lambda a: self.run_one(a["id"]), enabled))

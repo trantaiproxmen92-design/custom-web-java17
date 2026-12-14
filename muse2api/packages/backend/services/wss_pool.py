@@ -596,55 +596,63 @@ class WSSPool:
         last_err: Exception | None = None
         while True:
             saw_resetting = False
-            for acc in candidates:
-                aid = acc["id"]
+            tried: set[str] = set()
+            while True:
                 try:
-                    with self._track_in_flight(aid):
-                        client = self.get_client(aid)
-                        self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
-                        self.db.increment_requests_since_reset(aid)
-                        session_id = str(uuid.uuid4())
-                        st, raw = client.request(
-                            "POST", "/chat/stream",
-                            {"items": items, "session_id": session_id},
-                            timeout=30.0,
-                        )
-                        if st == 401:
-                            raise MuseAuthError("chat.stream returned 401")
-                        if st >= 400:
-                            raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
+                    with self._claim_next_candidate("chat", candidates, tried) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
+                        tried.add(aid)
+                        try:
+                            client = self.get_client(aid)
+                            self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
+                            self.db.increment_requests_since_reset(aid)
+                            session_id = str(uuid.uuid4())
+                            st, raw = client.request(
+                                "POST", "/chat/stream",
+                                {"items": items, "session_id": session_id},
+                                timeout=30.0,
+                            )
+                            if st == 401:
+                                raise MuseAuthError("chat.stream returned 401")
+                            if st >= 400:
+                                raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
 
-                        # Wait for completion via subscribe
-                        for _, chunk in client.stream_rpc("POST", "/chat/subscribe", {"session_id": session_id}, timeout=timeout):
-                            txt = chunk.decode("utf-8", errors="replace")
-                            for line in txt.splitlines():
-                                if not line.strip():
-                                    continue
-                                try:
-                                    ev = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
-                                if not isinstance(ev, dict):
-                                    continue
-                                if ev.get("event") == "task.status" and _as_dict(ev.get("payload")).get("status") == "completed":
-                                    return aid, session_id, self._extract_latest_assistant_text(client, session_id)
-                        return aid, session_id, self._extract_latest_assistant_text(client, session_id)
+                            for _, chunk in client.stream_rpc("POST", "/chat/subscribe", {"session_id": session_id}, timeout=timeout):
+                                txt = chunk.decode("utf-8", errors="replace")
+                                for line in txt.splitlines():
+                                    if not line.strip():
+                                        continue
+                                    try:
+                                        ev = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    if not isinstance(ev, dict):
+                                        continue
+                                    if ev.get("event") == "task.status" and _as_dict(ev.get("payload")).get("status") == "completed":
+                                        return aid, session_id, self._extract_latest_assistant_text(client, session_id)
+                            return aid, session_id, self._extract_latest_assistant_text(client, session_id)
+                        except AccountResettingError as exc:
+                            logger.info("execute_chat skipped resetting account %s: %s", aid, exc)
+                            saw_resetting = True
+                            last_err = exc
+                        except MuseAuthError as exc:
+                            logger.warning("execute_chat auth error on account %s: %s", aid, exc)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="expired", last_error=str(exc))
+                            last_err = exc
+                        except Exception as exc:
+                            logger.exception("execute_chat failed on account %s", aid)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                            last_err = exc
                 except AccountResettingError as exc:
-                    logger.info("execute_chat skipped resetting account %s: %s", aid, exc)
                     saw_resetting = True
                     last_err = exc
-                except MuseAuthError as exc:
-                    logger.warning("execute_chat auth error on account %s: %s", aid, exc)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="expired", last_error=str(exc))
-                    last_err = exc
-                except Exception as exc:
-                    logger.exception("execute_chat failed on account %s", aid)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                    last_err = exc
+                    break
 
             if saw_resetting and self.has_resetting_account("chat"):
                 rem_wait = wait_deadline - time.time()
@@ -668,65 +676,76 @@ class WSSPool:
         while True:
             saw_resetting = False
             sent_len = 0
-            for acc in candidates:
-                aid = acc["id"]
+            tried: set[str] = set()
+            while True:
                 try:
-                    with self._track_in_flight(aid):
-                        client = self.get_client(aid)
-                        self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
-                        self.db.increment_requests_since_reset(aid)
-                        session_id = str(uuid.uuid4())
-                        st, raw = client.request(
-                            "POST", "/chat/stream",
-                            {"items": items, "session_id": session_id},
-                            timeout=30.0,
-                        )
-                        if st == 401:
-                            raise MuseAuthError("chat.stream returned 401")
-                        if st >= 400:
-                            raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
+                    with self._claim_next_candidate("chat", candidates, tried) as acc:
+                        if acc is None:
+                            break
+                        aid = acc["id"]
+                        tried.add(aid)
+                        try:
+                            client = self.get_client(aid)
+                            self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
+                            self.db.increment_requests_since_reset(aid)
+                            session_id = str(uuid.uuid4())
+                            st, raw = client.request(
+                                "POST", "/chat/stream",
+                                {"items": items, "session_id": session_id},
+                                timeout=30.0,
+                            )
+                            if st == 401:
+                                raise MuseAuthError("chat.stream returned 401")
+                            if st >= 400:
+                                raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
 
-                        for _, chunk in client.stream_rpc("POST", "/chat/subscribe", {"session_id": session_id}, timeout=timeout):
-                            txt = chunk.decode("utf-8", errors="replace")
-                            for line in txt.splitlines():
-                                if not line.strip():
-                                    continue
-                                try:
-                                    ev = json.loads(line)
-                                except json.JSONDecodeError:
-                                    continue
-                                if not isinstance(ev, dict):
-                                    continue
-                                ev_name = ev.get("event", "")
-                                payload = _as_dict(ev.get("payload"))
-                                if ev_name in ("message.delta", "delta.text") and isinstance(payload.get("delta"), str):
-                                    yield "delta", payload["delta"]
-                                    sent_len += len(payload["delta"])
-                                elif ev_name == "task.status" and payload.get("status") == "completed":
-                                    if sent_len == 0:
-                                        final_txt = self._extract_latest_assistant_text(client, session_id)
-                                        if final_txt:
-                                            yield "delta", final_txt
-                                    yield "done", session_id
-                                    return
-                        yield "done", session_id
-                        return
+                            for _, chunk in client.stream_rpc("POST", "/chat/subscribe", {"session_id": session_id}, timeout=timeout):
+                                txt = chunk.decode("utf-8", errors="replace")
+                                for line in txt.splitlines():
+                                    if not line.strip():
+                                        continue
+                                    try:
+                                        ev = json.loads(line)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    if not isinstance(ev, dict):
+                                        continue
+                                    ev_name = ev.get("event", "")
+                                    payload = _as_dict(ev.get("payload"))
+                                    if ev_name in ("message.delta", "delta.text") and isinstance(payload.get("delta"), str):
+                                        yield "delta", payload["delta"]
+                                        sent_len += len(payload["delta"])
+                                    elif ev_name == "task.status" and payload.get("status") == "completed":
+                                        if sent_len == 0:
+                                            final_txt = self._extract_latest_assistant_text(client, session_id)
+                                            if final_txt:
+                                                yield "delta", final_txt
+                                        yield "done", session_id
+                                        return
+                            yield "done", session_id
+                            return
+                        except AccountResettingError as exc:
+                            logger.info("stream_chat_events skipped resetting account %s: %s", aid, exc)
+                            saw_resetting = True
+                            last_err = exc
+                        except MuseAuthError as exc:
+                            logger.warning("stream_chat_events auth error on account %s: %s", aid, exc)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="expired", last_error=str(exc))
+                            last_err = exc
+                        except Exception as exc:
+                            logger.exception("stream_chat_events failed on account %s", aid)
+                            self.close_account(aid)
+                            if not self._is_resetting(aid):
+                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
+                            last_err = exc
                 except AccountResettingError as exc:
-                    logger.info("stream_chat_events skipped resetting account %s: %s", aid, exc)
                     saw_resetting = True
                     last_err = exc
-                except MuseAuthError as exc:
-                    logger.warning("stream_chat_events auth error on account %s: %s", aid, exc)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="expired", last_error=str(exc))
-                    last_err = exc
-                except Exception as exc:
-                    logger.exception("stream_chat_events failed on account %s", aid)
-                    self.close_account(aid)
-                    if not self._is_resetting(aid):
-                        self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                    last_err = exc
+                    break
+                if sent_len > 0:
+                    break
 
             if saw_resetting and sent_len == 0 and self.has_resetting_account("chat"):
                 rem_wait = wait_deadline - time.time()

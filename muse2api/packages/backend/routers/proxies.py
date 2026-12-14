@@ -111,7 +111,7 @@ def check_all_proxies(request: Request):
     proxies = db.list_proxies()
     results = []
     if proxies:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(proxies))) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(proxies))) as ex:
             results = list(ex.map(lambda p: _check_one_proxy(db, p), proxies))
     return {"results": results}
 

@@ -16,7 +16,8 @@ public final class MusePortalApp {
         PortalConfig config = PortalConfig.load();
         HttpClient httpClient = HttpClient.newBuilder()
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(5))
+                .connectTimeout(Duration.ofSeconds(10))
+                .executor(Executors.newCachedThreadPool())
                 .build();
 
         PythonCoreManager pythonCore = new PythonCoreManager(config, httpClient);
@@ -33,7 +34,7 @@ public final class MusePortalApp {
                 characterVault, scriptStudio, skillKnowledge, workspaceState, batchStudio, runtimeService);
         StaticAssetHandler staticHandler = new StaticAssetHandler();
 
-        HttpServer server = HttpServer.create(new InetSocketAddress(config.getHost(), config.getPort()), 64);
+        HttpServer server = HttpServer.create(new InetSocketAddress(config.getHost(), config.getPort()), 128);
         server.setExecutor(Executors.newCachedThreadPool());
 
         server.createContext("/", exchange -> {

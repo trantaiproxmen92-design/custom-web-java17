@@ -819,23 +819,92 @@ public final class ComicRenderer {
         ImageIO.write(canvas, "png", outPng.toFile());
     }
 
-    public static double probeDurationSeconds(String ffmpeg, Path mediaFile) {
-        if (ffmpeg == null || mediaFile == null || !Files.isRegularFile(mediaFile)) return 0;
+    public record MediaInfo(double durationSec, boolean hasAudio) {}
+
+    public static MediaInfo probeMediaInfo(String ffmpeg, Path mediaFile) {
+        if (ffmpeg == null || mediaFile == null || !Files.isRegularFile(mediaFile)) {
+            return new MediaInfo(0, false);
+        }
         try {
             ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-i", mediaFile.toAbsolutePath().toString());
             pb.redirectErrorStream(true);
             Process p = pb.start();
             String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            double dur = 0;
             var m = java.util.regex.Pattern.compile("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)").matcher(out);
             if (m.find()) {
-                return Double.parseDouble(m.group(1)) * 3600
+                dur = Double.parseDouble(m.group(1)) * 3600
                         + Double.parseDouble(m.group(2)) * 60
                         + Double.parseDouble(m.group(3));
             }
+            boolean hasAudio = out.contains("Audio:");
+            return new MediaInfo(dur, hasAudio);
         } catch (Exception ignored) {
         }
-        return 0;
+        return new MediaInfo(0, false);
+    }
+
+    public static double probeDurationSeconds(String ffmpeg, Path mediaFile) {
+        return probeMediaInfo(ffmpeg, mediaFile).durationSec();
+    }
+
+    /**
+     * Chuan hoa 1 clip hoat hinh Muse AI ve dung kich thuoc/fps/aac 44.1kHz de ghep noi -c copy
+     * va chen giong thuyet minh TTS, giu am thanh goc hoac tat tieng. Tra ve thoi luong thuc te (giay).
+     */
+    public static double normalizeAnimatedSceneClip(
+            String ffmpeg,
+            Path rawVideo,
+            Path ttsAudioOrNull,
+            boolean keepVideoAudio,
+            Path outClip,
+            int w,
+            int h,
+            double fallbackDurSec) throws IOException, InterruptedException {
+        MediaInfo vInfo = probeMediaInfo(ffmpeg, rawVideo);
+        double vidDur = vInfo.durationSec() > 0.4 ? vInfo.durationSec() : Math.max(1.0, fallbackDurSec);
+        boolean hasTts = ttsAudioOrNull != null && Files.isRegularFile(ttsAudioOrNull);
+        double ttsDur = hasTts ? probeDurationSeconds(ffmpeg, ttsAudioOrNull) : 0.0;
+        double finalDur = hasTts && ttsDur > 0.3 ? Math.max(vidDur, ttsDur + 0.35) : vidDur;
+
+        String vf = "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,"
+                + "pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2:color=#0b0d13,"
+                + "fps=30,setsar=1,format=yuv420p";
+        if (hasTts && finalDur > vidDur + 0.15) {
+            vf += ",tpad=stop_mode=clone:stop_duration=" + String.format(java.util.Locale.US, "%.2f", Math.min(30.0, finalDur - vidDur + 0.5));
+        }
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        cmd.add("-i");
+        cmd.add(rawVideo.toAbsolutePath().toString());
+
+        if (hasTts) {
+            cmd.add("-i");
+            cmd.add(ttsAudioOrNull.toAbsolutePath().toString());
+            cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", "apad"));
+        } else if (keepVideoAudio && vInfo.hasAudio()) {
+            cmd.addAll(List.of("-map", "0:v:0", "-map", "0:a:0", "-vf", vf));
+        } else {
+            cmd.add("-f");
+            cmd.add("lavfi");
+            cmd.add("-i");
+            cmd.add("anullsrc=channel_layout=stereo:sample_rate=44100");
+            cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf));
+        }
+
+        cmd.add("-t");
+        cmd.add(String.format(java.util.Locale.US, "%.2f", finalDur));
+        cmd.addAll(List.of(
+                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                outClip.toAbsolutePath().toString()
+        ));
+        runFfmpegCmd(cmd, null, 180);
+        double outDur = probeDurationSeconds(ffmpeg, outClip);
+        return outDur > 0.3 ? outDur : finalDur;
     }
 
     public static void renderMotionClip(
