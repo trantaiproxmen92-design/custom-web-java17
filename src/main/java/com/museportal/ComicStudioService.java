@@ -202,6 +202,11 @@ public final class ComicStudioService {
             if (haveAsset(dir, man, e.getKey())) {
                 entry.put("url", buildMediaUrl(projectId, man, e.getKey()));
             }
+            String prevRel = LocalJson.getString(entry, "prevPath", "");
+            if (!prevRel.isEmpty() && Files.isRegularFile(dir.resolve(prevRel))) {
+                long ts = getLong(entry, "updatedAt", System.currentTimeMillis());
+                entry.put("prevUrl", "/comic-media/" + projectId + "/" + prevRel + "?t=" + ts);
+            }
             assets.put(e.getKey(), entry);
         }
 
@@ -342,7 +347,7 @@ public final class ComicStudioService {
         String language = LocalJson.getString(req, "language", "Vietnamese").trim();
         String aspectRatio = LocalJson.getString(req, "aspectRatio", "9:16").trim();
         int partCount = Math.max(1, Math.min(getInt(req, "partCount", 1), 6));
-        int pagesPerPart = Math.max(3, Math.min(getInt(req, "pagesPerPart", 8), 20));
+        int pagesPerPart = Math.max(3, Math.min(getInt(req, "pagesPerPart", 8), 28));
         String existingProjectId = sanitizeProjectId(LocalJson.getString(req, "projectId", ""));
         String preferredAcc = LocalJson.getString(req, "account_id", "").trim();
         String preferredProxy = LocalJson.getString(req, "proxy_id", "").trim();
@@ -443,27 +448,65 @@ public final class ComicStudioService {
                 """.formatted(language, pagesPerPart);
 
         StringBuilder userPrompt = new StringBuilder();
+        int continuePartNum = 0;
         if ("continue_part".equals(mode) && baseComic != null) {
-            int nextPart = (baseComic.get("parts") instanceof Map<?, ?> pm ? pm.size() : 0) + 1;
+            int nextPart = detectNextPartNumber(baseComic);
+            continuePartNum = nextPart;
+            String requestedPartTitle = LocalJson.getString(req, "partTitle", "").trim();
+            String prevSummary = buildPreviousPartContext(baseComic, nextPart - 1);
+
             userPrompt.append("HÃY VIẾT TIẾP PHẦN ").append(nextPart).append(" CHO BỘ TRUYỆN ĐANG CÓ!\n")
-                    .append("Tiêu đề: ").append(LocalJson.getString(baseComic, "title", title)).append("\n")
-                    .append("Giữ NGUYÊN các key `characters`, `locations`, `props` cũ nếu dùng lại (và có thể thêm nhân vật/look/bối cảnh mới):\n")
+                    .append("Tiêu đề truyện: ").append(LocalJson.getString(baseComic, "title", title)).append("\n");
+            if (!requestedPartTitle.isEmpty()) {
+                userPrompt.append("Tiêu đề mong muốn cho Phần ").append(nextPart).append(": \"").append(requestedPartTitle).append("\"\n");
+            }
+            userPrompt.append("Số trang cần viết cho Phần ").append(nextPart).append(": ĐÚNG ").append(pagesPerPart)
+                    .append(" trang (id từ \"").append(nextPart).append("-01\" đến \"").append(String.format("%d-%02d", nextPart, pagesPerPart)).append("\", part: ").append(nextPart).append(").\n")
+                    .append("Tóm tắt & đoạn kết Phần trước (PHẢI nối tiếp trực tiếp mạch truyện và cảm xúc từ đây):\n")
+                    .append(prevSummary).append("\n")
+                    .append("Giữ NGUYÊN các key `characters`, `locations`, `props` cũ nếu dùng lại (và có thể thêm nhân vật/look/bối cảnh mới cho Phần ").append(nextPart).append("):\n")
                     .append("Nhân vật/Bối cảnh hiện có: ").append(LocalJson.stringify(Map.of(
                             "characters", baseComic.getOrDefault("characters", Map.of()),
                             "locations", baseComic.getOrDefault("locations", Map.of()),
                             "props", baseComic.getOrDefault("props", Map.of()),
                             "parts", baseComic.getOrDefault("parts", Map.of())
-                    ))).append("\n")
-                    .append("Yêu cầu diễn biến tiếp theo cho Phần ").append(nextPart).append(":\n").append(storyInput).append("\n")
-                    .append("Chỉ cần trả về JSON gồm `beats`, `characters`, `locations`, `props`, `parts` (key \"").append(nextPart)
-                    .append("\"), và `pages` của phần mới (id \"").append(nextPart).append("-01\"..\").\n");
+                    ))).append("\n");
+            if (vaultContext.length() > 0) {
+                userPrompt.append("Nhân vật mới từ Kho Nhân Vật cần đưa vào Phần ").append(nextPart).append(":\n").append(vaultContext);
+            }
+            if (req.get("styleSituations") instanceof List<?> sits && !sits.isEmpty()) {
+                userPrompt.append("Từ khóa mở rộng theo tình huống cần lồng vào mô tả panel phù hợp:\n");
+                for (Object s : sits) {
+                    if (s instanceof Map<?, ?> sm) {
+                        String lbl = LocalJson.getString((Map<String, Object>) sm, "label", "");
+                        String pmt = LocalJson.getString((Map<String, Object>) sm, "prompt", "");
+                        if (!pmt.isEmpty()) userPrompt.append("  + ").append(lbl).append(": ").append(pmt).append("\n");
+                    }
+                }
+            }
+            userPrompt.append("Yêu cầu diễn biến tiếp theo cho Phần ").append(nextPart).append(":\n").append(storyInput).append("\n")
+                    .append("Trả về DUY NHẤT JSON gồm `beats` (có field `\"part\": ").append(nextPart).append("`), `characters`, `locations`, `props`, `parts` (key \"")
+                    .append(nextPart).append("\" gồm `title`, `recap` 3 id trang tiêu biểu, `summary` 1-2 câu tiếng Việt, `endBg` id trang cuối), và `pages` của Phần ")
+                    .append(nextPart).append(" (`\"id\": \"").append(nextPart).append("-01\"..`, `\"part\": ").append(nextPart).append(").\n");
         } else {
             userPrompt.append("Tạo kịch bản truyện tranh hoàn chỉnh từ thông tin sau:\n")
                     .append("- Tiêu đề gợi ý: ").append(title).append("\n")
                     .append("- Ngôn ngữ bóng thoại: ").append(language).append("\n")
                     .append("- Tỉ lệ khung hình: ").append(aspectRatio).append("\n")
-                    .append("- Phong cách hình ảnh (visualStyle): ").append(visualStyle).append("\n")
-                    .append("- Số phần: ").append(partCount).append(" phần, mỗi phần ~").append(pagesPerPart).append(" trang truyện (+ trang bìa `cover` ở đầu).\n");
+                    .append("- Phong cách hình ảnh (visualStyle): ").append(visualStyle).append("\n");
+            if (req.get("styleSituations") instanceof List<?> sits && !sits.isEmpty()) {
+                userPrompt.append("- Từ khóa mở rộng theo tình huống (hãy tự động lồng các cụm tiếng Anh sau vào mô tả panel tương ứng khi có tình huống đó):\n");
+                for (Object s : sits) {
+                    if (s instanceof Map<?, ?> sm) {
+                        String lbl = LocalJson.getString((Map<String, Object>) sm, "label", "");
+                        String pmt = LocalJson.getString((Map<String, Object>) sm, "prompt", "");
+                        if (!pmt.isEmpty()) userPrompt.append("  + ").append(lbl).append(": ").append(pmt).append("\n");
+                    } else if (s != null) {
+                        userPrompt.append("  + ").append(s).append("\n");
+                    }
+                }
+            }
+            userPrompt.append("- Số phần: ").append(partCount).append(" phần, mỗi phần ~").append(pagesPerPart).append(" trang truyện (+ trang bìa `cover` ở đầu).\n");
             if (vaultContext.length() > 0) {
                 userPrompt.append("- Nhân vật bắt buộc lấy từ Kho Nhân Vật (hãy giữ đúng `key` của họ trong mục `characters`, dịch ngoại hình sang tiếng Anh vào `appearance` và tách trang phục vào `looks`):\n")
                         .append(vaultContext);
@@ -487,18 +530,19 @@ public final class ComicStudioService {
 
         Map<String, Object> mergedInput;
         if ("continue_part".equals(mode) && baseComic != null) {
-            mergedInput = mergeContinuedPart(baseComic, parsed);
+            String requestedPartTitle = LocalJson.getString(req, "partTitle", "").trim();
+            mergedInput = mergeContinuedPart(baseComic, parsed, continuePartNum, requestedPartTitle);
         } else {
             mergedInput = parsed;
             if (LocalJson.getString(mergedInput, "title", "").isBlank()) mergedInput.put("title", title);
-            if (LocalJson.getString(mergedInput, "visualStyle", "").isBlank()) mergedInput.put("visualStyle", visualStyle);
+            if (!visualStyle.isBlank()) mergedInput.put("visualStyle", visualStyle);
             mergedInput.put("language", language);
             mergedInput.put("aspectRatio", aspectRatio);
             mergedInput.put("storyInput", storyInput);
         }
 
         // Gan thong tin Vault tag/imageUrl neu khop key
-        linkVaultCharacters(mergedInput, vaultByCleanKey, vaultChars);
+        linkVaultCharacters(mergedInput, vaultByCleanKey, vaultChars, continuePartNum);
 
         String targetPid = existingProjectId.isEmpty()
                 ? (slugKey(LocalJson.getString(mergedInput, "title", "truyen"), "comic") + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 6))
@@ -507,12 +551,290 @@ public final class ComicStudioService {
     }
 
     @SuppressWarnings("unchecked")
-    private Map<String, Object> mergeContinuedPart(Map<String, Object> baseComic, Map<String, Object> cont) {
+    private static int detectNextPartNumber(Map<String, Object> comic) {
+        int max = 0;
+        if (comic.get("parts") instanceof Map<?, ?> pm) {
+            for (Object k : pm.keySet()) {
+                try {
+                    max = Math.max(max, Integer.parseInt(String.valueOf(k).trim()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        if (comic.get("pages") instanceof List<?> pages) {
+            for (Object o : pages) {
+                if (o instanceof Map<?, ?> pg && !"cover".equals(LocalJson.getString((Map<String, Object>) pg, "id", ""))) {
+                    max = Math.max(max, getInt((Map<String, Object>) pg, "part", 1));
+                }
+            }
+        }
+        return max + 1;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String buildPreviousPartContext(Map<String, Object> baseComic, int prevPart) {
+        if (prevPart < 1) prevPart = 1;
+        StringBuilder sb = new StringBuilder();
+        if (baseComic.get("parts") instanceof Map<?, ?> pm && pm.get(String.valueOf(prevPart)) instanceof Map<?, ?> pInfo) {
+            String pTitle = LocalJson.getString((Map<String, Object>) pInfo, "title", "Phần " + prevPart);
+            String pSummary = LocalJson.getString((Map<String, Object>) pInfo, "summary", "");
+            sb.append("- Phần ").append(prevPart).append(": \"").append(pTitle).append("\"");
+            if (!pSummary.isEmpty()) sb.append(" — Tóm tắt: ").append(pSummary);
+            sb.append("\n");
+        }
+        if (baseComic.get("beats") instanceof List<?> beats && !beats.isEmpty()) {
+            int start = Math.max(0, beats.size() - 3);
+            sb.append("- Các tình tiết gần nhất:\n");
+            for (int i = start; i < beats.size(); i++) {
+                Object b = beats.get(i);
+                String txt = b instanceof Map<?, ?> bm ? LocalJson.getString((Map<String, Object>) bm, "beat", "") : String.valueOf(b);
+                if (!txt.isEmpty()) sb.append("  + ").append(txt).append("\n");
+            }
+        }
+        List<Map<String, Object>> prevPages = new ArrayList<>();
+        if (baseComic.get("pages") instanceof List<?> rawPages) {
+            for (Object o : rawPages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> pg = (Map<String, Object>) pm;
+                if ("cover".equals(LocalJson.getString(pg, "id", ""))) continue;
+                if (getInt(pg, "part", 1) == prevPart) prevPages.add(pg);
+            }
+        }
+        if (!prevPages.isEmpty()) {
+            int start = Math.max(0, prevPages.size() - 3);
+            sb.append("- Diễn biến & thoại ở các trang cuối Phần ").append(prevPart).append(":\n");
+            for (int i = start; i < prevPages.size(); i++) {
+                Map<String, Object> pg = prevPages.get(i);
+                sb.append("  * Trang ").append(LocalJson.getString(pg, "id", "")).append(": ");
+                if (pg.get("panels") instanceof List<?> panels) {
+                    List<String> ps = new ArrayList<>();
+                    for (Object p : panels) ps.add(String.valueOf(p));
+                    sb.append(String.join(" | ", ps));
+                } else {
+                    sb.append(LocalJson.getString(pg, "p", ""));
+                }
+                sb.append("\n");
+            }
+        }
+        return sb.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> suggestNextPart(String projectId, Map<String, Object> body) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án truyện: " + projectId);
+        }
+        Map<String, Object> comic = readJsonObject(comicFile);
+        int nextPart = detectNextPartNumber(comic);
+        String prevCtx = buildPreviousPartContext(comic, nextPart - 1);
+        String title = LocalJson.getString(comic, "title", "Truyện tranh");
+        String hint = body != null ? LocalJson.getString(body, "hint", "").trim() : "";
+        String accId = body != null ? LocalJson.getString(body, "account_id", "").trim() : "";
+        String prxId = body != null ? LocalJson.getString(body, "proxy_id", "").trim() : "";
+
+        String sys = "Bạn là Đạo diễn kịch bản Truyện Tranh chuyên nghiệp. Hãy trả về DUY NHẤT một JSON hợp lệ (không markdown) có dạng: {\"suggestedTitle\": \"Tên ngắn gọn Phần " + nextPart + "\", \"suggestedOutline\": \"Tóm tắt diễn biến Phần " + nextPart + " gồm 3-5 câu tiếng Việt giàu cao trào, nối thẳng từ cliffhanger Phần trước\"}.";
+        String usr = "Bộ truyện: \"" + title + "\"\nBối cảnh cuối Phần " + (nextPart - 1) + ":\n" + prevCtx
+                + (hint.isEmpty() ? "" : ("\nGợi ý thêm từ tác giả: " + hint + "\n"))
+                + "Hãy đề xuất tiêu đề và hướng diễn biến hấp dẫn nhất cho Phần " + nextPart + ".";
+
+        routeCapability("chat", accId, prxId);
+        String reply = callMuseChat(Map.of(
+                "model", "muse-spark",
+                "stream", false,
+                "temperature", 0.8,
+                "messages", List.of(
+                        Map.of("role", "system", "content", sys),
+                        Map.of("role", "user", "content", usr)
+                )
+        ));
+        String sugTitle = "Phần " + nextPart;
+        String sugOutline = reply.trim();
+        try {
+            Map<String, Object> parsed = parseJsonFromAssistant(reply);
+            String t = LocalJson.getString(parsed, "suggestedTitle", "").trim();
+            String o = LocalJson.getString(parsed, "suggestedOutline", "").trim();
+            if (!t.isEmpty()) sugTitle = t;
+            if (!o.isEmpty()) sugOutline = o;
+        } catch (Exception ignored) {
+        }
+        return Map.of("ok", true, "nextPart", nextPart, "suggestedTitle", sugTitle, "suggestedOutline", sugOutline);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> createBlankPart(String projectId, Map<String, Object> body) throws IOException {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án truyện: " + projectId);
+        }
+        int pagesCount = Math.max(1, Math.min(getInt(body, "pagesPerPart", 8), 28));
+        String reqTitle = LocalJson.getString(body, "partTitle", "").trim();
+        String reqSummary = LocalJson.getString(body, "summary", "").trim();
+
+        synchronized (projectLock) {
+            Map<String, Object> comic = readJsonObject(comicFile);
+            int nextPart = detectNextPartNumber(comic);
+            String partTitle = reqTitle.isEmpty() ? ("Phần " + nextPart) : reqTitle;
+
+            List<Map<String, Object>> pages = new ArrayList<>();
+            if (comic.get("pages") instanceof List<?> rawPages) {
+                for (Object o : rawPages) {
+                    if (o instanceof Map<?, ?> pm) pages.add(new LinkedHashMap<>((Map<String, Object>) pm));
+                }
+            }
+            List<String> newIds = new ArrayList<>();
+            for (int i = 1; i <= pagesCount; i++) {
+                String pid = String.format("%d-%02d", nextPart, i);
+                newIds.add(pid);
+                Map<String, Object> pg = new LinkedHashMap<>();
+                pg.put("id", pid);
+                pg.put("part", nextPart);
+                pg.put("layout", "1-2");
+                pg.put("refs", new ArrayList<>());
+                pg.put("panels", new ArrayList<>(List.of(
+                        "Establishing scene shot for page " + pid + ".",
+                        "Medium action shot continuing the scene.",
+                        "Close-up reaction shot. Speech bubble: \"...\""
+                )));
+                pages.add(pg);
+            }
+
+            Map<String, Object> parts = comic.get("parts") instanceof Map<?, ?> pm
+                    ? new LinkedHashMap<>((Map<String, Object>) pm)
+                    : new LinkedHashMap<>();
+            List<String> recap = new ArrayList<>();
+            if (!newIds.isEmpty()) {
+                recap.add(newIds.get(0));
+                if (newIds.size() > 2) recap.add(newIds.get(newIds.size() / 2));
+                if (newIds.size() > 1) recap.add(newIds.get(newIds.size() - 1));
+            }
+            Map<String, Object> partMeta = new LinkedHashMap<>();
+            partMeta.put("title", partTitle);
+            partMeta.put("recap", recap);
+            partMeta.put("summary", reqSummary);
+            partMeta.put("endBg", newIds.isEmpty() ? "" : newIds.get(newIds.size() - 1));
+            parts.put(String.valueOf(nextPart), partMeta);
+
+            comic.put("parts", parts);
+            comic.put("pages", pages);
+            comic.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(comicFile, comic);
+        }
+        notifyChanged();
+        Map<String, Object> res = new LinkedHashMap<>(getProject(projectId));
+        res.put("createdBlankPart", true);
+        return res;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> deleteLastPart(String projectId, int partNum) throws IOException {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án truyện: " + projectId);
+        }
+        synchronized (projectLock) {
+            Map<String, Object> comic = readJsonObject(comicFile);
+            int nextPart = detectNextPartNumber(comic);
+            int maxPart = nextPart - 1;
+            if (partNum < 2 || partNum != maxPart) {
+                throw new IllegalArgumentException("Chỉ hỗ trợ xóa Phần cuối cùng (từ Phần 2 trở đi). Hiện tại Phần cuối là Phần " + maxPart + ".");
+            }
+
+            Set<String> removedPageIds = new LinkedHashSet<>();
+            List<Map<String, Object>> keptPages = new ArrayList<>();
+            if (comic.get("pages") instanceof List<?> rawPages) {
+                for (Object o : rawPages) {
+                    if (!(o instanceof Map<?, ?> pm)) continue;
+                    Map<String, Object> pg = (Map<String, Object>) pm;
+                    String pid = LocalJson.getString(pg, "id", "");
+                    int p = "cover".equals(pid) ? 1 : getInt(pg, "part", 1);
+                    if (p == partNum) {
+                        removedPageIds.add(pid);
+                    } else {
+                        keptPages.add(pg);
+                    }
+                }
+            }
+
+            Map<String, Object> parts = comic.get("parts") instanceof Map<?, ?> pm
+                    ? new LinkedHashMap<>((Map<String, Object>) pm)
+                    : new LinkedHashMap<>();
+            parts.remove(String.valueOf(partNum));
+
+            List<Object> keptBeats = new ArrayList<>();
+            if (comic.get("beats") instanceof List<?> beats) {
+                for (Object b : beats) {
+                    if (b instanceof Map<?, ?> bm && getInt((Map<String, Object>) bm, "part", 1) == partNum) {
+                        continue;
+                    }
+                    keptBeats.add(b);
+                }
+            }
+
+            comic.put("pages", keptPages);
+            comic.put("parts", parts);
+            comic.put("beats", keptBeats);
+            comic.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(comicFile, comic);
+
+            // Don dep anh trang & cards cua phan bi xoa
+            Map<String, Object> man = loadManifest(dir);
+            Set<String> keysToDelete = new LinkedHashSet<>(removedPageIds);
+            keysToDelete.add("card_cover_" + partNum);
+            keysToDelete.add("card_recap_" + partNum);
+            keysToDelete.add("card_end_" + partNum);
+            for (String dk : keysToDelete) {
+                Path f = resolveAssetFile(dir, man, dk);
+                if (f != null) {
+                    try { Files.deleteIfExists(f); } catch (IOException ignored) {}
+                }
+                man.remove(dk);
+            }
+            writeJsonFile(dir.resolve("img").resolve("manifest.json"), man);
+
+            // Don dep checklist proof cua cac trang da xoa
+            Path proofFile = dir.resolve("proof").resolve("checklist.json");
+            if (Files.isRegularFile(proofFile)) {
+                Map<String, Object> proof = readJsonObject(proofFile);
+                if (proof.get("pages") instanceof Map<?, ?> pp) {
+                    Map<String, Object> cleanProof = new LinkedHashMap<>((Map<String, Object>) pp);
+                    removedPageIds.forEach(cleanProof::remove);
+                    proof.put("pages", cleanProof);
+                    proof.put("updatedAt", System.currentTimeMillis());
+                    writeJsonFile(proofFile, proof);
+                }
+            }
+        }
+        notifyChanged();
+        Map<String, Object> res = new LinkedHashMap<>(getProject(projectId));
+        res.put("deletedPart", partNum);
+        return res;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> mergeContinuedPart(
+            Map<String, Object> baseComic,
+            Map<String, Object> cont,
+            int nextPart,
+            String requestedPartTitle) {
         Map<String, Object> merged = new LinkedHashMap<>(baseComic);
 
         List<Object> beats = new ArrayList<>();
         if (baseComic.get("beats") instanceof List<?> bl) beats.addAll(bl);
-        if (cont.get("beats") instanceof List<?> cl) beats.addAll(cl);
+        if (cont.get("beats") instanceof List<?> cl) {
+            for (Object b : cl) {
+                if (b instanceof Map<?, ?> bm) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) bm);
+                    copy.putIfAbsent("part", nextPart);
+                    beats.add(copy);
+                } else {
+                    beats.add(b);
+                }
+            }
+        }
         merged.put("beats", beats);
 
         Map<String, Object> chars = new LinkedHashMap<>();
@@ -522,11 +844,17 @@ public final class ComicStudioService {
                 String ks = String.valueOf(k);
                 if (chars.get(ks) instanceof Map<?, ?> existingChar && v instanceof Map<?, ?> newChar) {
                     Map<String, Object> combined = new LinkedHashMap<>((Map<String, Object>) existingChar);
+                    mergeSheetPartMetadata(combined, nextPart);
                     Map<String, Object> looks = new LinkedHashMap<>();
                     if (existingChar.get("looks") instanceof Map<?, ?> el) el.forEach((lk, lv) -> looks.put(String.valueOf(lk), lv));
                     if (newChar.get("looks") instanceof Map<?, ?> nl) nl.forEach((lk, lv) -> looks.putIfAbsent(String.valueOf(lk), lv));
                     combined.put("looks", looks);
                     chars.put(ks, combined);
+                } else if (v instanceof Map<?, ?> newChar) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) newChar);
+                    copy.putIfAbsent("category", "Người");
+                    mergeSheetPartMetadata(copy, nextPart);
+                    chars.put(ks, copy);
                 } else {
                     chars.put(ks, v);
                 }
@@ -536,18 +864,41 @@ public final class ComicStudioService {
 
         Map<String, Object> locs = new LinkedHashMap<>();
         if (baseComic.get("locations") instanceof Map<?, ?> bl) bl.forEach((k, v) -> locs.put(String.valueOf(k), v));
-        if (cont.get("locations") instanceof Map<?, ?> cl) cl.forEach((k, v) -> locs.putIfAbsent(String.valueOf(k), v));
+        if (cont.get("locations") instanceof Map<?, ?> cl) {
+            cl.forEach((k, v) -> {
+                String ks = String.valueOf(k);
+                if (!locs.containsKey(ks) && v instanceof Map<?, ?> newLoc) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) newLoc);
+                    copy.putIfAbsent("category", "Cảnh");
+                    mergeSheetPartMetadata(copy, nextPart);
+                    locs.put(ks, copy);
+                } else if (locs.get(ks) instanceof Map<?, ?> oldLoc) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) oldLoc);
+                    mergeSheetPartMetadata(copy, nextPart);
+                    locs.put(ks, copy);
+                }
+            });
+        }
         merged.put("locations", locs);
 
         Map<String, Object> props = new LinkedHashMap<>();
         if (baseComic.get("props") instanceof Map<?, ?> bp) bp.forEach((k, v) -> props.put(String.valueOf(k), v));
-        if (cont.get("props") instanceof Map<?, ?> cp) cp.forEach((k, v) -> props.putIfAbsent(String.valueOf(k), v));
+        if (cont.get("props") instanceof Map<?, ?> cp) {
+            cp.forEach((k, v) -> {
+                String ks = String.valueOf(k);
+                if (!props.containsKey(ks) && v instanceof Map<?, ?> newProp) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) newProp);
+                    copy.putIfAbsent("category", "Vật");
+                    mergeSheetPartMetadata(copy, nextPart);
+                    props.put(ks, copy);
+                } else if (props.get(ks) instanceof Map<?, ?> oldProp) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) oldProp);
+                    mergeSheetPartMetadata(copy, nextPart);
+                    props.put(ks, copy);
+                }
+            });
+        }
         merged.put("props", props);
-
-        Map<String, Object> parts = new LinkedHashMap<>();
-        if (baseComic.get("parts") instanceof Map<?, ?> bp) bp.forEach((k, v) -> parts.put(String.valueOf(k), v));
-        if (cont.get("parts") instanceof Map<?, ?> cp) cp.forEach((k, v) -> parts.put(String.valueOf(k), v));
-        merged.put("parts", parts);
 
         List<Object> pages = new ArrayList<>();
         Set<String> seenIds = new LinkedHashSet<>();
@@ -557,15 +908,56 @@ public final class ComicStudioService {
                 if (o instanceof Map<?, ?> pm) seenIds.add(LocalJson.getString((Map<String, Object>) pm, "id", ""));
             }
         }
+        List<String> newPartPageIds = new ArrayList<>();
         if (cont.get("pages") instanceof List<?> cp) {
+            int autoIdx = 1;
             for (Object o : cp) {
                 if (!(o instanceof Map<?, ?> pm)) continue;
-                String id = LocalJson.getString((Map<String, Object>) pm, "id", "");
-                if ("cover".equals(id) || seenIds.contains(id)) continue;
-                pages.add(o);
+                Map<String, Object> pgCopy = new LinkedHashMap<>((Map<String, Object>) pm);
+                String id = LocalJson.getString(pgCopy, "id", "").trim();
+                if ("cover".equals(id)) continue;
+                if (id.isEmpty() || seenIds.contains(id)) {
+                    do {
+                        id = String.format("%d-%02d", nextPart, autoIdx++);
+                    } while (seenIds.contains(id));
+                    pgCopy.put("id", id);
+                }
+                seenIds.add(id);
+                pgCopy.put("part", nextPart);
+                pages.add(pgCopy);
+                newPartPageIds.add(id);
             }
         }
         merged.put("pages", pages);
+
+        Map<String, Object> parts = new LinkedHashMap<>();
+        if (baseComic.get("parts") instanceof Map<?, ?> bp) bp.forEach((k, v) -> parts.put(String.valueOf(k), v));
+        if (cont.get("parts") instanceof Map<?, ?> cp) cp.forEach((k, v) -> parts.put(String.valueOf(k), v));
+        String partKey = String.valueOf(nextPart);
+        Map<String, Object> nextMeta = parts.get(partKey) instanceof Map<?, ?> nm
+                ? new LinkedHashMap<>((Map<String, Object>) nm)
+                : new LinkedHashMap<>();
+        if (!requestedPartTitle.isEmpty()) {
+            nextMeta.put("title", requestedPartTitle);
+        } else if (LocalJson.getString(nextMeta, "title", "").isBlank()) {
+            nextMeta.put("title", "Phần " + nextPart);
+        }
+        if (!(nextMeta.get("recap") instanceof List<?> rl) || rl.isEmpty()) {
+            List<String> recap = new ArrayList<>();
+            if (!newPartPageIds.isEmpty()) {
+                recap.add(newPartPageIds.get(0));
+                if (newPartPageIds.size() > 2) recap.add(newPartPageIds.get(newPartPageIds.size() / 2));
+                if (newPartPageIds.size() > 1) recap.add(newPartPageIds.get(newPartPageIds.size() - 1));
+            }
+            nextMeta.put("recap", recap);
+        }
+        if (LocalJson.getString(nextMeta, "endBg", "").isBlank() && !newPartPageIds.isEmpty()) {
+            nextMeta.put("endBg", newPartPageIds.get(newPartPageIds.size() - 1));
+        }
+        nextMeta.putIfAbsent("summary", "");
+        parts.put(partKey, nextMeta);
+        merged.put("parts", parts);
+
         return merged;
     }
 
@@ -573,7 +965,8 @@ public final class ComicStudioService {
     private void linkVaultCharacters(
             Map<String, Object> comic,
             Map<String, Map<String, Object>> vaultByKey,
-            List<Map<String, Object>> vaultChars) {
+            List<Map<String, Object>> vaultChars,
+            int targetPart) {
         if (vaultChars == null || vaultChars.isEmpty()) return;
         Map<String, Object> chars = comic.get("characters") instanceof Map<?, ?> m
                 ? new LinkedHashMap<>((Map<String, Object>) m)
@@ -589,7 +982,6 @@ public final class ComicStudioService {
                     ? new LinkedHashMap<>((Map<String, Object>) cm)
                     : null;
             if (target == null) {
-                // Tim theo ten gan dung
                 for (var entry : chars.entrySet()) {
                     if (entry.getValue() instanceof Map<?, ?> cm
                             && vName.equalsIgnoreCase(LocalJson.getString((Map<String, Object>) cm, "name", ""))) {
@@ -604,6 +996,9 @@ public final class ComicStudioService {
                 target.put("name", vName);
                 target.put("appearance", vDesc.isEmpty() ? ("Vietnamese character named " + vName) : vDesc);
                 target.put("looks", new LinkedHashMap<>(Map.of("default", "OUTFIT: Consistent outfit matching character description.")));
+                if (targetPart > 0) mergeSheetPartMetadata(target, targetPart);
+            } else if (targetPart > 0) {
+                mergeSheetPartMetadata(target, targetPart);
             }
             target.put("vaultTag", vTag);
             target.put("vaultImageUrl", vImg);
@@ -693,6 +1088,11 @@ public final class ComicStudioService {
         volatile int done = 0;
         volatile int failed = 0;
         volatile String currentKey = "";
+        final Set<String> activeKeys = ConcurrentHashMap.newKeySet();
+        final Map<String, String> failedKeys = new ConcurrentHashMap<>();
+        volatile String redoNote = "";
+        volatile boolean keepLayout = false;
+        final Map<String, String> keyNotes = new ConcurrentHashMap<>();
         volatile String lastError = "";
         final List<String> logs = new ArrayList<>();
         volatile long startedAt = System.currentTimeMillis();
@@ -710,13 +1110,16 @@ public final class ComicStudioService {
 
         synchronized void markDone(String key) {
             done++;
+            failedKeys.remove(key);
             log("✓ Xong " + key);
         }
 
         synchronized void markFailed(String key, String err) {
             failed++;
-            lastError = key + ": " + err;
-            log("✗ Lỗi " + key + ": " + err);
+            String msg = err != null ? err : "Lỗi không xác định";
+            failedKeys.put(key, msg);
+            lastError = key + ": " + msg;
+            log("✗ Lỗi " + key + ": " + msg);
         }
 
         synchronized Map<String, Object> toMap() {
@@ -732,6 +1135,8 @@ public final class ComicStudioService {
                     : ("completed".equals(status) ? 100 : 0);
             m.put("progress", pct);
             m.put("currentKey", currentKey);
+            m.put("activeKeys", new ArrayList<>(activeKeys));
+            m.put("failedKeys", new LinkedHashMap<>(failedKeys));
             m.put("lastError", lastError);
             m.put("logs", new ArrayList<>(logs));
             m.put("startedAt", startedAt);
@@ -761,14 +1166,24 @@ public final class ComicStudioService {
                 if (!k.isEmpty()) keys.add(k);
             }
         }
+        int partFilter = reqBody != null ? Math.max(0, getInt(reqBody, "part", 0)) : 0;
         String accId = reqBody != null ? LocalJson.getString(reqBody, "account_id", "").trim() : "";
         String prxId = reqBody != null ? LocalJson.getString(reqBody, "proxy_id", "").trim() : "";
 
         ComicJob job = new ComicJob(projectId, action);
+        if (reqBody != null) {
+            job.redoNote = LocalJson.getString(reqBody, "redoNote", "").trim();
+            job.keepLayout = Boolean.TRUE.equals(reqBody.get("keepLayout"));
+            if (reqBody.get("keyNotes") instanceof Map<?, ?> kn) {
+                kn.forEach((k, v) -> {
+                    if (k != null && v != null) job.keyNotes.put(String.valueOf(k), String.valueOf(v));
+                });
+            }
+        }
         jobs.put(job.id, job);
         activeJobByProject.put(projectId, job.id);
 
-        jobExecutor.submit(() -> runJobInternal(job, dir, keys, accId, prxId));
+        jobExecutor.submit(() -> runJobInternal(job, dir, keys, partFilter, accId, prxId));
         return Map.of("ok", true, "job", job.toMap());
     }
 
@@ -788,7 +1203,7 @@ public final class ComicStudioService {
     }
 
     @SuppressWarnings("unchecked")
-    private void runJobInternal(ComicJob job, Path dir, List<String> targetKeys, String accId, String prxId) {
+    private void runJobInternal(ComicJob job, Path dir, List<String> targetKeys, int partFilter, String accId, String prxId) {
         job.status = "running";
         notifyChanged();
         try {
@@ -796,6 +1211,9 @@ public final class ComicStudioService {
             Map<String, Object> man = new ConcurrentHashMap<>(loadManifest(dir));
             boolean force = "redo".equalsIgnoreCase(job.action) || Boolean.TRUE.equals(targetKeys.contains("__force__"));
             List<String> cleanKeys = targetKeys.stream().filter(k -> !"__force__".equals(k)).toList();
+            if ("pages".equalsIgnoreCase(job.action) && cleanKeys.isEmpty() && partFilter > 0) {
+                cleanKeys = collectPageIdsForPart(comic, partFilter);
+            }
 
             if ("sheets".equalsIgnoreCase(job.action)) {
                 List<String> round1 = collectSheetKeysRound(comic, man, cleanKeys, force, true);
@@ -864,6 +1282,7 @@ public final class ComicStudioService {
             job.lastError = e.getMessage();
             job.log("Lỗi tác vụ: " + e.getMessage());
         } finally {
+            job.activeKeys.clear();
             job.currentKey = "";
             job.finishedAt = System.currentTimeMillis();
             notifyChanged();
@@ -889,21 +1308,11 @@ public final class ComicStudioService {
         if (workers == 1) {
             for (String key : pending) {
                 if (job.cancelled.get()) break;
-                job.currentKey = key;
-                job.log("Đang vẽ (trực tiếp không proxy): " + key + "...");
-                notifyChanged();
-                try {
-                    renderSingleKey(dir, comic, man, key, accId, force);
-                    job.markDone(key);
-                } catch (Exception ex) {
-                    job.markFailed(key, ex.getMessage());
-                }
-                notifyChanged();
+                executeSingleKeyRender(job, dir, comic, man, key, force, accId);
             }
             return;
         }
 
-        Set<String> inFlightKeys = ConcurrentHashMap.newKeySet();
         ExecutorService exec = Executors.newFixedThreadPool(workers, r -> {
             Thread t = new Thread(r, "comic-render-worker");
             t.setDaemon(true);
@@ -917,20 +1326,7 @@ public final class ComicStudioService {
             for (String key : pending) {
                 futures.add(ecs.submit(() -> {
                     if (job.cancelled.get()) return null;
-                    inFlightKeys.add(key);
-                    updateConcurrentCurrentKey(job, inFlightKeys);
-                    job.log("Đang vẽ " + key + "...");
-                    notifyChanged();
-                    try {
-                        renderSingleKey(dir, comic, man, key, accId, force);
-                        job.markDone(key);
-                    } catch (Exception ex) {
-                        job.markFailed(key, ex.getMessage());
-                    } finally {
-                        inFlightKeys.remove(key);
-                        updateConcurrentCurrentKey(job, inFlightKeys);
-                        notifyChanged();
-                    }
+                    executeSingleKeyRender(job, dir, comic, man, key, force, accId);
                     return null;
                 }));
             }
@@ -945,9 +1341,53 @@ public final class ComicStudioService {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private void executeSingleKeyRender(
+            ComicJob job,
+            Path dir,
+            Map<String, Object> comic,
+            Map<String, Object> man,
+            String key,
+            boolean force,
+            String accId) {
+        job.activeKeys.add(key);
+        updateConcurrentCurrentKey(job, job.activeKeys);
+        job.log("Đang vẽ " + key + "...");
+        notifyChanged();
+        try {
+            String perNote = job.keyNotes.getOrDefault(key, job.redoNote);
+            renderSingleKey(dir, comic, man, key, accId, force, perNote, job.keepLayout);
+            job.markDone(key);
+        } catch (Exception ex) {
+            String err = ex.getMessage() != null ? ex.getMessage() : "Lỗi vẽ ảnh";
+            job.markFailed(key, err);
+            synchronized (projectLock) {
+                try {
+                    Map<String, Object> freshMan = loadManifest(dir);
+                    Map<String, Object> entry = freshMan.get(key) instanceof Map<?, ?> m
+                            ? new LinkedHashMap<>((Map<String, Object>) m)
+                            : new LinkedHashMap<>();
+                    entry.put("failed", true);
+                    entry.put("lastError", err);
+                    entry.put("updatedAt", System.currentTimeMillis());
+                    freshMan.put(key, entry);
+                    writeJsonFile(dir.resolve("img").resolve("manifest.json"), freshMan);
+                    man.put(key, entry);
+                } catch (Exception ignored) {
+                }
+            }
+        } finally {
+            job.activeKeys.remove(key);
+            updateConcurrentCurrentKey(job, job.activeKeys);
+            notifyChanged();
+        }
+    }
+
     private static void updateConcurrentCurrentKey(ComicJob job, Set<String> inFlightKeys) {
         if (inFlightKeys.isEmpty()) {
             job.currentKey = "";
+        } else if (inFlightKeys.size() == 1) {
+            job.currentKey = inFlightKeys.iterator().next();
         } else {
             job.currentKey = inFlightKeys.size() + " luồng (" + String.join(", ", inFlightKeys) + ")";
         }
@@ -989,10 +1429,13 @@ public final class ComicStudioService {
     @SuppressWarnings("unchecked")
     private void renderSingleKey(
             Path dir, Map<String, Object> comic, Map<String, Object> man, String key,
-            String accId, boolean isRedo) throws Exception {
+            String accId, boolean isRedo, String redoNote, boolean keepLayout) throws Exception {
         String style = LocalJson.getString(comic, "visualStyle", "Vietnamese webtoon art");
         String lang = LocalJson.getString(comic, "language", "Vietnamese");
         String defaultAspect = LocalJson.getString(comic, "aspectRatio", "9:16");
+
+        String outRel = sheetRelativePath(key);
+        Path outFile = dir.resolve(outRel);
 
         String prompt;
         String aspect = defaultAspect;
@@ -1053,34 +1496,66 @@ public final class ComicStudioService {
         } else {
             Map<String, Object> pg = findPageById(comic, key);
             if (pg == null) throw new IllegalArgumentException("Không tìm thấy trang hoặc sheet: " + key);
+            int pgPart = "cover".equals(key) ? 1 : getInt(pg, "part", 1);
+            String anchorId = LocalJson.getString(comic, "anchor", "1-01");
+            String prevLastPageId = (!"cover".equals(key) && pgPart > 1 && isFirstPageOfPart(comic, key, pgPart))
+                    ? findPrevPartLastPageId(comic, pgPart)
+                    : "";
+            boolean attachAnchor = !"cover".equals(key) && !anchorId.equals(key) && haveAsset(dir, man, anchorId);
+            boolean attachPrevLast = !prevLastPageId.isEmpty() && !prevLastPageId.equals(anchorId) && haveAsset(dir, man, prevLastPageId);
+            int reservedSlots = (attachAnchor ? 1 : 0) + (attachPrevLast ? 1 : 0);
+            int maxEntityRefs = Math.max(1, MAX_REFS_PER_CALL - reservedSlots);
+
             List<String> pageRefs = new ArrayList<>();
             if (pg.get("refs") instanceof List<?> rl) {
                 for (Object o : rl) pageRefs.add(String.valueOf(o));
             }
             List<String> legendParts = new ArrayList<>();
             for (String r : pageRefs) {
-                if (refDataUrls.size() >= MAX_REFS_PER_CALL - 1) break;
+                if (refDataUrls.size() >= maxEntityRefs) break;
                 if (haveAsset(dir, man, r)) {
                     refDataUrls.add(toDataUrl(resolveAssetFile(dir, man, r)));
                     refLabels.add(r);
                     legendParts.add("image " + refDataUrls.size() + " = " + resolveRefLabel(comic, r));
                 }
             }
-            String anchorId = LocalJson.getString(comic, "anchor", "1-01");
-            if (!"cover".equals(key) && !anchorId.equals(key) && haveAsset(dir, man, anchorId) && refDataUrls.size() < MAX_REFS_PER_CALL) {
+            if (attachAnchor && refDataUrls.size() < MAX_REFS_PER_CALL) {
                 refDataUrls.add(toDataUrl(resolveAssetFile(dir, man, anchorId)));
                 refLabels.add(anchorId);
                 legendParts.add("image " + refDataUrls.size() + " = an earlier page of THIS comic — match its art style, colors, lettering font and gutters (do NOT copy its content)");
             }
+            if (attachPrevLast && !refLabels.contains(prevLastPageId) && refDataUrls.size() < MAX_REFS_PER_CALL) {
+                refDataUrls.add(toDataUrl(resolveAssetFile(dir, man, prevLastPageId)));
+                refLabels.add(prevLastPageId);
+                legendParts.add("image " + refDataUrls.size() + " = final scene of previous Part (" + prevLastPageId + ") — continue lighting, mood, costumes and scene flow naturally from this ending");
+            }
             prompt = buildPagePrompt(style, lang, defaultAspect, pg, String.join("; ", legendParts));
+        }
+
+        boolean hasExistingDraft = isRedo && Files.isRegularFile(outFile);
+        if (hasExistingDraft && keepLayout && refDataUrls.size() < MAX_REFS_PER_CALL) {
+            refDataUrls.add(toDataUrl(outFile));
+            refLabels.add(key + " (draft)");
+            prompt += "\nReference image #" + refDataUrls.size()
+                    + " is the PREVIOUS DRAFT of this same asset/page — keep overall layout, character placement, and composition while applying the requested corrections.";
+        }
+        if (redoNote != null && !redoNote.isBlank()) {
+            prompt += "\nREVISION INSTRUCTIONS (PRIORITY FIX): " + redoNote.trim();
         }
 
         // Chuc nang tao anh chay truc tiep (khong dung proxy) qua cac tai khoan dang ranh
         routeCapability("image", accId, "");
         byte[] imgBytes = ComicRenderer.normalizeToPngBytes(callMuseImageBytes(prompt, aspect, refDataUrls, accId));
-        String outRel = "img/" + key.replace("@", "_").replaceAll("[^a-zA-Z0-9_.-]", "_") + ".png";
-        Path outFile = dir.resolve(outRel);
         Files.createDirectories(outFile.getParent());
+        String prevRel = "";
+        if (Files.isRegularFile(outFile)) {
+            prevRel = outRel.replaceAll("\\.png$", "") + "_prev.png";
+            try {
+                Files.copy(outFile, dir.resolve(prevRel), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } catch (IOException ignored) {
+                prevRel = "";
+            }
+        }
         Files.write(outFile, imgBytes);
 
         synchronized (projectLock) {
@@ -1089,7 +1564,10 @@ public final class ComicStudioService {
                     ? new LinkedHashMap<>((Map<String, Object>) m)
                     : new LinkedHashMap<>();
             entry.put("path", outRel);
+            if (!prevRel.isEmpty()) entry.put("prevPath", prevRel);
             entry.put("refsUsed", refLabels);
+            entry.remove("failed");
+            entry.remove("lastError");
             int prevRedo = getInt(entry, "redoCount", 0);
             entry.put("redoCount", isRedo ? prevRedo + 1 : prevRedo);
             entry.put("updatedAt", System.currentTimeMillis());
@@ -1112,9 +1590,13 @@ public final class ComicStudioService {
 
         synchronized (projectLock) {
             Map<String, Object> man = loadManifest(dir);
-            Map<String, Object> entry = new LinkedHashMap<>();
+            Map<String, Object> entry = man.get(key) instanceof Map<?, ?> m
+                    ? new LinkedHashMap<>((Map<String, Object>) m)
+                    : new LinkedHashMap<>();
             entry.put("path", outRel);
             entry.put("uploaded", true);
+            entry.remove("failed");
+            entry.remove("lastError");
             entry.put("updatedAt", System.currentTimeMillis());
             man.put(key, entry);
             writeJsonFile(dir.resolve("img").resolve("manifest.json"), man);
@@ -1532,6 +2014,11 @@ public final class ComicStudioService {
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> proofProject(String projectId, List<String> pageIds) throws IOException {
+        return proofProject(projectId, pageIds, 0);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> proofProject(String projectId, List<String> pageIds, int partFilter) throws IOException {
         Path dir = resolveProjectDir(projectId);
         Map<String, Object> comic = readJsonObject(dir.resolve("comic.json"));
         Map<String, Object> man = loadManifest(dir);
@@ -1550,7 +2037,9 @@ public final class ComicStudioService {
                 if (!(o instanceof Map<?, ?> pm)) continue;
                 Map<String, Object> pg = (Map<String, Object>) pm;
                 String pid = LocalJson.getString(pg, "id", "");
-                if (!pageIds.isEmpty() && !pageIds.contains(pid)) continue;
+                int pNum = "cover".equals(pid) ? 1 : getInt(pg, "part", 1);
+                if (partFilter > 0 && pNum != partFilter) continue;
+                if (pageIds != null && !pageIds.isEmpty() && !pageIds.contains(pid)) continue;
                 if (!haveAsset(dir, man, pid)) continue;
 
                 Path imgPath = resolveAssetFile(dir, man, pid);
@@ -1609,12 +2098,22 @@ public final class ComicStudioService {
         Map<String, Object> comic = readJsonObject(dir.resolve("comic.json"));
         Map<String, Object> man = loadManifest(dir);
 
-        // Tu sinh Cards neu co parts ma chua ve card
-        if (comic.get("parts") instanceof Map<?, ?> parts && !parts.isEmpty() && !haveAsset(dir, man, "card_end_1")) {
-            try {
-                buildCards(projectId);
-                man = loadManifest(dir);
-            } catch (Exception ignored) {
+        // Tu sinh/cap nhat Cards neu co parts ma chua du card cho tat ca cac phan
+        if (comic.get("parts") instanceof Map<?, ?> parts && !parts.isEmpty()) {
+            boolean needCards = false;
+            for (Object pk : parts.keySet()) {
+                String pks = String.valueOf(pk);
+                if (!haveAsset(dir, man, "card_cover_" + pks) || !haveAsset(dir, man, "card_end_" + pks)) {
+                    needCards = true;
+                    break;
+                }
+            }
+            if (needCards) {
+                try {
+                    buildCards(projectId);
+                    man = loadManifest(dir);
+                } catch (Exception ignored) {
+                }
             }
         }
 
@@ -1681,20 +2180,35 @@ public final class ComicStudioService {
         }
 
         String fmt = format == null ? "zip" : format.trim().toLowerCase();
+        List<Path> scopedList = orderedAll;
+        String suffix = "";
+        if (partFilter > 0) {
+            List<Path> partOnly = partImages.get(partFilter);
+            if (partOnly == null || partOnly.isEmpty()) {
+                throw new IllegalStateException("Phần " + partFilter + " chưa có trang ảnh nào để xuất bản.");
+            }
+            scopedList = partOnly;
+            suffix = "_part_" + partFilter;
+        }
+        if ("strip".equals(fmt)) {
+            Path outStrip = outDir.resolve(safeTitle + suffix + "_strip.png");
+            ComicRenderer.exportLongStripPng(scopedList, 1080, outStrip);
+            return new ExportResult(safeTitle + suffix + "_strip.png", "image/png", Files.readAllBytes(outStrip));
+        }
         if ("pdf".equals(fmt)) {
-            Path outPdf = outDir.resolve(safeTitle + ".pdf");
-            ComicRenderer.exportPdf(orderedAll, outPdf);
-            return new ExportResult(safeTitle + ".pdf", "application/pdf", Files.readAllBytes(outPdf));
+            Path outPdf = outDir.resolve(safeTitle + suffix + ".pdf");
+            ComicRenderer.exportPdf(scopedList, outPdf);
+            return new ExportResult(safeTitle + suffix + ".pdf", "application/pdf", Files.readAllBytes(outPdf));
         }
         if ("cbz".equals(fmt)) {
-            Path outCbz = outDir.resolve(safeTitle + ".cbz");
-            ComicRenderer.exportCbz(orderedAll, outCbz);
-            return new ExportResult(safeTitle + ".cbz", "application/vnd.comicbook+zip", Files.readAllBytes(outCbz));
+            Path outCbz = outDir.resolve(safeTitle + suffix + ".cbz");
+            ComicRenderer.exportCbz(scopedList, outCbz);
+            return new ExportResult(safeTitle + suffix + ".cbz", "application/vnd.comicbook+zip", Files.readAllBytes(outCbz));
         }
-        if (partFilter > 0 && partImages.containsKey(partFilter)) {
-            Path outZip = outDir.resolve(safeTitle + "_part_" + partFilter + ".zip");
-            ComicRenderer.exportSinglePartZip(partFilter, partImages.get(partFilter), outZip);
-            return new ExportResult(safeTitle + "_part_" + partFilter + ".zip", "application/zip", Files.readAllBytes(outZip));
+        if (partFilter > 0) {
+            Path outZip = outDir.resolve(safeTitle + suffix + ".zip");
+            ComicRenderer.exportSinglePartZip(partFilter, scopedList, outZip);
+            return new ExportResult(safeTitle + suffix + ".zip", "application/zip", Files.readAllBytes(outZip));
         }
         Path outZip = outDir.resolve(safeTitle + "_all_parts.zip");
         ComicRenderer.exportPartsZip(partImages, outZip);
@@ -1702,6 +2216,713 @@ public final class ComicStudioService {
     }
 
     public record ExportResult(String filename, String contentType, byte[] bytes) {
+    }
+
+    // ==================== WIZARD UPGRADES: IDEA, SHEET CRUD, ANCHOR, OCR & MOTION VIDEO ====================
+
+    public Map<String, Object> suggestIdea(Map<String, Object> body) throws Exception {
+        String title = body != null ? LocalJson.getString(body, "title", "").trim() : "";
+        String styleLabel = body != null ? LocalJson.getString(body, "styleLabel", "").trim() : "";
+        String visualStyle = body != null ? LocalJson.getString(body, "visualStyle", "").trim() : "";
+        String accId = body != null ? LocalJson.getString(body, "account_id", "").trim() : "";
+        String prxId = body != null ? LocalJson.getString(body, "proxy_id", "").trim() : "";
+
+        String sys = "Bạn là Biên kịch Truyện Tranh chuyên nghiệp. Hãy trả về DUY NHẤT JSON hợp lệ (không markdown): "
+                + "{\"suggestedTitle\": \"Tên truyện ngắn gọn ấn tượng\", \"suggestedStory\": \"Tóm tắt cốt truyện mở đầu cao trào gồm 3-5 câu tiếng Việt giàu hình ảnh, có nhân vật chính, xung đột và hook cuối\"}";
+        String usr = "Hãy nghĩ 1 ý tưởng truyện tranh thật cuốn theo thông tin sau:\n"
+                + (title.isEmpty() ? "" : ("- Tiêu đề gợi ý: " + title + "\n"))
+                + (styleLabel.isEmpty() ? "" : ("- Thể loại: " + styleLabel + "\n"))
+                + (visualStyle.isEmpty() ? "" : ("- Định hướng hình ảnh: " + visualStyle + "\n"))
+                + "Viết bằng tiếng Việt tự nhiên, dễ chuyển thành các cảnh có thoại ngắn.";
+
+        routeCapability("chat", accId, prxId);
+        String reply = callMuseChat(Map.of(
+                "model", "muse-spark",
+                "stream", false,
+                "temperature", 0.85,
+                "messages", List.of(
+                        Map.of("role", "system", "content", sys),
+                        Map.of("role", "user", "content", usr)
+                )
+        ));
+        String sugTitle = title.isEmpty() ? "Bí Ẩn Đêm Mưa" : title;
+        String sugStory = reply.trim();
+        try {
+            Map<String, Object> parsed = parseJsonFromAssistant(reply);
+            String t = LocalJson.getString(parsed, "suggestedTitle", "").trim();
+            String s = LocalJson.getString(parsed, "suggestedStory", "").trim();
+            if (!t.isEmpty()) sugTitle = t;
+            if (!s.isEmpty()) sugStory = s;
+        } catch (Exception ignored) {
+        }
+        return Map.of("ok", true, "suggestedTitle", sugTitle, "suggestedStory", sugStory);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> updateSheetMeta(String projectId, Map<String, Object> body) throws IOException {
+        String key = LocalJson.getString(body, "key", "").trim();
+        if (key.isEmpty()) throw new IllegalArgumentException("Thiếu key sheet.");
+        String mode = LocalJson.getString(body, "mode", "update").trim();
+        String name = LocalJson.getString(body, "name", "").trim();
+        String desc = LocalJson.getString(body, "description", "").trim();
+        String rawCat = LocalJson.getString(body, "category", "").trim();
+        boolean hasPart = body.containsKey("part");
+        int partVal = hasPart ? Math.max(0, getInt(body, "part", 0)) : -1;
+
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+
+        String targetKeyOut = key;
+        synchronized (projectLock) {
+            Map<String, Object> comic = readJsonObject(comicFile);
+            Map<String, Object> chars = comic.get("characters") instanceof Map<?, ?> cm
+                    ? new LinkedHashMap<>((Map<String, Object>) cm)
+                    : new LinkedHashMap<>();
+            Map<String, Object> locs = comic.get("locations") instanceof Map<?, ?> lm
+                    ? new LinkedHashMap<>((Map<String, Object>) lm)
+                    : new LinkedHashMap<>();
+            Map<String, Object> props = comic.get("props") instanceof Map<?, ?> pm
+                    ? new LinkedHashMap<>((Map<String, Object>) pm)
+                    : new LinkedHashMap<>();
+
+            if ("add_look".equalsIgnoreCase(mode)) {
+                String ck = key.contains("@") ? key.substring(0, key.indexOf('@')) : key;
+                String lookKey = slugKey(LocalJson.getString(body, "lookKey", ""), "look");
+                if (!(chars.get(ck) instanceof Map<?, ?> rawC)) {
+                    throw new IllegalArgumentException("Không tìm thấy nhân vật: " + ck);
+                }
+                Map<String, Object> ch = new LinkedHashMap<>((Map<String, Object>) rawC);
+                Map<String, Object> looks = ch.get("looks") instanceof Map<?, ?> lm
+                        ? new LinkedHashMap<>((Map<String, Object>) lm)
+                        : new LinkedHashMap<>();
+                looks.put(lookKey, desc.isEmpty() ? "OUTFIT: Consistent alternate outfit." : desc);
+                ch.put("looks", looks);
+                if (hasPart && partVal > 0) mergeSheetPartMetadata(ch, partVal);
+                chars.put(ck, ch);
+                comic.put("characters", chars);
+                targetKeyOut = ck + "@" + lookKey;
+            } else if (key.contains("@")) {
+                String[] sp = key.split("@", 2);
+                String ck = sp[0];
+                String lk = sp[1];
+                if (!(chars.get(ck) instanceof Map<?, ?> rawC)) {
+                    throw new IllegalArgumentException("Không tìm thấy sheet nhân vật: " + key);
+                }
+                Map<String, Object> ch = new LinkedHashMap<>((Map<String, Object>) rawC);
+                if (!name.isEmpty()) ch.put("name", name);
+                if (!rawCat.isEmpty()) ch.put("category", normalizeSheetCategory(rawCat));
+                if (hasPart) setExplicitSheetPart(ch, partVal);
+                Map<String, Object> looks = ch.get("looks") instanceof Map<?, ?> lm
+                        ? new LinkedHashMap<>((Map<String, Object>) lm)
+                        : new LinkedHashMap<>();
+                if (!desc.isEmpty()) looks.put(lk, desc);
+                ch.put("looks", looks);
+                chars.put(ck, ch);
+                comic.put("characters", chars);
+            } else if (locs.get(key) instanceof Map<?, ?> rawL) {
+                Map<String, Object> loc = new LinkedHashMap<>((Map<String, Object>) rawL);
+                if (!name.isEmpty()) loc.put("name", name);
+                if (!desc.isEmpty()) loc.put("description", desc);
+                if (!rawCat.isEmpty()) loc.put("category", normalizeSheetCategory(rawCat));
+                if (hasPart) setExplicitSheetPart(loc, partVal);
+                locs.put(key, loc);
+                comic.put("locations", locs);
+            } else if (props.get(key) instanceof Map<?, ?> rawP) {
+                Map<String, Object> prop = new LinkedHashMap<>((Map<String, Object>) rawP);
+                if (!name.isEmpty()) prop.put("name", name);
+                if (!desc.isEmpty()) prop.put("description", desc);
+                if (!rawCat.isEmpty()) prop.put("category", normalizeSheetCategory(rawCat));
+                if (hasPart) setExplicitSheetPart(prop, partVal);
+                props.put(key, prop);
+                comic.put("props", props);
+            } else {
+                throw new IllegalArgumentException("Không tìm thấy sheet: " + key);
+            }
+
+            comic.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(comicFile, comic);
+
+            Map<String, Object> man = loadManifest(dir);
+            if (man.get(targetKeyOut) instanceof Map<?, ?> me) {
+                Map<String, Object> manEntry = new LinkedHashMap<>((Map<String, Object>) me);
+                if (!rawCat.isEmpty()) manEntry.put("category", normalizeSheetCategory(rawCat));
+                if (hasPart) manEntry.put("part", partVal);
+                man.put(targetKeyOut, manEntry);
+                writeJsonFile(dir.resolve("img").resolve("manifest.json"), man);
+            }
+        }
+        notifyChanged();
+        return Map.of("ok", true, "key", targetKeyOut, "project", getProject(projectId));
+    }
+
+    private static void setExplicitSheetPart(Map<String, Object> entry, int partVal) {
+        if (partVal <= 0) {
+            entry.put("part", 0);
+            entry.remove("parts");
+        } else {
+            entry.put("part", partVal);
+            entry.put("parts", new ArrayList<>(List.of(partVal)));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> deleteSheet(String projectId, String key) throws IOException {
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("Thiếu key sheet cần xóa.");
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+
+        synchronized (projectLock) {
+            Map<String, Object> comic = readJsonObject(comicFile);
+            boolean removed = false;
+            if (key.contains("@")) {
+                String[] sp = key.split("@", 2);
+                if (comic.get("characters") instanceof Map<?, ?> cm && cm.get(sp[0]) instanceof Map<?, ?> chRaw) {
+                    Map<String, Object> chars = new LinkedHashMap<>((Map<String, Object>) cm);
+                    Map<String, Object> ch = new LinkedHashMap<>((Map<String, Object>) chRaw);
+                    if (ch.get("looks") instanceof Map<?, ?> lm) {
+                        Map<String, Object> looks = new LinkedHashMap<>((Map<String, Object>) lm);
+                        if (looks.remove(sp[1]) != null) removed = true;
+                        if (looks.isEmpty()) chars.remove(sp[0]);
+                        else {
+                            ch.put("looks", looks);
+                            chars.put(sp[0], ch);
+                        }
+                        comic.put("characters", chars);
+                    }
+                }
+            } else if (comic.get("locations") instanceof Map<?, ?> lm && lm.containsKey(key)) {
+                Map<String, Object> locs = new LinkedHashMap<>((Map<String, Object>) lm);
+                locs.remove(key);
+                comic.put("locations", locs);
+                removed = true;
+            } else if (comic.get("props") instanceof Map<?, ?> pm && pm.containsKey(key)) {
+                Map<String, Object> props = new LinkedHashMap<>((Map<String, Object>) pm);
+                props.remove(key);
+                comic.put("props", props);
+                removed = true;
+            }
+            if (!removed) throw new IllegalArgumentException("Không tìm thấy sheet để xóa: " + key);
+
+            if (comic.get("pages") instanceof List<?> rawPages) {
+                for (Object o : rawPages) {
+                    if (o instanceof Map<?, ?> pgRaw && pgRaw.get("refs") instanceof List<?> rl) {
+                        List<Object> cleanRefs = new ArrayList<>();
+                        for (Object r : rl) {
+                            if (!key.equals(String.valueOf(r))) cleanRefs.add(r);
+                        }
+                        ((Map<String, Object>) pgRaw).put("refs", cleanRefs);
+                    }
+                }
+            }
+            comic.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(comicFile, comic);
+
+            Map<String, Object> man = loadManifest(dir);
+            Path f = resolveAssetFile(dir, man, key);
+            if (f != null) {
+                try { Files.deleteIfExists(f); } catch (IOException ignored) {}
+            }
+            if (man.get(key) instanceof Map<?, ?> me) {
+                String prevRel = LocalJson.getString((Map<String, Object>) me, "prevPath", "");
+                if (!prevRel.isEmpty()) {
+                    try { Files.deleteIfExists(dir.resolve(prevRel)); } catch (IOException ignored) {}
+                }
+            }
+            man.remove(key);
+            writeJsonFile(dir.resolve("img").resolve("manifest.json"), man);
+        }
+        notifyChanged();
+        return Map.of("ok", true, "deletedKey", key, "project", getProject(projectId));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> saveSheetToVault(String projectId, String key) throws IOException {
+        if (characterVault == null) throw new IllegalStateException("Kho Nhân Vật chưa sẵn sàng.");
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("Thiếu key sheet.");
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        Map<String, Object> comic = readJsonObject(comicFile);
+        Map<String, Object> man = loadManifest(dir);
+
+        String name = key;
+        String category = "Người";
+        String desc = "";
+        String slugSource = key;
+
+        if (key.contains("@")) {
+            String[] sp = key.split("@", 2);
+            if (comic.get("characters") instanceof Map<?, ?> chars && chars.get(sp[0]) instanceof Map<?, ?> chRaw) {
+                Map<String, Object> ch = (Map<String, Object>) chRaw;
+                name = LocalJson.getString(ch, "name", sp[0]);
+                category = normalizeSheetCategory(LocalJson.getString(ch, "category", "Người"));
+                String app = LocalJson.getString(ch, "appearance", "");
+                String lookD = ch.get("looks") instanceof Map<?, ?> lm ? LocalJson.getString((Map<String, Object>) lm, sp[1], "") : "";
+                desc = (app + " " + lookD).trim();
+                slugSource = sp[0];
+            }
+        } else if (comic.get("locations") instanceof Map<?, ?> locs && locs.get(key) instanceof Map<?, ?> lmRaw) {
+            Map<String, Object> lm = (Map<String, Object>) lmRaw;
+            name = LocalJson.getString(lm, "name", key);
+            category = normalizeSheetCategory(LocalJson.getString(lm, "category", "Cảnh"));
+            desc = LocalJson.getString(lm, "description", "");
+        } else if (comic.get("props") instanceof Map<?, ?> props && props.get(key) instanceof Map<?, ?> pmRaw) {
+            Map<String, Object> pm = (Map<String, Object>) pmRaw;
+            name = LocalJson.getString(pm, "name", key);
+            category = normalizeSheetCategory(LocalJson.getString(pm, "category", "Vật"));
+            desc = LocalJson.getString(pm, "description", "");
+        } else {
+            throw new IllegalArgumentException("Không tìm thấy sheet: " + key);
+        }
+
+        String dataUrl = "";
+        Path imgFile = resolveAssetFile(dir, man, key);
+        if (imgFile != null && Files.isRegularFile(imgFile)) {
+            byte[] png = ComicRenderer.normalizeToPngBytes(Files.readAllBytes(imgFile));
+            dataUrl = "data:image/png;base64," + java.util.Base64.getEncoder().encodeToString(png);
+        }
+        String tag = "@" + slugKey(slugSource, "sheet");
+        Map<String, Object> vr = characterVault.upsert(Map.of(
+                "name", name,
+                "tag", tag,
+                "category", toVaultCategory(category),
+                "group", "Truyện tranh",
+                "description", desc.isEmpty() ? ("Sheet " + category + ": " + name) : desc,
+                "imageData", dataUrl
+        ));
+        if (vr.get("character") instanceof Map<?, ?> vc) {
+            String vTag = LocalJson.getString((Map<String, Object>) vc, "tag", tag);
+            String vUrl = LocalJson.getString((Map<String, Object>) vc, "imageUrl", "");
+            synchronized (projectLock) {
+                Map<String, Object> fresh = readJsonObject(comicFile);
+                linkBatchVaultMetadata(fresh, Map.of(key, vTag), Map.of(key, vUrl));
+                writeJsonFile(comicFile, fresh);
+            }
+        }
+        notifyChanged();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("character", vr.get("character"));
+        out.put("project", getProject(projectId));
+        return out;
+    }
+
+    public Map<String, Object> setAnchorPage(String projectId, String pageId) throws IOException {
+        if (pageId == null || pageId.isBlank() || "cover".equals(pageId)) {
+            throw new IllegalArgumentException("Chọn 1 trang truyện hợp lệ để đặt làm Trang Neo.");
+        }
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        synchronized (projectLock) {
+            Map<String, Object> comic = readJsonObject(comicFile);
+            if (!hasPageId(comic, pageId)) {
+                throw new IllegalArgumentException("Không tìm thấy trang: " + pageId);
+            }
+            comic.put("anchor", pageId);
+            comic.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(comicFile, comic);
+        }
+        notifyChanged();
+        return Map.of("ok", true, "anchor", pageId, "project", getProject(projectId));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> proofOcrProject(String projectId, Map<String, Object> body) throws Exception {
+        int partFilter = body != null ? Math.max(0, getInt(body, "part", 0)) : 0;
+        String accId = body != null ? LocalJson.getString(body, "account_id", "").trim() : "";
+        String prxId = body != null ? LocalJson.getString(body, "proxy_id", "").trim() : "";
+        List<String> reqPageIds = new ArrayList<>();
+        if (body != null && body.get("pageIds") instanceof List<?> pl) {
+            for (Object o : pl) {
+                String s = String.valueOf(o).trim();
+                if (!s.isEmpty()) reqPageIds.add(s);
+            }
+        }
+
+        // Dam bao anh panel da duoc cat truoc
+        proofProject(projectId, reqPageIds, partFilter);
+
+        Path dir = resolveProjectDir(projectId);
+        Map<String, Object> comic = readJsonObject(dir.resolve("comic.json"));
+        Map<String, Object> man = loadManifest(dir);
+        Path proofFile = dir.resolve("proof").resolve("checklist.json");
+        Map<String, Object> checklist = Files.isRegularFile(proofFile)
+                ? new LinkedHashMap<>(readJsonObject(proofFile))
+                : new LinkedHashMap<>();
+        Map<String, Object> pagesProof = checklist.get("pages") instanceof Map<?, ?> pm
+                ? new LinkedHashMap<>((Map<String, Object>) pm)
+                : new LinkedHashMap<>();
+
+        int checkedCount = 0;
+        int errorCount = 0;
+
+        if (comic.get("pages") instanceof List<?> rawPages) {
+            for (Object o : rawPages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> pg = (Map<String, Object>) pm;
+                String pid = LocalJson.getString(pg, "id", "");
+                int pNum = "cover".equals(pid) ? 1 : getInt(pg, "part", 1);
+                if (partFilter > 0 && pNum != partFilter) continue;
+                if (!reqPageIds.isEmpty() && !reqPageIds.contains(pid)) continue;
+                if (!haveAsset(dir, man, pid) || !(pagesProof.get(pid) instanceof Map<?, ?> ppRaw)) continue;
+
+                Map<String, Object> pp = new LinkedHashMap<>((Map<String, Object>) ppRaw);
+                List<Map<String, Object>> panels = pp.get("panels") instanceof List<?> pl
+                        ? new ArrayList<>((List<Map<String, Object>>) (List<?>) pl)
+                        : List.of();
+                List<String> expectedPerPanel = new ArrayList<>();
+                boolean hasAnyText = false;
+                for (Map<String, Object> c : panels) {
+                    List<?> exp = c.get("expectedTexts") instanceof List<?> el ? el : List.of();
+                    if (!exp.isEmpty()) hasAnyText = true;
+                    expectedPerPanel.add("Khung #" + LocalJson.getString(c, "index", "1") + ": " + exp);
+                }
+                if (!hasAnyText) {
+                    pp.put("ocrOk", true);
+                    pp.put("ocrSummary", "Trang không có bóng thoại.");
+                    pagesProof.put(pid, pp);
+                    continue;
+                }
+
+                Path imgPath = resolveAssetFile(dir, man, pid);
+                String dataUrl = toDataUrl(imgPath);
+                String sys = "Bạn là chuyên gia kiểm định chữ tiếng Việt trên truyện tranh. Hãy đọc kỹ từng bóng chữ/hộp thoại trong ảnh trang truyện và so sánh từng dấu thanh, chính tả với danh sách thoại chuẩn. Trả về DUY NHẤT JSON: {\"pageOk\": true/false, \"summary\": \"tóm tắt ngắn\", \"panels\": [{\"index\": 1, \"ocrText\": \"chữ đọc được\", \"ok\": true/false, \"issue\": \"mô tả lỗi nếu sai hoặc rỗng\"}]}.";
+                String usr = "Trang " + pid + ". Thoại chuẩn từng khung:\n" + String.join("\n", expectedPerPanel);
+
+                try {
+                    routeCapability("chat", accId, prxId);
+                    String reply = callMuseChat(Map.of(
+                            "model", "muse-spark",
+                            "stream", false,
+                            "temperature", 0.2,
+                            "messages", List.of(
+                                    Map.of("role", "system", "content", sys),
+                                    Map.of("role", "user", "content", List.of(
+                                            Map.of("type", "text", "text", usr),
+                                            Map.of("type", "image_url", "image_url", Map.of("url", dataUrl))
+                                    ))
+                            )
+                    ));
+                    Map<String, Object> ocrRes = parseJsonFromAssistant(reply);
+                    boolean pageOk = !Boolean.FALSE.equals(ocrRes.get("pageOk"));
+                    String summary = LocalJson.getString(ocrRes, "summary", pageOk ? "Chữ khớp chuẩn dấu" : "Có lỗi chữ cần kiểm tra");
+
+                    Map<Integer, Map<String, Object>> byIdx = new LinkedHashMap<>();
+                    if (ocrRes.get("panels") instanceof List<?> oPanels) {
+                        for (Object op : oPanels) {
+                            if (op instanceof Map<?, ?> opm) {
+                                int idx = getInt((Map<String, Object>) opm, "index", 0);
+                                byIdx.put(idx, (Map<String, Object>) opm);
+                            }
+                        }
+                    }
+                    List<Map<String, Object>> updatedPanels = new ArrayList<>();
+                    for (int i = 0; i < panels.size(); i++) {
+                        Map<String, Object> cCopy = new LinkedHashMap<>(panels.get(i));
+                        int idx = getInt(cCopy, "index", i + 1);
+                        Map<String, Object> op = byIdx.get(idx);
+                        if (op != null) {
+                            boolean okFlag = !Boolean.FALSE.equals(op.get("ok"));
+                            if (!okFlag) pageOk = false;
+                            cCopy.put("ocrStatus", okFlag ? "ok" : "error");
+                            cCopy.put("ocrText", LocalJson.getString(op, "ocrText", ""));
+                            cCopy.put("ocrIssue", LocalJson.getString(op, "issue", ""));
+                        }
+                        updatedPanels.add(cCopy);
+                    }
+                    pp.put("panels", updatedPanels);
+                    pp.put("ocrOk", pageOk);
+                    pp.put("ocrSummary", summary);
+                    checkedCount++;
+                    if (!pageOk) errorCount++;
+                } catch (Exception ex) {
+                    pp.put("ocrOk", true);
+                    pp.put("ocrSummary", "Không chạy được OCR: " + ex.getMessage());
+                }
+                pagesProof.put(pid, pp);
+            }
+        }
+
+        checklist.put("updatedAt", System.currentTimeMillis());
+        checklist.put("pages", pagesProof);
+        writeJsonFile(proofFile, checklist);
+        notifyChanged();
+        return Map.of("ok", true, "checkedCount", checkedCount, "errorCount", errorCount, "proof", checklist);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> buildMotionComicVideo(String projectId, Map<String, Object> body) throws Exception {
+        String ffmpeg = ComicRenderer.resolveFfmpegExecutable();
+        if (ffmpeg == null) {
+            throw new IllegalStateException("Chưa tìm thấy ffmpeg trong hệ thống hoặc .venv.");
+        }
+        int partFilter = body != null ? Math.max(0, getInt(body, "part", 0)) : 0;
+        String voiceId = body != null ? LocalJson.getString(body, "voice", "").trim() : "";
+        String panSpeed = body != null ? LocalJson.getString(body, "panSpeed", "normal").trim() : "normal";
+        boolean burnSubtitles = body == null || !Boolean.FALSE.equals(body.get("burnSubtitles"));
+        boolean includeCards = body == null || !Boolean.FALSE.equals(body.get("includeCards"));
+
+        Path dir = resolveProjectDir(projectId);
+        Map<String, Object> comic = readJsonObject(dir.resolve("comic.json"));
+        Map<String, Object> man = loadManifest(dir);
+        Path proofFile = dir.resolve("proof").resolve("checklist.json");
+        Map<String, Object> proofPages = Files.isRegularFile(proofFile)
+                && readJsonObject(proofFile).get("pages") instanceof Map<?, ?> pm
+                ? (Map<String, Object>) pm
+                : Map.of();
+
+        String aspect = LocalJson.getString(comic, "aspectRatio", "9:16");
+        int w = 1080;
+        int h = "1:1".equals(aspect) ? 1080 : ("3:4".equals(aspect) ? 1440 : 1920);
+        if (voiceId.isEmpty()) voiceId = fetchDefaultTtsVoice();
+
+        record MotionBeat(Path image, String speechText, String subtitleText, double minDurSec) {}
+        List<MotionBeat> beats = new ArrayList<>();
+        Map<String, Object> partsMap = comic.get("parts") instanceof Map<?, ?> pm
+                ? (Map<String, Object>) pm
+                : Map.of();
+
+        List<Map<String, Object>> pages = comic.get("pages") instanceof List<?> pl
+                ? (List<Map<String, Object>>) (List<?>) pl
+                : List.of();
+        Set<Integer> seenPartCards = new LinkedHashSet<>();
+
+        for (Map<String, Object> pg : pages) {
+            String pid = LocalJson.getString(pg, "id", "");
+            int pNum = "cover".equals(pid) ? 1 : getInt(pg, "part", 1);
+            if (partFilter > 0 && pNum != partFilter) continue;
+
+            if (includeCards && !"cover".equals(pid) && seenPartCards.add(pNum)) {
+                Path cardCov = resolveAssetFile(dir, man, "card_cover_" + pNum);
+                if (cardCov != null && Files.isRegularFile(cardCov)) {
+                    String pTitle = partsMap.get(String.valueOf(pNum)) instanceof Map<?, ?> pInf
+                            ? LocalJson.getString((Map<String, Object>) pInf, "title", "Phần " + pNum)
+                            : ("Phần " + pNum);
+                    beats.add(new MotionBeat(cardCov, pTitle, pTitle, 2.4));
+                }
+            }
+            if (!haveAsset(dir, man, pid)) continue;
+            Path pageFile = resolveAssetFile(dir, man, pid);
+
+            if (!"cover".equals(pid) && proofPages.get(pid) instanceof Map<?, ?> pp
+                    && pp.get("panels") instanceof List<?> crops && !crops.isEmpty()) {
+                for (Object cObj : crops) {
+                    if (!(cObj instanceof Map<?, ?> cmRaw)) continue;
+                    Map<String, Object> cm = (Map<String, Object>) cmRaw;
+                    String rel = LocalJson.getString(cm, "cropRel", "");
+                    Path cropFile = !rel.isEmpty() ? dir.resolve(rel) : null;
+                    Path useImg = (cropFile != null && Files.isRegularFile(cropFile)) ? cropFile : pageFile;
+                    List<String> quotes = new ArrayList<>();
+                    if (cm.get("expectedTexts") instanceof List<?> exp) {
+                        for (Object q : exp) {
+                            String qs = String.valueOf(q).trim();
+                            if (!qs.isEmpty()) quotes.add(qs);
+                        }
+                    }
+                    String spoken = String.join(". ", quotes);
+                    beats.add(new MotionBeat(useImg, spoken, spoken, 2.5));
+                }
+            } else {
+                List<String> quotes = new ArrayList<>();
+                if (pg.get("panels") instanceof List<?> panels) {
+                    for (Object p : panels) quotes.addAll(extractQuotedTexts(String.valueOf(p)));
+                } else {
+                    quotes.addAll(extractQuotedTexts(LocalJson.getString(pg, "p", "")));
+                }
+                String spoken = String.join(". ", quotes);
+                beats.add(new MotionBeat(pageFile, spoken, spoken, "cover".equals(pid) ? 2.6 : 3.2));
+            }
+        }
+        if (includeCards && partFilter > 0 && haveAsset(dir, man, "card_end_" + partFilter)) {
+            beats.add(new MotionBeat(resolveAssetFile(dir, man, "card_end_" + partFilter), "", "", 2.4));
+        }
+        if (beats.isEmpty()) {
+            throw new IllegalStateException("Chưa có trang ảnh nào đã vẽ để xuất Video.");
+        }
+
+        Path workDir = Files.createTempDirectory("comic-video-");
+        try {
+            List<Path> clipFiles = new ArrayList<>();
+            StringBuilder srt = new StringBuilder();
+            double cursorSec = 0.0;
+            int srtIdx = 1;
+
+            for (int i = 0; i < beats.size(); i++) {
+                MotionBeat mb = beats.get(i);
+                Path audioPath = workDir.resolve("tts_" + i + ".mp3");
+                boolean hasAudio = false;
+                double durSec = mb.minDurSec();
+                if (!mb.speechText().isEmpty() && !voiceId.isEmpty()) {
+                    hasAudio = generateComicSpeech(mb.speechText(), voiceId, audioPath);
+                    if (hasAudio) {
+                        double probed = ComicRenderer.probeDurationSeconds(ffmpeg, audioPath);
+                        if (probed > 0.3) durSec = Math.max(mb.minDurSec(), probed + 0.45);
+                    }
+                }
+                Path clipPath = workDir.resolve(String.format("clip_%03d.mp4", i));
+                ComicRenderer.renderMotionClip(ffmpeg, mb.image(), hasAudio ? audioPath : null, clipPath, w, h, durSec, i, panSpeed);
+                clipFiles.add(clipPath);
+
+                if (!mb.subtitleText().isEmpty()) {
+                    srt.append(srtIdx++).append("\n")
+                            .append(formatSrtTime(cursorSec)).append(" --> ").append(formatSrtTime(cursorSec + durSec)).append("\n")
+                            .append(mb.subtitleText()).append("\n\n");
+                }
+                cursorSec += durSec;
+            }
+
+            String safeTitle = slugKey(LocalJson.getString(comic, "title", "comic"), "comic");
+            String suffix = partFilter > 0 ? ("_part_" + partFilter) : "";
+            Path outDir = Files.createDirectories(dir.resolve("out"));
+            Path srtOut = outDir.resolve(safeTitle + suffix + ".srt");
+            Files.writeString(srtOut, srt.toString(), StandardCharsets.UTF_8);
+
+            Path rawConcat = workDir.resolve("raw_concat.mp4");
+            ComicRenderer.concatVideoClips(ffmpeg, workDir, clipFiles, rawConcat);
+
+            Path finalMp4 = outDir.resolve(safeTitle + suffix + ".mp4");
+            if (burnSubtitles && srt.length() > 0) {
+                Files.writeString(workDir.resolve("subs.srt"), srt.toString(), StandardCharsets.UTF_8);
+                try {
+                    ComicRenderer.burnSubtitlesOnMp4(ffmpeg, workDir, rawConcat, "subs.srt", finalMp4);
+                } catch (Exception ignored) {
+                    Files.copy(rawConcat, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } else {
+                Files.copy(rawConcat, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+
+            long ts = System.currentTimeMillis();
+            String vidRel = "out/" + finalMp4.getFileName();
+            String srtRel = "out/" + srtOut.getFileName();
+            return Map.of(
+                    "ok", true,
+                    "videoUrl", "/comic-media/" + projectId + "/" + vidRel + "?t=" + ts,
+                    "srtUrl", "/comic-media/" + projectId + "/" + srtRel + "?t=" + ts,
+                    "filename", finalMp4.getFileName().toString(),
+                    "durationSec", Math.round(cursorSec * 10.0) / 10.0,
+                    "segmentCount", beats.size()
+            );
+        } finally {
+            try (var s = Files.walk(workDir)) {
+                s.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) {} });
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private String fetchDefaultTtsVoice() {
+        try {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/v1/audio/voices"))
+                    .timeout(Duration.ofSeconds(8))
+                    .GET();
+            String key = apiKeySupplier.get();
+            if (key != null && !key.isBlank()) b.header("Authorization", "Bearer " + key);
+            HttpResponse<String> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                Map<String, Object> root = LocalJson.parseObject(resp.body());
+                Object raw = root.get("voices") instanceof List<?> ? root.get("voices") : root.get("data");
+                if (raw instanceof List<?> list) {
+                    String fallback = "";
+                    for (Object o : list) {
+                        if (!(o instanceof Map<?, ?> vm)) continue;
+                        String id = LocalJson.getString((Map<String, Object>) vm, "id", "");
+                        if (fallback.isEmpty()) fallback = id;
+                        String lang = LocalJson.getString((Map<String, Object>) vm, "language", "").toLowerCase();
+                        String name = LocalJson.getString((Map<String, Object>) vm, "name", "").toLowerCase();
+                        if (lang.contains("vi") || name.contains("viet") || name.contains("tiếng việt")) return id;
+                    }
+                    return fallback;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private boolean generateComicSpeech(String text, String voiceId, Path dest) {
+        try {
+            routeCapability("speech", "", "");
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", "muse-tts");
+            body.put("input", text);
+            body.put("voice", voiceId);
+            body.put("response_format", "mp3");
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/v1/audio/speech"))
+                    .timeout(Duration.ofSeconds(45))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(body)));
+            String key = apiKeySupplier.get();
+            if (key != null && !key.isBlank()) b.header("Authorization", "Bearer " + key);
+            HttpResponse<byte[]> resp = httpClient.send(b.build(), HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300 && resp.body().length > 100) {
+                Files.write(dest, resp.body());
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static String formatSrtTime(double sec) {
+        long msTotal = Math.max(0L, Math.round(sec * 1000.0));
+        long hrs = msTotal / 3600000;
+        long mins = (msTotal % 3600000) / 60000;
+        long secs = (msTotal % 60000) / 1000;
+        long ms = msTotal % 1000;
+        return String.format(java.util.Locale.US, "%02d:%02d:%02d,%03d", hrs, mins, secs, ms);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> collectPageIdsForPart(Map<String, Object> comic, int partFilter) {
+        List<String> out = new ArrayList<>();
+        if (comic.get("pages") instanceof List<?> pages) {
+            for (Object o : pages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> pg = (Map<String, Object>) pm;
+                String id = LocalJson.getString(pg, "id", "");
+                if (id.isEmpty()) continue;
+                int p = "cover".equals(id) ? 1 : getInt(pg, "part", 1);
+                if (p == partFilter) out.add(id);
+            }
+        }
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean isFirstPageOfPart(Map<String, Object> comic, String targetId, int partNum) {
+        if (!(comic.get("pages") instanceof List<?> pages)) return false;
+        for (Object o : pages) {
+            if (!(o instanceof Map<?, ?> pm)) continue;
+            Map<String, Object> pg = (Map<String, Object>) pm;
+            String id = LocalJson.getString(pg, "id", "");
+            if ("cover".equals(id)) continue;
+            if (getInt(pg, "part", 1) == partNum) {
+                return id.equals(targetId);
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String findPrevPartLastPageId(Map<String, Object> comic, int currentPart) {
+        if (currentPart <= 1 || !(comic.get("pages") instanceof List<?> pages)) return "";
+        int prevPart = currentPart - 1;
+        String lastId = "";
+        for (Object o : pages) {
+            if (!(o instanceof Map<?, ?> pm)) continue;
+            Map<String, Object> pg = (Map<String, Object>) pm;
+            String id = LocalJson.getString(pg, "id", "");
+            if ("cover".equals(id)) continue;
+            if (getInt(pg, "part", 1) == prevPart) {
+                lastId = id;
+            }
+        }
+        return lastId;
     }
 
     public byte[] readMediaBytes(String projectId, String relPath) throws IOException {

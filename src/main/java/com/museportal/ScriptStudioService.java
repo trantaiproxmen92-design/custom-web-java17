@@ -103,9 +103,14 @@ public final class ScriptStudioService {
                 }
                 """;
 
+        String styleDirective = resolveGenreStyleDirective(genre);
+        String styleLine = styleDirective.isEmpty()
+                ? ""
+                : "\n                - Định hướng visualPrompt chuẩn phong cách 3D/hệ thống bắt buộc cho mọi cảnh & nhân vật:\n                  " + styleDirective;
+
         String userPrompt = String.format("""
                 Tạo kịch bản chi tiết cho phim: "%s"
-                - Thể loại: %s
+                - Thể loại: %s%s
                 - Tỉ lệ khung hình: %s
                 - Số lượng tập: %d tập
                 - Mỗi tập chia đúng %d cảnh × 10 giây (tổng thời lượng %s/tập), có mốc giây chính xác (00:00-00:10, 00:10-00:20...).
@@ -119,7 +124,7 @@ public final class ScriptStudioService {
                   3. Tập có thẻ tên phim/tên tập ở đầu (cảnh 1) và câu gợi tò mò ở cuối (hookEnd).
                   4. Bối cảnh, nhịp điệu, ánh sáng, phong cách hình ảnh phải đúng thể loại "%s".
                 """,
-                movieTitle, genre, aspectRatio, episodeCount, scenesPerEp, epDuration,
+                movieTitle, genre, styleLine, aspectRatio, episodeCount, scenesPerEp, epDuration,
                 message.isEmpty() ? "(ấm áp, đời thường, tự nhiên)" : message,
                 charContext.length() == 0 ? "(Chưa chọn nhân vật nào — hãy tự sáng tạo đầy đủ nhân vật phù hợp)" : charContext.toString(),
                 consistencyGuide.isEmpty() ? "Giữ nguyên khuôn mặt, kiểu tóc, trang phục của từng @tag xuyên suốt mọi cảnh" : consistencyGuide,
@@ -144,7 +149,8 @@ public final class ScriptStudioService {
                 plan.get("characters") instanceof List<?> cl ? cl : List.of(),
                 aspectRatio,
                 autoGenImages,
-                apiKey
+                apiKey,
+                styleDirective
         );
         plan.put("characters", mergedChars);
         plan.put("movieTitle", LocalJson.getString(plan, "movieTitle", movieTitle));
@@ -158,13 +164,38 @@ public final class ScriptStudioService {
         return res;
     }
 
+    private static String resolveGenreStyleDirective(String genre) {
+        if (genre == null) return "";
+        String g = genre.toLowerCase(java.util.Locale.ROOT);
+        if (g.contains("mạt thế") || g.contains("khoa huyễn") || g.contains("tiến hóa")) {
+            return "Chinese 3D sci-fi post-apocalyptic donghua animation style, stylized 3D CGI render, character wearing futuristic tactical dark armor with glowing energy lines, surrounded by floating red and cyan holographic system warning screens and DNA data streams, ruined futuristic city under stormy dark clouds, dramatic high-contrast lighting, sharp details, Unreal Engine 5 quality.";
+        }
+        if (g.contains("hệ thống đô thị") || g.contains("thần hào") || g.contains("siêu năng lực")) {
+            return "Chinese 3D modern urban fantasy donghua style, stylized semi-realistic 3D character render, sleek modern outfit, subtle glowing cyan holographic AR interface floating near the eyes, sleek cyberpunk-lite neon reflections, moody night city skyline with bokeh lights in background, smooth skin texture with realistic specular highlights, Unreal Engine 5 render quality, cinematic lighting. Situational keywords: glowing golden AR data overlay, luxury night atmosphere, confident expression; electric blue energy arcs, glowing HUD targeting reticle in eye reflection, dynamic action pose.";
+        }
+        if (g.contains("hệ thống cổ trang") || g.contains("tu tiên") || g.contains("xuyên không")) {
+            return "Chinese 3D donghua xianxia animation style, stylized 3D CGI character render, a young cultivator in ornate ancient robes looking at a floating translucent glowing blue holographic system interface in mid-air, futuristic digital runes and status bars mixed with ancient fantasy world, dramatic neon blue and gold rim lighting, smooth porcelain skin, intricate details, Unreal Engine 5 aesthetic, cinematic depth of field. Situational keywords: floating translucent blue holographic UI panel with glowing geometric symbols and data streams; burst of golden digital particles and glowing circuit-like aura surrounding the character; materializing glowing weapon from a shimmering digital portal.";
+        }
+        if (g.contains("huyền huyễn") || g.contains("chiến đấu kịch tính")) {
+            return "Chinese 3D xuanhuan animation style, stylized 3D character render, sharp facial features, glowing mystical runes and purple energy effects, ornate metallic armor and dark flowing robes, high-contrast dramatic rim lighting, moody twilight sky, cinematic 3D CGI quality.";
+        }
+        if (g.contains("thanh thoát") || g.contains("lung linh")) {
+            return "Chinese 3D xianxia fantasy art, high-end 3D CGI animation style, delicate ethereal features, flowing hair strands, intricate crystal and silk ancient attire, soft glowing highlights, misty mountain and cloudy night background, smooth 3D shading, cinematic depth of field.";
+        }
+        if (g.contains("tiên hiệp") || g.contains("cân bằng giữa 3d")) {
+            return "Chinese 3D donghua xianxia animation art, semi-realistic stylized 3D rendering, smooth porcelain skin with subtle sheen, intricate fantasy ancient costumes, dramatic cinematic lighting, glowing magical energy, rich atmospheric colors, Unreal Engine 5 aesthetic, not 2D, not ink lines.";
+        }
+        return "";
+    }
+
     @SuppressWarnings("unchecked")
     private List<Map<String, Object>> mergeAndGenerateCharacterImages(
             List<Map<String, Object>> vaultChars,
             List<?> aiChars,
             String aspectRatio,
             boolean autoGenImages,
-            String apiKey) {
+            String apiKey,
+            String styleDirective) {
         Map<String, Map<String, Object>> byTag = new LinkedHashMap<>();
         for (Map<String, Object> vc : vaultChars) {
             String tag = CharacterVaultService.normalizeTag(LocalJson.getString(vc, "tag", ""));
@@ -194,7 +225,10 @@ public final class ScriptStudioService {
                 String name = LocalJson.getString(c, "name", "");
                 if (desc.isEmpty() && name.isEmpty()) continue;
                 try {
-                    String prompt = "Character reference portrait sheet, clean lighting, clear face and outfit: "
+                    String prefix = (styleDirective != null && !styleDirective.isEmpty())
+                            ? ("Style: " + styleDirective + "\n")
+                            : "";
+                    String prompt = prefix + "Character reference portrait sheet, clean lighting, clear face and outfit: "
                             + name + ". " + desc;
                     String generatedUrl = callMuseImage(prompt, aspectRatio, apiKey);
                     if (!generatedUrl.isEmpty()) {

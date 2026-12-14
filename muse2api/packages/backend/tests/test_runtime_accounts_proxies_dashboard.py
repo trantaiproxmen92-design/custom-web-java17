@@ -242,6 +242,95 @@ class TestRuntimeAccountsProxiesDashboard(unittest.TestCase):
             self.assertEqual(vid_client.proxy_url, "http://user:pass@1.2.3.4:8080")
             self.pool.close_all()
 
+    def test_bad_status_line_proxy_auto_detects_socks5h_and_explains_invalid_ports(self):
+        from http.client import BadStatusLine
+        import urllib3.exceptions
+        import requests
+
+        prx = self.db.create_proxy("prx_socks_probe", "http://u:p@9.8.7.6:64995", "http")
+        self.assertIsNotNone(prx)
+
+        seen_urls: list[str] = []
+
+        def fake_fetch(proxy_url: str, timeout: float, verify: bool):
+            seen_urls.append(proxy_url)
+            if proxy_url.startswith("http://"):
+                raise requests.exceptions.ConnectionError(
+                    urllib3.exceptions.ProtocolError("Connection aborted.", BadStatusLine("\\x00[ýãºöcY"))
+                )
+            if proxy_url.startswith("socks5h://"):
+                return 200, {"ip": "9.8.7.6", "country": "HK", "city": "Hong Kong", "org": "AS44559"}
+            raise RuntimeError("Unexpected scheme")
+
+        async def _run_ok():
+            with (
+                patch("services.proxy_utils._fetch_ip_meta", side_effect=fake_fetch),
+                patch("services.proxy_utils._check_muse_reachable", return_value=(True, 85, "")),
+            ):
+                st, _, raw = await call_asgi(app, "POST", "/admin/proxies/prx_socks_probe/check")
+            self.assertEqual(st, 200)
+            data = json.loads(raw)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["proxy"]["scheme"], "socks5h")
+            stored = self.db.get_proxy("prx_socks_probe")
+            self.assertEqual(stored["proxy_url"], "socks5h://u:p@9.8.7.6:64995")
+            self.assertEqual(stored["status"], "alive")
+
+        asyncio.run(_run_ok())
+        self.assertIn("http://u:p@9.8.7.6:64995", seen_urls)
+        self.assertIn("socks5h://u:p@9.8.7.6:64995", seen_urls)
+
+        self.db.create_proxy("prx_muse_blocked", "http://1.2.3.4:8080", "http")
+
+        async def _run_muse_blocked():
+            with (
+                patch("services.proxy_utils._fetch_ip_meta", return_value=(200, {"ip": "1.2.3.4", "country": "US"})),
+                patch("services.proxy_utils._check_muse_reachable", return_value=(False, 50, "Muse HTTP 403")),
+            ):
+                st, _, raw = await call_asgi(app, "POST", "/admin/proxies/prx_muse_blocked/check")
+            self.assertEqual(st, 200)
+            data = json.loads(raw)
+            self.assertFalse(data["ok"])
+            self.assertEqual(data["proxy"]["status"], "dead")
+            self.assertIn("Muse AI", data["proxy"]["last_error"])
+
+        asyncio.run(_run_muse_blocked())
+
+        self.db.create_proxy("prx_dead_bin", "http://u:p@9.8.7.6:64996", "http")
+
+        def fake_all_bad(proxy_url: str, timeout: float, verify: bool):
+            raise requests.exceptions.ConnectionError(
+                urllib3.exceptions.ProtocolError("Connection aborted.", BadStatusLine("\\x00[ýãºöcY"))
+            )
+
+        async def _run_fail():
+            with patch("services.proxy_utils._fetch_ip_meta", side_effect=fake_all_bad):
+                st, _, raw = await call_asgi(app, "POST", "/admin/proxies/prx_dead_bin/check")
+            self.assertEqual(st, 200)
+            data = json.loads(raw)
+            self.assertFalse(data["ok"])
+            self.assertEqual(data["proxy"]["status"], "dead")
+            self.assertIn("socks5://", data["proxy"]["last_error"])
+
+        asyncio.run(_run_fail())
+
+    def test_https_proxy_uses_lenient_proxy_ssl_context_for_muse_http_and_wss(self):
+        import ssl
+        import muse_wss
+        adapter = muse_wss._LenientHttpsProxyAdapter()
+        pm = adapter.proxy_manager_for("https://23.82.138.110:9443")
+        p_ctx = getattr(pm, "proxy_ssl_context", None)
+        self.assertIsNotNone(p_ctx)
+        self.assertFalse(p_ctx.check_hostname)
+        self.assertEqual(p_ctx.verify_mode, ssl.CERT_NONE)
+
+        with patch("muse_wss.requests.Session") as mock_sess_cls:
+            sess_inst = mock_sess_cls.return_value
+            muse_wss._http_get("https://muse.ai/thread/new", proxy_url="https://23.82.138.110:9443", timeout=5)
+            mounted_schemes = [c.args[0] for c in sess_inst.mount.call_args_list]
+            self.assertIn("https://", mounted_schemes)
+            sess_inst.get.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

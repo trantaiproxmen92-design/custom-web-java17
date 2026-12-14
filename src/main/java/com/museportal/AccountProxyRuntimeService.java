@@ -264,15 +264,22 @@ public final class AccountProxyRuntimeService {
             List<Map<String, Object>> remoteProxies = toMapList(pyPrx.get("proxies"));
 
             Set<String> remoteProxyUrls = new LinkedHashSet<>();
+            Set<String> remoteProxyIds = new LinkedHashSet<>();
             for (Map<String, Object> rp : remoteProxies) {
                 String u = LocalJson.getString(rp, "proxy_url", "").trim();
                 if (!u.isEmpty()) remoteProxyUrls.add(u);
+                String rid = LocalJson.getString(rp, "id", "").trim();
+                if (!rid.isEmpty()) remoteProxyIds.add(rid);
             }
+            boolean proxyDbEmpty = remoteProxies.isEmpty();
             if (!localProxies.isEmpty()) {
                 StringBuilder missingLines = new StringBuilder();
                 for (Map<String, Object> lp : localProxies) {
+                    String pid = LocalJson.getString(lp, "id", "").trim();
+                    String st = LocalJson.getString(lp, "status", "").trim();
                     String u = LocalJson.getString(lp, "proxy_url", "").trim();
-                    if (!u.isEmpty() && !remoteProxyUrls.contains(u)) {
+                    boolean shouldRestore = proxyDbEmpty || pid.startsWith("prx_local_") || "pending_sync".equals(st);
+                    if (shouldRestore && !u.isEmpty() && !remoteProxyIds.contains(pid) && !remoteProxyUrls.contains(u)) {
                         missingLines.append(u).append('\n');
                     }
                 }
@@ -314,6 +321,11 @@ public final class AccountProxyRuntimeService {
 
                 if (isPendingPatch) {
                     Map<String, Object> patchPayload = new LinkedHashMap<>();
+                    String lbl = LocalJson.getString(la, "label", "").trim();
+                    if (!lbl.isEmpty()) patchPayload.put("label", lbl);
+                    if (Boolean.TRUE.equals(la.get("_pending_cookie_patch")) && !ch.isEmpty()) {
+                        patchPayload.put("cookies_raw", ch);
+                    }
                     if (la.get("enabled") instanceof Boolean b) patchPayload.put("enabled", b);
                     if (la.get("supported_models") instanceof List<?> sm) patchPayload.put("supported_models", sm);
                     String pid = LocalJson.getString(la, "proxy_id", "").trim();
@@ -442,6 +454,18 @@ public final class AccountProxyRuntimeService {
         // Offline local update
         Map<String, Object> cur = findLocalById(accountsFile, "accounts", accountId);
         if (cur == null) return null;
+        if (patchBody.get("label") instanceof String lbl && !lbl.trim().isEmpty()) {
+            cur.put("label", lbl.trim());
+        }
+        String nc = LocalJson.getString(patchBody, "cookies_raw", "").trim();
+        if (!nc.isEmpty()) {
+            cur.put("cookie_header", nc);
+            cur.put("cookies_masked", maskCookieHeader(nc));
+            cur.put("cookie_count", countCookiePairs(nc));
+            cur.put("status", "pending_sync");
+            cur.put("last_error", "Cookie mới đã lưu cục bộ — sẽ đồng bộ Lõi Python");
+            cur.put("_pending_cookie_patch", true);
+        }
         if (patchBody.get("enabled") instanceof Boolean b) cur.put("enabled", b);
         if (patchBody.get("supported_models") instanceof List<?> sm) cur.put("supported_models", sm);
         if (patchBody.containsKey("proxy_id")) {
@@ -456,6 +480,28 @@ public final class AccountProxyRuntimeService {
         lastAccountsFingerprint = buildAccountsFingerprint(loadLocalList(accountsFile, "accounts"));
         broadcast("accounts_changed", Map.of("action", "patch_local", "accountId", accountId));
         return cur;
+    }
+
+    public Map<String, Object> getCachedAccountCookiesResponse(String accountId) {
+        Map<String, Object> cur = findLocalById(accountsFile, "accounts", accountId);
+        if (cur == null) return null;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", LocalJson.getString(cur, "id", accountId));
+        out.put("label", LocalJson.getString(cur, "label", ""));
+        out.put("cookie_header", LocalJson.getString(cur, "cookie_header", ""));
+        out.put("cookies_masked", LocalJson.getString(cur, "cookies_masked", ""));
+        out.put("offlineCache", true);
+        return out;
+    }
+
+    public void cacheAccountCookieHeader(String accountId, String cookieHeader) {
+        if (accountId == null || accountId.isBlank() || cookieHeader == null || cookieHeader.isBlank()) return;
+        Map<String, Object> cur = findLocalById(accountsFile, "accounts", accountId);
+        if (cur == null) return;
+        cur.put("cookie_header", cookieHeader);
+        cur.put("cookies_masked", maskCookieHeader(cookieHeader));
+        cur.put("cookie_count", countCookiePairs(cookieHeader));
+        upsertLocalById(accountsFile, "accounts", accountId, cur);
     }
 
     public void recordAccountDeleted(String accountId) {
@@ -655,6 +701,7 @@ public final class AccountProxyRuntimeService {
         StringBuilder sb = new StringBuilder();
         for (Map<String, Object> p : list) {
             sb.append(LocalJson.getString(p, "id", "")).append('|')
+                    .append(LocalJson.getString(p, "scheme", "")).append('|')
                     .append(LocalJson.getString(p, "status", "")).append('|')
                     .append(p.get("latency_ms")).append('|')
                     .append(p.get("account_count")).append('|')

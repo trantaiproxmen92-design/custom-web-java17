@@ -162,7 +162,7 @@ public final class ComicRenderer {
         }
     }
 
-    private static String resolveFfmpegExecutable() {
+    public static String resolveFfmpegExecutable() {
         if (cachedFfmpeg != null) return cachedFfmpeg;
         try {
             Process p = new ProcessBuilder("ffmpeg", "-version").start();
@@ -773,6 +773,168 @@ public final class ComicRenderer {
         }
         writeAscii(pdf, "trailer\n<< /Size " + (totalObjs + 1) + " /Root 1 0 R >>\nstartxref\n" + xrefOffset + "\n%%EOF\n");
         Files.write(outPdf, pdf.toByteArray());
+    }
+
+    /**
+     * Noi doc danh sach anh thanh 1 anh Webtoon dai (Long-strip PNG), tu dong co ti le neu chieu cao vuot 22000px.
+     */
+    public static void exportLongStripPng(List<Path> orderedImages, int targetWidth, Path outPng) throws IOException {
+        List<BufferedImage> imgs = new ArrayList<>();
+        int width = Math.max(480, Math.min(targetWidth, 1440));
+        long rawTotalH = 0;
+        int gap = 12;
+        for (Path p : orderedImages) {
+            if (p == null || !Files.isRegularFile(p)) continue;
+            BufferedImage bi = readImage(p);
+            imgs.add(bi);
+            int h = Math.max(1, (int) Math.round((double) bi.getHeight() * width / Math.max(1, bi.getWidth())));
+            rawTotalH += h + gap;
+        }
+        if (imgs.isEmpty()) {
+            throw new IllegalStateException("Chưa có ảnh trang truyện nào để ghép dải cuộn dọc.");
+        }
+        double scale = rawTotalH > 22000 ? (22000.0 / rawTotalH) : 1.0;
+        int finalW = Math.max(360, (int) Math.round(width * scale));
+        int scaledGap = Math.max(4, (int) Math.round(gap * scale));
+        int totalH = scaledGap;
+        List<Integer> heights = new ArrayList<>();
+        for (BufferedImage bi : imgs) {
+            int h = Math.max(1, (int) Math.round((double) bi.getHeight() * finalW / Math.max(1, bi.getWidth())));
+            heights.add(h);
+            totalH += h + scaledGap;
+        }
+
+        Files.createDirectories(outPng.getParent());
+        BufferedImage canvas = new BufferedImage(finalW, Math.max(100, totalH), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = prepareG2d(canvas);
+        g.setColor(new Color(11, 13, 19));
+        g.fillRect(0, 0, finalW, totalH);
+        int y = scaledGap;
+        for (int i = 0; i < imgs.size(); i++) {
+            int h = heights.get(i);
+            g.drawImage(imgs.get(i), 0, y, finalW, h, null);
+            y += h + scaledGap;
+        }
+        g.dispose();
+        ImageIO.write(canvas, "png", outPng.toFile());
+    }
+
+    public static double probeDurationSeconds(String ffmpeg, Path mediaFile) {
+        if (ffmpeg == null || mediaFile == null || !Files.isRegularFile(mediaFile)) return 0;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(ffmpeg, "-i", mediaFile.toAbsolutePath().toString());
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            p.waitFor(10, java.util.concurrent.TimeUnit.SECONDS);
+            var m = java.util.regex.Pattern.compile("Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)").matcher(out);
+            if (m.find()) {
+                return Double.parseDouble(m.group(1)) * 3600
+                        + Double.parseDouble(m.group(2)) * 60
+                        + Double.parseDouble(m.group(3));
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
+    }
+
+    public static void renderMotionClip(
+            String ffmpeg, Path imgPath, Path audioPath, Path outClip, int w, int h, double durSec, int idx, String panSpeed)
+            throws IOException, InterruptedException {
+        ensureStandardImageOnDisk(imgPath);
+        int fps = 30;
+        int frames = Math.max(30, (int) Math.ceil(durSec * fps));
+        String step = "fast".equalsIgnoreCase(panSpeed) ? "0.0018" : ("slow".equalsIgnoreCase(panSpeed) ? "0.0007" : "0.0012");
+        String zoomExpr = (idx % 2 == 0)
+                ? "min(zoom+" + step + ",1.16)"
+                : "if(lte(zoom,1.0),1.16,max(1.001,zoom-" + step + "))";
+        String vf = "scale=" + (w * 2) + ":" + (h * 2) + ":force_original_aspect_ratio=decrease,"
+                + "pad=" + (w * 2) + ":" + (h * 2) + ":(ow-iw)/2:(oh-ih)/2:color=#0b0d13,"
+                + "zoompan=z='" + zoomExpr + "':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=" + frames
+                + ":s=" + w + "x" + h + ":fps=" + fps + ",setsar=1";
+
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        cmd.add("-loop");
+        cmd.add("1");
+        cmd.add("-i");
+        cmd.add(imgPath.toAbsolutePath().toString());
+        if (audioPath != null && Files.isRegularFile(audioPath)) {
+            cmd.add("-i");
+            cmd.add(audioPath.toAbsolutePath().toString());
+        } else {
+            cmd.add("-f");
+            cmd.add("lavfi");
+            cmd.add("-i");
+            cmd.add("anullsrc=channel_layout=stereo:sample_rate=44100");
+        }
+        cmd.add("-vf");
+        cmd.add(vf);
+        cmd.add("-t");
+        cmd.add(String.format(java.util.Locale.US, "%.2f", durSec));
+        cmd.add("-c:v");
+        cmd.add("libx264");
+        cmd.add("-preset");
+        cmd.add("veryfast");
+        cmd.add("-pix_fmt");
+        cmd.add("yuv420p");
+        cmd.add("-c:a");
+        cmd.add("aac");
+        cmd.add("-b:a");
+        cmd.add("128k");
+        cmd.add("-ar");
+        cmd.add("44100");
+        cmd.add("-ac");
+        cmd.add("2");
+        cmd.add("-shortest");
+        cmd.add(outClip.toAbsolutePath().toString());
+        runFfmpegCmd(cmd, null, 120);
+    }
+
+    public static void concatVideoClips(String ffmpeg, Path workDir, List<Path> clips, Path outMp4)
+            throws IOException, InterruptedException {
+        if (clips == null || clips.isEmpty()) {
+            throw new IllegalStateException("Không có phân đoạn video nào để ghép.");
+        }
+        Files.createDirectories(outMp4.getParent());
+        Path listFile = workDir.resolve("concat.txt");
+        StringBuilder sb = new StringBuilder();
+        for (Path c : clips) {
+            sb.append("file '").append(c.toAbsolutePath().toString().replace("'", "'\\''")).append("'\n");
+        }
+        Files.writeString(listFile, sb.toString(), StandardCharsets.UTF_8);
+        List<String> cmd = List.of(
+                ffmpeg, "-y", "-f", "concat", "-safe", "0", "-i", listFile.toAbsolutePath().toString(),
+                "-c", "copy", "-movflags", "+faststart", outMp4.toAbsolutePath().toString()
+        );
+        runFfmpegCmd(cmd, null, 180);
+    }
+
+    public static void burnSubtitlesOnMp4(String ffmpeg, Path workDir, Path inMp4, String relativeSrtName, Path outMp4)
+            throws IOException, InterruptedException {
+        String vf = "subtitles='" + relativeSrtName + "':force_style='FontName=Arial,FontSize=20,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment=2,MarginV=42'";
+        List<String> cmd = List.of(
+                ffmpeg, "-y", "-i", inMp4.toAbsolutePath().toString(),
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "copy", "-movflags", "+faststart",
+                outMp4.toAbsolutePath().toString()
+        );
+        runFfmpegCmd(cmd, workDir, 180);
+    }
+
+    private static void runFfmpegCmd(List<String> cmd, Path workDir, int timeoutSec)
+            throws IOException, InterruptedException {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        if (workDir != null) pb.directory(workDir.toFile());
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        boolean ok = p.waitFor(timeoutSec, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0;
+        if (!ok) {
+            throw new IOException("ffmpeg xử lý video lỗi: " + (out.length() > 400 ? out.substring(out.length() - 400) : out));
+        }
     }
 
     private static void writeAscii(ByteArrayOutputStream out, String s) throws IOException {

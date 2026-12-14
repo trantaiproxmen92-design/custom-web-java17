@@ -77,7 +77,7 @@ public final class FreeProxyService {
 
     private static final int CHECK_THREADS = 400;
     private static final int BATCH_SIZE = 100;
-    private static final int CHECK_TIMEOUT_MS = 2000;
+    private static final int CHECK_TIMEOUT_MS = 3000;
     private static final int TABLE_RENDER_LIMIT = 500;
 
     public static final class FreeProxyItem {
@@ -336,6 +336,118 @@ public final class FreeProxyService {
         return out;
     }
 
+    public Map<String, Object> loadFromLocal(
+            List<Map<String, String>> uploadedFiles,
+            String countryFilter,
+            boolean saveUploadedToDisk) {
+        String cf = countryFilter == null ? "" : countryFilter.trim().toUpperCase();
+        Path localDir = Paths.get("data", "nap-json-proxy").toAbsolutePath();
+        int filesLoaded = 0;
+        int totalParsed = 0;
+        int newlyAdded = 0;
+        List<String> loadedNames = new ArrayList<>();
+
+        if (uploadedFiles != null && !uploadedFiles.isEmpty()) {
+            try {
+                if (saveUploadedToDisk) Files.createDirectories(localDir);
+            } catch (IOException ignored) {
+            }
+            for (Map<String, String> uf : uploadedFiles) {
+                if (uf == null) continue;
+                String rawName = uf.getOrDefault("name", "local-proxies.json");
+                String content = uf.getOrDefault("content", "");
+                if (content.isBlank()) continue;
+                String safeName = Paths.get(rawName).getFileName().toString().replaceAll("[^a-zA-Z0-9._\\- ()]", "_");
+                if (safeName.isBlank()) safeName = "local-proxies.json";
+                if (saveUploadedToDisk) {
+                    try {
+                        Files.writeString(localDir.resolve(safeName), content, StandardCharsets.UTF_8);
+                    } catch (IOException ignored) {
+                    }
+                }
+                List<FreeProxyItem> parsed = parseLocalFile(safeName, content);
+                totalParsed += parsed.size();
+                newlyAdded += mergeLocalParsedItems(parsed, cf);
+                filesLoaded++;
+                loadedNames.add(safeName);
+            }
+        } else if (Files.isDirectory(localDir)) {
+            try (var files = Files.list(localDir)) {
+                List<Path> localFiles = files.filter(Files::isRegularFile)
+                        .filter(p -> {
+                            String n = p.getFileName().toString().toLowerCase();
+                            return n.endsWith(".json") || n.endsWith(".txt");
+                        })
+                        .sorted((a, b) -> {
+                            try {
+                                return Files.getLastModifiedTime(b).compareTo(Files.getLastModifiedTime(a));
+                            } catch (IOException e) {
+                                return a.getFileName().toString().compareToIgnoreCase(b.getFileName().toString());
+                            }
+                        })
+                        .toList();
+                for (Path lf : localFiles) {
+                    try {
+                        String fname = lf.getFileName().toString();
+                        String body = Files.readString(lf, StandardCharsets.UTF_8);
+                        List<FreeProxyItem> parsed = parseLocalFile(fname, body);
+                        totalParsed += parsed.size();
+                        newlyAdded += mergeLocalParsedItems(parsed, cf);
+                        filesLoaded++;
+                        loadedNames.add(fname);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        if (filesLoaded == 0) {
+            lastMessage = "Không tìm thấy tệp .json / .txt nào trong data/nap-json-proxy.";
+        } else {
+            lastMessage = String.format(
+                    "Đã nạp từ Local %d file (%s)%s: +%d IP mới / %d đọc được (tổng kho: %d).",
+                    filesLoaded,
+                    String.join(", ", loadedNames.size() > 3 ? loadedNames.subList(0, 3) : loadedNames)
+                            + (loadedNames.size() > 3 ? ", ..." : ""),
+                    cf.isEmpty() ? "" : (" [" + cf + "]"),
+                    newlyAdded,
+                    totalParsed,
+                    pool.size());
+        }
+
+        saveRuntimePoolToDisk();
+        notifyChanged(true);
+
+        Map<String, Object> out = snapshot(null, cf, false);
+        out.put("ok", filesLoaded > 0);
+        out.put("filesLoaded", filesLoaded);
+        out.put("loadedFiles", loadedNames);
+        out.put("totalParsed", totalParsed);
+        out.put("newlyAdded", newlyAdded);
+        out.put("message", lastMessage);
+        return out;
+    }
+
+    private int mergeLocalParsedItems(List<FreeProxyItem> parsed, String cf) {
+        int added = 0;
+        for (FreeProxyItem item : parsed) {
+            if (!cf.isEmpty() && !item.country.isEmpty() && !cf.equalsIgnoreCase(item.country)) {
+                continue;
+            }
+            FreeProxyItem prev = pool.putIfAbsent(item.proxyUrl, item);
+            if (prev == null) {
+                added++;
+            } else if ("dead".equals(prev.status)) {
+                prev.status = "unchecked";
+                prev.lastError = "";
+                prev.latencyMs = -1;
+                prev.isNew = true;
+            }
+        }
+        return added;
+    }
+
     public Map<String, Object> startCheckAll() {
         if (!checking.compareAndSet(false, true)) {
             Map<String, Object> res = snapshot(null, null, false);
@@ -467,11 +579,39 @@ public final class FreeProxyService {
         return res;
     }
 
+    static boolean isValidMuseSessionProbe(int statusCode, String body) {
+        if (statusCode == 200) {
+            return body != null && (body.contains("\"status\"") || body.contains("assigned") || body.trim().startsWith("{"));
+        }
+        if (statusCode == 401) {
+            return body != null && (body.contains("Authentication required") || body.trim().startsWith("{"));
+        }
+        return false;
+    }
+
+    private static String readConnBodySafe(HttpURLConnection conn, int statusCode) {
+        try {
+            var stream = statusCode >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (stream == null) return "";
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null && sb.length() < 4096) {
+                    sb.append(line);
+                }
+                return sb.toString();
+            }
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     private void checkOneProxy(FreeProxyItem item) {
-        long t0 = System.currentTimeMillis();
         try {
             Proxy.Type type = item.protocol.startsWith("socks") ? Proxy.Type.SOCKS : Proxy.Type.HTTP;
             Proxy proxy = new Proxy(type, new InetSocketAddress(item.host, item.port));
+
+            // Buoc 1: Check ket noi ra Internet & lay ma quoc gia qua ipinfo.io
             HttpURLConnection conn = (HttpURLConnection) new URL("https://ipinfo.io/json")
                     .openConnection(proxy);
             conn.setConnectTimeout(CHECK_TIMEOUT_MS);
@@ -480,44 +620,45 @@ public final class FreeProxyService {
             conn.setRequestMethod("GET");
             conn.setRequestProperty("User-Agent", "MusePortal/1.0");
             int code = conn.getResponseCode();
-            int latency = (int) (System.currentTimeMillis() - t0);
             if (code == 200) {
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
-                    StringBuilder sb = new StringBuilder();
-                    String line;
-                    while ((line = br.readLine()) != null) sb.append(line);
-                    Map<String, Object> json = LocalJson.parseObject(sb.toString());
-                    String cc = LocalJson.getString(json, "country", "");
-                    if (!cc.isEmpty()) item.country = cc;
-                    item.status = "alive";
-                    item.latencyMs = latency;
-                    item.lastError = "";
-                    return;
+                String ipBody = readConnBodySafe(conn, code);
+                if (!ipBody.isEmpty()) {
+                    try {
+                        Map<String, Object> json = LocalJson.parseObject(ipBody);
+                        String cc = LocalJson.getString(json, "country", "");
+                        if (!cc.isEmpty()) item.country = cc;
+                    } catch (Exception ignored) {
+                    }
                 }
+            } else if (code != 429) {
+                item.status = "dead";
+                item.latencyMs = -1;
+                item.lastError = (code == 407) ? "407 Proxy Auth Required" : ("ipinfo HTTP " + code);
+                return;
             }
-            if (code == 429) {
-                // Neu ipinfo.io gioi han 429, fallback kiem tra HTTPS truc tiep toi muse.ai
-                long t1 = System.currentTimeMillis();
-                HttpURLConnection mConn = (HttpURLConnection) new URL("https://muse.ai/").openConnection(proxy);
-                mConn.setConnectTimeout(CHECK_TIMEOUT_MS);
-                mConn.setReadTimeout(CHECK_TIMEOUT_MS);
-                mConn.setInstanceFollowRedirects(false);
-                mConn.setRequestMethod("HEAD");
-                mConn.setRequestProperty("User-Agent", "Mozilla/5.0");
-                int mCode = mConn.getResponseCode();
-                int mLatency = (int) (System.currentTimeMillis() - t1);
-                if (mCode >= 200 && mCode < 400) {
-                    item.status = "alive";
-                    item.latencyMs = mLatency;
-                    item.lastError = "";
-                    return;
-                }
-                code = mCode;
+
+            // Buoc 2: Check thong thang vao Muse AI (/api/session) de loai proxy bi chan / loi TLS
+            long tMuse = System.currentTimeMillis();
+            HttpURLConnection mConn = (HttpURLConnection) new URL("https://muse.ai/api/session")
+                    .openConnection(proxy);
+            mConn.setConnectTimeout(CHECK_TIMEOUT_MS);
+            mConn.setReadTimeout(CHECK_TIMEOUT_MS);
+            mConn.setInstanceFollowRedirects(false);
+            mConn.setRequestMethod("GET");
+            mConn.setRequestProperty("Accept", "application/json");
+            mConn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            int mCode = mConn.getResponseCode();
+            int mLatency = (int) (System.currentTimeMillis() - tMuse);
+            String mBody = readConnBodySafe(mConn, mCode);
+            if (isValidMuseSessionProbe(mCode, mBody)) {
+                item.status = "alive";
+                item.latencyMs = mLatency;
+                item.lastError = "";
+                return;
             }
             item.status = "dead";
             item.latencyMs = -1;
-            item.lastError = (code == 407) ? "407 Proxy Auth Required" : ("HTTPS HTTP " + code);
+            item.lastError = (mCode == 407) ? "407 Proxy Auth Required" : ("Muse chặn/lỗi HTTP " + mCode);
         } catch (Exception e) {
             item.status = "dead";
             item.latencyMs = -1;
@@ -617,7 +758,8 @@ public final class FreeProxyService {
     public String getFastestAliveProxyUrl() {
         return pool.values().stream()
                 .filter(p -> "alive".equals(p.status) && p.latencyMs > 0)
-                .filter(p -> "http".equals(p.protocol) || "https".equals(p.protocol))
+                .filter(p -> "http".equals(p.protocol) || "https".equals(p.protocol)
+                        || "socks5".equals(p.protocol) || "socks5h".equals(p.protocol))
                 .sorted(Comparator.comparingInt(p -> p.latencyMs))
                 .map(p -> p.proxyUrl)
                 .findFirst()
@@ -688,19 +830,43 @@ public final class FreeProxyService {
     }
 
     @SuppressWarnings("unchecked")
-    private List<FreeProxyItem> parseLocalFile(String filename, String body) {
+    static List<FreeProxyItem> parseLocalFile(String filename, String body) {
         List<FreeProxyItem> out = new ArrayList<>();
         String label = "Local: " + filename;
-        String trimmed = body == null ? "" : body.trim();
-        if (trimmed.startsWith("{")) {
+        String trimmed = body == null ? "" : body.replace("\uFEFF", "").trim();
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
             try {
-                Map<String, Object> root = LocalJson.parseObject(trimmed);
-                if (root.get("results") instanceof List<?> results) {
-                    for (Object o : results) {
+                Object parsed = LocalJson.parse(trimmed);
+                List<?> entries = null;
+                if (parsed instanceof List<?> arr) {
+                    entries = arr;
+                } else if (parsed instanceof Map<?, ?> root) {
+                    if (root.get("results") instanceof List<?> rl) entries = rl;
+                    else if (root.get("proxies") instanceof List<?> pl) entries = pl;
+                    else if (root.get("data") instanceof List<?> dl) entries = dl;
+                }
+                if (entries != null) {
+                    for (Object o : entries) {
+                        if (o instanceof String s) {
+                            addParsedLine(out, s, "auto", "", label);
+                            continue;
+                        }
                         if (!(o instanceof Map<?, ?> raw)) continue;
                         Map<String, Object> m = (Map<String, Object>) raw;
+                        String directProxy = LocalJson.getString(m, "proxy", "").trim();
+                        if (!directProxy.isEmpty()) {
+                            String cc = "";
+                            if (m.get("ip_data") instanceof Map<?, ?> ipm) {
+                                cc = LocalJson.getString((Map<String, Object>) ipm, "countryCode", "");
+                            }
+                            if (cc.isEmpty()) cc = LocalJson.getString(m, "country_code", "").trim();
+                            if (cc.isEmpty()) cc = LocalJson.getString(m, "country", "").trim();
+                            addParsedLine(out, directProxy, "http", cc, label);
+                            continue;
+                        }
                         String ip = LocalJson.getString(m, "ip_address", "").trim();
                         if (ip.isEmpty()) ip = LocalJson.getString(m, "ip", "").trim();
+                        if (ip.isEmpty()) ip = LocalJson.getString(m, "host", "").trim();
                         String port = LocalJson.getString(m, "port", "").trim();
                         String cc = LocalJson.getString(m, "country_code", "").trim();
                         if (cc.isEmpty()) cc = LocalJson.getString(m, "country", "").trim();
@@ -720,11 +886,11 @@ public final class FreeProxyService {
             } catch (Exception ignored) {
             }
         }
-        return parseSource(new PublicSource(label, "auto", trimmed.startsWith("{") ? "proxyscrape_v4_json" : "text", "", false, ""), body);
+        return parseSource(new PublicSource(label, "auto", "text", "", false, ""), trimmed);
     }
 
     @SuppressWarnings("unchecked")
-    private List<FreeProxyItem> parseSource(PublicSource src, String body) {
+    private static List<FreeProxyItem> parseSource(PublicSource src, String body) {
         List<FreeProxyItem> out = new ArrayList<>();
         try {
             if ("proxyscrape_v4_json".equals(src.format())) {
@@ -773,7 +939,7 @@ public final class FreeProxyService {
         return out;
     }
 
-    private void addParsedLine(List<FreeProxyItem> out, String raw, String defaultProto, String country, String source) {
+    private static void addParsedLine(List<FreeProxyItem> out, String raw, String defaultProto, String country, String source) {
         if (raw == null) return;
         String s = raw.trim();
         if (s.isEmpty() || s.startsWith("#")) return;
@@ -785,9 +951,11 @@ public final class FreeProxyService {
             proto = s.substring(0, schemeIdx).toLowerCase();
             hostPort = s.substring(schemeIdx + 3);
         }
-        if (!proto.equals("http") && !proto.equals("https")) {
+        if (!proto.equals("http") && !proto.equals("https")
+                && !proto.equals("socks5") && !proto.equals("socks5h") && !proto.equals("socks4")) {
             return;
         }
+        if ("socks5h".equals(proto)) proto = "socks5";
         int slash = hostPort.indexOf('/');
         if (slash >= 0) hostPort = hostPort.substring(0, slash);
         int at = hostPort.lastIndexOf('@');

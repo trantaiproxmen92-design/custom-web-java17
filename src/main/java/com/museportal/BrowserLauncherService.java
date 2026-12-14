@@ -50,6 +50,7 @@ public final class BrowserLauncherService {
     private final HttpClient httpClient;
     private final FreeProxyService freeProxyService;
     private final ConcurrentHashMap<Integer, Process> runningBrowsers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, LocalProxyRelay> activeRelays = new ConcurrentHashMap<>();
 
     public BrowserLauncherService(PortalConfig config, HttpClient httpClient, FreeProxyService freeProxyService) {
         this.config = config;
@@ -70,9 +71,20 @@ public final class BrowserLauncherService {
         if (old != null && old.isAlive()) {
             old.destroy();
         }
+        LocalProxyRelay oldRelay = activeRelays.remove(safePort);
+        if (oldRelay != null) {
+            oldRelay.close();
+        }
 
         LaunchContext ctx = resolveLaunchContext(explicitProxy, explicitAccountId, explicitProxyId);
         ProxyParts proxyParts = parseProxyParts(ctx.proxyUrl());
+        String browserProxyArg = proxyParts.server();
+        LocalProxyRelay relay = null;
+        if (!ctx.proxyUrl().isBlank()) {
+            relay = LocalProxyRelay.start(ctx.proxyUrl());
+            activeRelays.put(safePort, relay);
+            browserProxyArg = relay.getLocalHttpServerUrl();
+        }
 
         String profileKey = !ctx.accountId().isEmpty()
                 ? (sanitizeId(ctx.accountId()) + "-port-" + safePort)
@@ -82,7 +94,7 @@ public final class BrowserLauncherService {
         Files.createDirectories(profileDir);
 
         Map<String, Object> profileCfg = loadOrCreateProfileConfig(profileDir, profileKey, safePort, ctx.country());
-        ensureAntidetectExtension(extDir, profileCfg, proxyParts.user(), proxyParts.pass(), ctx.cookies());
+        ensureAntidetectExtension(extDir, profileCfg, "", "", ctx.cookies());
 
         String urlToOpen = (targetUrl != null && !targetUrl.isBlank()) ? targetUrl.trim() : "https://muse.ai";
 
@@ -97,8 +109,8 @@ public final class BrowserLauncherService {
         chromeArgs.add("--no-default-browser-check");
         chromeArgs.add("--disable-infobars");
         chromeArgs.add("--start-maximized");
-        if (!proxyParts.server().isEmpty()) {
-            chromeArgs.add("--proxy-server=" + proxyParts.server());
+        if (!browserProxyArg.isEmpty()) {
+            chromeArgs.add("--proxy-server=" + browserProxyArg);
         }
         chromeArgs.add(urlToOpen);
 
@@ -122,14 +134,15 @@ public final class BrowserLauncherService {
         res.put("timezone", profileCfg.get("timezone"));
         res.put("executable", exe);
         res.put("proxy", proxyParts.server().isEmpty() ? "Trực tiếp (không proxy)" : proxyParts.server());
+        res.put("localRelay", relay != null ? relay.getLocalHttpServerUrl() : "");
         res.put("hasProxyAuth", !proxyParts.user().isEmpty());
         res.put("cookiesLoaded", ctx.cookies().size());
         res.put("url", urlToOpen);
         res.put("antidetect", true);
         res.put("message", "Đã mở Browser (Profile: " + profileKey + ", Port " + safePort
                 + ", TZ: " + profileCfg.get("timezone")
-                + (proxyParts.server().isEmpty() ? ", không proxy" : ", Proxy: " + proxyParts.server()
-                + (proxyParts.user().isEmpty() ? "" : " [Auto TK/MK]"))
+                + (proxyParts.server().isEmpty() ? ", không proxy"
+                : ", Proxy: " + proxyParts.server() + " [Auto-Auth qua " + browserProxyArg + "]")
                 + ")");
         return res;
     }
@@ -222,8 +235,7 @@ public final class BrowserLauncherService {
                         if (proxyId.isEmpty()) {
                             String pid = LocalJson.getString(m, "proxy_id", "");
                             String ps = LocalJson.getString(m, "proxy_status", "");
-                            String pm = LocalJson.getString(m, "proxy_masked", "");
-                            if (!pid.isEmpty() && "alive".equals(ps) && !pm.startsWith("https://")) {
+                            if (!pid.isEmpty() && "alive".equals(ps)) {
                                 proxyId = pid;
                             }
                         }
@@ -248,7 +260,10 @@ public final class BrowserLauncherService {
                             Map<String, Object> p = (Map<String, Object>) raw;
                             if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
                             String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
-                            if (!"http".equals(scheme) && !"https".equals(scheme)) continue;
+                            if (!"http".equals(scheme) && !"https".equals(scheme)
+                                    && !"socks5".equals(scheme) && !"socks5h".equals(scheme) && !"socks4".equals(scheme)) {
+                                continue;
+                            }
                             int lat = (p.get("latency_ms") instanceof Number n) ? n.intValue() : Integer.MAX_VALUE;
                             if (lat > 0 && lat < bestLat) {
                                 bestLat = lat;
@@ -325,6 +340,7 @@ public final class BrowserLauncherService {
         try {
             URI u = URI.create(proxyUrl.trim());
             String scheme = u.getScheme() != null ? u.getScheme() : "http";
+            if ("socks5h".equalsIgnoreCase(scheme)) scheme = "socks5";
             String host = u.getHost();
             int port = u.getPort();
             String user = "";

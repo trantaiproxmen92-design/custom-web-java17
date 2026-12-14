@@ -88,17 +88,20 @@ def import_proxies(body: ProxyImportReq, request: Request):
 
 def _check_one_proxy(db, p: dict[str, Any]) -> dict[str, Any]:
     res = check_proxy_ipinfo(p["proxy_url"])
-    updated = db.update_proxy(
-        p["id"],
-        status=res["status"],
-        ip=res.get("ip", ""),
-        country=res.get("country", ""),
-        city=res.get("city", ""),
-        org=res.get("org", ""),
-        latency_ms=res.get("latency_ms", 0),
-        last_checked_at=time.time(),
-        last_error=res.get("error", ""),
-    )
+    fields: dict[str, Any] = {
+        "status": res["status"],
+        "ip": res.get("ip", ""),
+        "country": res.get("country", ""),
+        "city": res.get("city", ""),
+        "org": res.get("org", ""),
+        "latency_ms": res.get("latency_ms", 0),
+        "last_checked_at": time.time(),
+        "last_error": res.get("error", ""),
+    }
+    if res.get("detected_proxy_url") and res.get("detected_scheme"):
+        fields["proxy_url"] = res["detected_proxy_url"]
+        fields["scheme"] = res["detected_scheme"]
+    updated = db.update_proxy(p["id"], **fields)
     return {"ok": res["ok"], "proxy": _serialize_proxy(updated or p)}
 
 

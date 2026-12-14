@@ -799,14 +799,29 @@ class Database:
         return self._run(_op)
 
     def update_proxy(self, proxy_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"status", "ip", "country", "city", "org", "latency_ms", "last_checked_at", "last_error"}
+        allowed = {
+            "proxy_url", "scheme", "status", "ip", "country",
+            "city", "org", "latency_ms", "last_checked_at", "last_error",
+        }
         updates = {k: v for k, v in fields.items() if k in allowed}
         if not updates:
             return self.get_proxy(proxy_id)
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        vals = list(updates.values()) + [proxy_id]
 
         def _op(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            cur_updates = dict(updates)
+            if "proxy_url" in cur_updates:
+                dup = conn.execute(
+                    "SELECT id FROM proxies WHERE proxy_url = ? AND id != ?",
+                    (cur_updates["proxy_url"], proxy_id),
+                ).fetchone()
+                if dup:
+                    cur_updates.pop("proxy_url", None)
+                    cur_updates.pop("scheme", None)
+            if not cur_updates:
+                row = conn.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,)).fetchone()
+                return dict(row) if row else None
+            cols = ", ".join(f"{k} = ?" for k in cur_updates)
+            vals = list(cur_updates.values()) + [proxy_id]
             conn.execute(f"UPDATE proxies SET {cols} WHERE id = ?", vals)
             conn.commit()
             row = conn.execute("SELECT * FROM proxies WHERE id = ?", (proxy_id,)).fetchone()

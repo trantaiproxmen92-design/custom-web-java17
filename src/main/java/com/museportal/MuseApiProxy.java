@@ -379,6 +379,11 @@ public final class MuseApiProxy {
                 handleAccountCreateWithAutoProxy(exchange);
                 return;
             }
+            if (path.startsWith("/api/admin/accounts/") && path.endsWith("/cookies") && "GET".equals(method)) {
+                String accId = path.substring("/api/admin/accounts/".length(), path.length() - "/cookies".length());
+                handleGetAccountCookies(exchange, accId);
+                return;
+            }
             if (path.startsWith("/api/admin/accounts/") && "PATCH".equals(method)) {
                 handleAccountPatchWithAutoProxy(exchange, path);
                 return;
@@ -863,6 +868,46 @@ public final class MuseApiProxy {
                 return;
             }
             sendJson(exchange, 200, Map.of("ok", true, "offlineSaved", true, "account", patched));
+        }
+    }
+
+    private void handleGetAccountCookies(HttpExchange exchange, String accId)
+            throws IOException, InterruptedException {
+        if (accId == null || accId.isBlank() || accId.contains("/")) {
+            sendError(exchange, 400, "Mã tài khoản không hợp lệ.");
+            return;
+        }
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts/" + accId + "/cookies"))
+                    .timeout(Duration.ofSeconds(8))
+                    .GET()
+                    .build();
+            HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                try {
+                    Map<String, Object> parsed = LocalJson.parseObject(new String(resp.body(), StandardCharsets.UTF_8));
+                    String ch = LocalJson.getString(parsed, "cookie_header", "").trim();
+                    if (!ch.isEmpty()) runtimeService.cacheAccountCookieHeader(accId, ch);
+                } catch (Exception ignored) {
+                }
+                writeByteResponse(exchange, resp);
+                return;
+            }
+            Map<String, Object> cached = runtimeService.getCachedAccountCookiesResponse(accId);
+            if (cached != null) {
+                sendJson(exchange, 200, cached);
+                return;
+            }
+            writeByteResponse(exchange, resp);
+        } catch (IOException ioEx) {
+            if (!isOfflineException(ioEx)) throw ioEx;
+            Map<String, Object> cached = runtimeService.getCachedAccountCookiesResponse(accId);
+            if (cached == null) {
+                sendError(exchange, 404, "Không tìm thấy Cookie của tài khoản trong bộ nhớ máy.");
+                return;
+            }
+            sendJson(exchange, 200, cached);
         }
     }
 
@@ -1568,6 +1613,30 @@ public final class MuseApiProxy {
             sendJson(exchange, 200, freeProxyService.fetchNewProxies(includeOptional, country));
             return;
         }
+        if ("/api/free-proxies/load-local".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            String country = "";
+            boolean saveToLocal = true;
+            java.util.List<Map<String, String>> uploadedFiles = new java.util.ArrayList<>();
+            if (raw.length > 0) {
+                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+                country = LocalJson.getString(body, "country", "");
+                if (body.get("saveToLocal") instanceof Boolean b) saveToLocal = b;
+                if (body.get("files") instanceof java.util.List<?> fl) {
+                    for (Object fo : fl) {
+                        if (fo instanceof Map<?, ?> fm) {
+                            String name = fm.get("name") != null ? String.valueOf(fm.get("name")) : "local-proxies.json";
+                            String content = fm.get("content") != null ? String.valueOf(fm.get("content")) : "";
+                            if (!content.isBlank()) {
+                                uploadedFiles.add(Map.of("name", name, "content", content));
+                            }
+                        }
+                    }
+                }
+            }
+            sendJson(exchange, 200, freeProxyService.loadFromLocal(uploadedFiles, country, saveToLocal));
+            return;
+        }
         if ("/api/free-proxies/check".equals(path) && "POST".equals(method)) {
             sendJson(exchange, 200, freeProxyService.startCheckAll());
             return;
@@ -1899,6 +1968,14 @@ public final class MuseApiProxy {
             sendJson(exchange, 200, comicStudio.generateScript(body));
             return;
         }
+        if ("/api/comic/suggest-idea".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = raw.length > 0
+                    ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                    : Map.of();
+            sendJson(exchange, 200, comicStudio.suggestIdea(body));
+            return;
+        }
         if (path.startsWith("/api/comic/jobs/")) {
             String rest = path.substring("/api/comic/jobs/".length());
             if (rest.endsWith("/cancel") && "POST".equals(method)) {
@@ -1995,7 +2072,16 @@ public final class MuseApiProxy {
                         if (body.get("pageIds") instanceof java.util.List<?> pl) {
                             for (Object o : pl) pageIds.add(String.valueOf(o));
                         }
-                        sendJson(exchange, 200, comicStudio.proofProject(projectId, pageIds));
+                        int partFilter = body.get("part") instanceof Number n ? n.intValue() : 0;
+                        sendJson(exchange, 200, comicStudio.proofProject(projectId, pageIds, partFilter));
+                        return;
+                    }
+                    case "suggest-next-part" -> {
+                        sendJson(exchange, 200, comicStudio.suggestNextPart(projectId, body));
+                        return;
+                    }
+                    case "parts/blank" -> {
+                        sendJson(exchange, 200, comicStudio.createBlankPart(projectId, body));
                         return;
                     }
                     case "sheets/batch" -> {
@@ -2006,6 +2092,32 @@ public final class MuseApiProxy {
                         sendJson(exchange, 200, res);
                         return;
                     }
+                    case "sheets/update" -> {
+                        sendJson(exchange, 200, comicStudio.updateSheetMeta(projectId, body));
+                        return;
+                    }
+                    case "sheets/delete" -> {
+                        sendJson(exchange, 200, comicStudio.deleteSheet(projectId, LocalJson.getString(body, "key", "")));
+                        return;
+                    }
+                    case "sheets/to-vault" -> {
+                        Map<String, Object> res = comicStudio.saveSheetToVault(projectId, LocalJson.getString(body, "key", ""));
+                        runtimeService.broadcast("characters_changed", Map.of("action", "comic_sheet"));
+                        sendJson(exchange, 200, res);
+                        return;
+                    }
+                    case "anchor-page" -> {
+                        sendJson(exchange, 200, comicStudio.setAnchorPage(projectId, LocalJson.getString(body, "pageId", "")));
+                        return;
+                    }
+                    case "proof-ocr" -> {
+                        sendJson(exchange, 200, comicStudio.proofOcrProject(projectId, body));
+                        return;
+                    }
+                    case "video" -> {
+                        sendJson(exchange, 200, comicStudio.buildMotionComicVideo(projectId, body));
+                        return;
+                    }
                     case "cards" -> {
                         sendJson(exchange, 200, comicStudio.buildCards(projectId));
                         return;
@@ -2013,6 +2125,16 @@ public final class MuseApiProxy {
                     default -> {
                     }
                 }
+            }
+            if ("DELETE".equals(method) && action.startsWith("parts/")) {
+                String pStr = action.substring("parts/".length()).trim();
+                int partNum = 0;
+                try {
+                    partNum = Integer.parseInt(pStr);
+                } catch (NumberFormatException ignored) {
+                }
+                sendJson(exchange, 200, comicStudio.deleteLastPart(projectId, partNum));
+                return;
             }
         }
         sendError(exchange, 404, "Endpoint Comic Studio không tồn tại: " + path);

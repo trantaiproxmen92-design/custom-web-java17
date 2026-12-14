@@ -3,15 +3,18 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
 $PortalPort = if ($env:PORTAL_PORT) { [int]$env:PORTAL_PORT } else { 8080 }
-$ExistingConns = Get-NetTCPConnection -LocalPort $PortalPort -State Listen -ErrorAction SilentlyContinue
+$PythonPort = if ($env:MUSE2API_PORT) { [int]$env:MUSE2API_PORT } else { 18610 }
+$ExistingConns = Get-NetTCPConnection -LocalPort @($PortalPort, $PythonPort) -State Listen -ErrorAction SilentlyContinue
 if ($ExistingConns) {
+    $SeenPids = @{}
     foreach ($c in $ExistingConns) {
-        if ($c.OwningProcess -gt 0 -and $c.OwningProcess -ne $PID) {
-            Write-Host "Phat hien tien trinh cu dang chiem cong $PortalPort (PID $($c.OwningProcess)). Dang tat..." -ForegroundColor Yellow
+        if ($c.OwningProcess -gt 0 -and $c.OwningProcess -ne $PID -and -not $SeenPids.ContainsKey($c.OwningProcess)) {
+            $SeenPids[$c.OwningProcess] = $true
+            Write-Host "Phat hien tien trinh cu dang chiem cong $($c.LocalPort) (PID $($c.OwningProcess)). Dang tat..." -ForegroundColor Yellow
             Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
         }
     }
-    Start-Sleep -Milliseconds 800
+    Start-Sleep -Milliseconds 1000
 }
 
 $JavaExe = "C:\Program Files\Java\jdk-17\bin\java.exe"

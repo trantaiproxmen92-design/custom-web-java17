@@ -243,9 +243,22 @@
               <h3>Thông số tạo ảnh</h3>
               <form id="imageForm" class="param-bar-image">
                 <div class="form-group">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
                     <label for="imgPrompt" style="margin:0;">Mô tả hình ảnh (Prompt)</label>
-                    <button class="btn btn-secondary btn-sm" id="btnImgSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                      <select id="imgStylePreset" style="width:auto;max-width:255px;padding:4px 8px;font-size:12px;">
+                        <option value="">Thể loại: Tự do (theo prompt)</option>
+                        <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                          <option value="Chinese 3D donghua xianxia animation art, semi-realistic stylized 3D rendering, smooth porcelain skin with subtle sheen, intricate fantasy ancient costumes, dramatic cinematic lighting, glowing magical energy, rich atmospheric colors, Unreal Engine 5 aesthetic, not 2D, not ink lines.">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                          <option value="Chinese 3D xuanhuan animation style, stylized 3D character render, sharp facial features, glowing mystical runes and purple energy effects, ornate metallic armor and dark flowing robes, high-contrast dramatic rim lighting, moody twilight sky, cinematic 3D CGI quality.">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                          <option value="Chinese 3D xianxia fantasy art, high-end 3D CGI animation style, delicate ethereal features, flowing hair strands, intricate crystal and silk ancient attire, soft glowing highlights, misty mountain and cloudy night background, smooth 3D shading, cinematic depth of field.">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                          <option value="Chinese 3D donghua xianxia animation style, stylized 3D CGI character render, a young cultivator in ornate ancient robes looking at a floating translucent glowing blue holographic system interface in mid-air, futuristic digital runes and status bars mixed with ancient fantasy world, dramatic neon blue and gold rim lighting, smooth porcelain skin, intricate details, Unreal Engine 5 aesthetic, cinematic depth of field.">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                          <option value="Chinese 3D modern urban fantasy donghua style, stylized semi-realistic 3D character render, sleek modern outfit, subtle glowing cyan holographic AR interface floating near the eyes, sleek cyberpunk-lite neon reflections, moody night city skyline with bokeh lights in background, smooth skin texture with realistic specular highlights, Unreal Engine 5 render quality, cinematic lighting.">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
+                          <option value="Chinese 3D sci-fi post-apocalyptic donghua animation style, stylized 3D CGI render, character wearing futuristic tactical dark armor with glowing energy lines, surrounded by floating red and cyan holographic system warning screens and DNA data streams, ruined futuristic city under stormy dark clouds, dramatic high-contrast lighting, sharp details, Unreal Engine 5 quality.">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
+                        </optgroup>
+                      </select>
+                      <button class="btn btn-secondary btn-sm" id="btnImgSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
+                    </div>
                   </div>
                   <textarea id="imgPrompt" rows="2" required placeholder="Ví dụ: Một quán cà phê nhỏ ấm cúng ở Hà Nội vào buổi sáng mùa thu, ánh nắng vàng dịu, phong cách điện ảnh..."></textarea>
                 </div>
@@ -482,6 +495,14 @@
                     <option value="Gia đình / Chữa lành">Gia đình / Chữa lành</option>
                     <option value="Phiêu lưu / Kỳ ảo">Phiêu lưu / Kỳ ảo</option>
                     <option value="Tài liệu / Truyền cảm hứng">Tài liệu / Truyền cảm hứng</option>
+                    <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                      <option value="3D Tiên hiệp (Cân bằng 3D &amp; Tiên hiệp)">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                      <option value="3D Huyền huyễn / Chiến đấu kịch tính">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                      <option value="3D Tiên hiệp / Thanh thoát, lung linh">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                      <option value="Hệ thống Cổ trang / Tu tiên / Huyền huyễn">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                      <option value="Hệ thống Đô thị / Thần hào / Siêu năng lực">Hệ thống Đô thị / Thần hào / Siêu năng lực hiện đại</option>
+                      <option value="Hệ thống Mạt thế / Khoa huyễn / Tiến hóa">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa (Sci-fi)</option>
+                    </optgroup>
                   </select>
                 </div>
               </div>
@@ -1721,10 +1742,10 @@
 
           <!-- Thanh 4 bước Wizard -->
           <div class="wizard-steps" id="cmStepBar" style="margin-bottom:14px;">
-            <button type="button" class="wizard-step active" data-step="1">1. Ý tưởng &amp; Kịch bản</button>
-            <button type="button" class="wizard-step" data-step="2">2. Sheet Nhân vật &amp; Bối cảnh</button>
-            <button type="button" class="wizard-step" data-step="3">3. Vẽ trang Neo &amp; Hàng loạt</button>
-            <button type="button" class="wizard-step" data-step="4">4. Soát chữ, Đọc &amp; Xuất</button>
+            <button type="button" class="wizard-step active" data-step="1">1. Ý tưởng &amp; Kịch bản <span class="badge badge-ghost comic-step-badge" id="cmStepBadge1">0 tr</span></button>
+            <button type="button" class="wizard-step" data-step="2">2. Sheet Nhân vật &amp; Bối cảnh <span class="badge badge-ghost comic-step-badge" id="cmStepBadge2">0/0</span></button>
+            <button type="button" class="wizard-step" data-step="3">3. Vẽ trang Neo &amp; Hàng loạt <span class="badge badge-ghost comic-step-badge" id="cmStepBadge3">0/0</span></button>
+            <button type="button" class="wizard-step" data-step="4">4. Soát chữ, Đọc &amp; Xuất <span class="badge badge-ghost comic-step-badge" id="cmStepBadge4">0</span></button>
           </div>
 
           <!-- BƯỚC 1: Ý TƯỞNG & KỊCH BẢN -->
@@ -1745,11 +1766,21 @@
                   <div class="form-group">
                     <label for="cmStylePreset">Thể loại / Phong cách vẽ</label>
                     <select id="cmStylePreset">
-                      <option value="webtoon" selected>Webtoon / Manhwa màu hiện đại</option>
-                      <option value="manga">Manga Nhật (đen trắng, screentone)</option>
-                      <option value="manhua">Manhua Cổ trang / Huyền huyễn</option>
-                      <option value="3d">Hoạt hình 3D sống động</option>
-                      <option value="chibi">Chibi / Thiếu nhi tươi sáng</option>
+                      <optgroup label="Cơ bản (2D / 3D / Chibi)">
+                        <option value="webtoon" selected>Webtoon / Manhwa màu hiện đại</option>
+                        <option value="manga">Manga Nhật (đen trắng, screentone)</option>
+                        <option value="manhua">Manhua Cổ trang / Huyền huyễn</option>
+                        <option value="3d">Hoạt hình 3D sống động</option>
+                        <option value="chibi">Chibi / Thiếu nhi tươi sáng</option>
+                      </optgroup>
+                      <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                        <option value="donghua_xianxia_balanced">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                        <option value="donghua_xuanhuan_battle">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                        <option value="donghua_xianxia_ethereal">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                        <option value="system_xianxia">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                        <option value="system_urban">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
+                        <option value="system_apocalypse">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
+                      </optgroup>
                       <option value="custom">Tự nhập phong cách riêng</option>
                     </select>
                   </div>
@@ -1766,6 +1797,7 @@
                 <div class="form-group">
                   <label for="cmVisualStyle">Mô tả nét vẽ thống nhất (visualStyle)</label>
                   <input type="text" id="cmVisualStyle" value="Modern Vietnamese manhwa/webtoon color comic art, crisp ink lines, soft cel shading, expressive faces, NOT photorealistic" />
+                  <div id="cmStyleHintsRow" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);"></div>
                 </div>
 
                 <div class="form-row">
@@ -1798,6 +1830,14 @@
                       <option value="16">16 trang</option>
                       <option value="18">18 trang</option>
                       <option value="20">20 trang</option>
+                      <option value="21">21 trang</option>
+                      <option value="22">22 trang</option>
+                      <option value="23">23 trang</option>
+                      <option value="24">24 trang</option>
+                      <option value="25">25 trang</option>
+                      <option value="26">26 trang</option>
+                      <option value="27">27 trang</option>
+                      <option value="28">28 trang</option>
                     </select>
                   </div>
                 </div>
@@ -1828,7 +1868,10 @@
                 </div>
 
                 <div class="form-group">
-                  <label for="cmStoryInput">Ý tưởng truyện hoặc dán nguyên kịch bản / truyện ngắn</label>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                    <label for="cmStoryInput" style="margin:0;">Ý tưởng truyện hoặc dán nguyên kịch bản / truyện ngắn</label>
+                    <button class="btn btn-secondary btn-xs" id="btnCmSuggestIdea" type="button">✨ AI gợi ý ý tưởng</button>
+                  </div>
                   <textarea id="cmStoryInput" rows="4" placeholder="VD: Một chàng sinh viên nghèo ở Sài Gòn nhặt được chiếc đồng hồ cũ quay ngược 5 phút trước khi trời mưa... Hoặc dán cả cốt truyện dài vào đây!"></textarea>
                 </div>
 
@@ -1845,9 +1888,30 @@
                     <h3 style="margin:0;">Kịch bản từng trang &amp; Khung thoại</h3>
                     <div class="muted" id="cmScriptSummary" style="font-size:12px;">Chưa có kịch bản — hãy nhập ý tưởng bên trái để AI chia trang &amp; bóng thoại</div>
                   </div>
-                  <button class="btn btn-primary btn-sm hidden" id="btnCmGoStep2" type="button">Bước 2: Sheet Nhân vật →</button>
+                  <div class="btn-group">
+                    <button class="btn btn-secondary btn-sm hidden" id="btnCmAddBlankPage" type="button">+ Thêm trang</button>
+                    <button class="btn btn-primary btn-sm hidden" id="btnCmGoStep2" type="button">Bước 2: Sheet Nhân vật →</button>
+                  </div>
                 </div>
 
+                <div id="cmStep1PartBar" class="hidden" style="margin-bottom:10px;padding:10px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <div id="cmPartTabsStep1" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                    <button class="btn btn-danger btn-sm hidden" id="btnCmDeleteLastPart" type="button">🗑️ Xóa Phần cuối</button>
+                  </div>
+                  <div id="cmPartMetaBox" class="form-row hidden" style="gap:8px;margin-top:2px;">
+                    <div class="form-group" style="margin-bottom:0;flex:1;">
+                      <label for="cmPartTitleInput" style="font-size:11px;">Tiêu đề Phần (dùng cho Card mở phần)</label>
+                      <input type="text" id="cmPartTitleInput" style="font-size:12px;padding:5px 8px;" placeholder="Tên phần..." />
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;flex:1.6;">
+                      <label for="cmPartSummaryInput" style="font-size:11px;">Tóm tắt Phần (dùng cho Card Tóm tắt)</label>
+                      <input type="text" id="cmPartSummaryInput" style="font-size:12px;padding:5px 8px;" placeholder="Tóm tắt 1-2 câu diễn biến phần này..." />
+                    </div>
+                  </div>
+                </div>
+
+                <div id="cmScriptAlerts" class="comic-alerts-box hidden"></div>
                 <div id="cmBeatsBox" class="comic-beats-box hidden"></div>
                 <div id="cmPagesEditor" class="comic-pages-editor">
                   <div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung thoại ≤ 12 chữ đọc rõ trên điện thoại, tự chọn layout (<code>1-2</code>, <code>2x2</code>, <code>1-2-big</code>, <code>splash</code>...) sẽ hiện ở đây để bạn duyệt và sửa trực tiếp.</div>
@@ -1867,6 +1931,7 @@
                 <div class="btn-group" style="flex-wrap:wrap;">
                   <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(1)" type="button">← Quay lại Bước 1</button>
                   <button class="btn btn-secondary btn-sm" id="btnCmOpenBatchSheets" type="button">📁+ Thêm ảnh theo chương</button>
+                  <button class="btn btn-secondary btn-sm hidden" id="btnCmRetryFailedSheets" type="button">↻ Vẽ lại Sheet lỗi</button>
                   <button class="btn btn-primary btn-sm" id="btnCmRenderAllSheets" type="button">🎨 Vẽ toàn bộ Sheet còn thiếu</button>
                   <button class="btn btn-secondary btn-sm" onclick="window.__cmSetStep(3)" type="button">Bước 3: Vẽ Trang →</button>
                 </div>
@@ -1895,7 +1960,7 @@
           <!-- BƯỚC 3: VẼ TRANG NEO & HÀNG LOẠT -->
           <div id="cmStep3" class="comic-step-pane hidden">
             <div class="card" style="margin-bottom:14px;">
-              <div class="card-header" style="margin-bottom:0;">
+              <div class="card-header" style="margin-bottom:10px;">
                 <div>
                   <h3 style="margin:0;">Vẽ Trang Neo (duyệt nét &amp; chữ) → Vẽ hàng loạt toàn bộ truyện</h3>
                   <div class="muted" style="font-size:12px;">Nên bấm <b>Vẽ Bìa &amp; Trang Neo</b> trước để ưng nét vẽ rồi mới vẽ tiếp các trang còn lại.</div>
@@ -1903,9 +1968,15 @@
                 <div class="btn-group" style="flex-wrap:wrap;">
                   <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(2)" type="button">← Quay lại Bước 2</button>
                   <button class="btn btn-secondary btn-sm" id="btnCmRenderAnchor" type="button">⭐ Vẽ Bìa &amp; Trang Neo</button>
+                  <button class="btn btn-secondary btn-sm hidden" id="btnCmRenderPartPages" type="button">🖼️ Vẽ riêng Phần đang lọc</button>
+                  <button class="btn btn-secondary btn-sm hidden" id="btnCmRetryFailedPages" type="button">↻ Vẽ lại Trang lỗi</button>
                   <button class="btn btn-primary btn-sm" id="btnCmRenderAllPages" type="button">🖼️ Vẽ toàn bộ trang còn thiếu</button>
                   <button class="btn btn-secondary btn-sm" onclick="window.__cmSetStep(4)" type="button">Bước 4: Soát &amp; Xuất →</button>
                 </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);">
+                <span class="muted" style="font-size:12px;">Lọc theo Phần:</span>
+                <div id="cmPartTabsStep3" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
               </div>
             </div>
             <div id="cmPagesGallery" class="comic-pages-gallery"></div>
@@ -1914,18 +1985,28 @@
           <!-- BƯỚC 4: SOÁT KHUNG CHỮ (PROOF), ĐỌC WEBTOON & XUẤT BẢN -->
           <div id="cmStep4" class="comic-step-pane hidden">
             <div class="card" style="margin-bottom:14px;">
-              <div class="card-header">
+              <div class="card-header" style="margin-bottom:10px;">
                 <div>
                   <h3 style="margin:0;">Soát chữ từng khung (Proof) · Đọc Webtoon · Xuất PDF / CBZ / Carousel</h3>
                   <div class="muted" style="font-size:12px;">Cắt tự động từng khung thoại đối chiếu dấu tiếng Việt, tự sinh Cards đầu/cuối phần bằng font BeVietnamPro.</div>
                 </div>
                 <button class="btn btn-ghost btn-sm" onclick="window.__cmSetStep(3)" type="button">← Quay lại Bước 3</button>
               </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);">
+                <span class="muted" style="font-size:12px;">Phạm vi thao tác &amp; xuất:</span>
+                <select id="cmStep4PartSelect" style="width:auto;min-width:190px;padding:5px 10px;font-size:12px;">
+                  <option value="0">Tất cả các Phần</option>
+                </select>
+              </div>
               <div class="btn-group" style="flex-wrap:wrap;">
                 <button class="btn btn-secondary btn-sm" id="btnCmRunProof" type="button">🔍 Dò &amp; Cắt khung soát chữ (Proof)</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmRunOcrProof" type="button">🤖 AI Soát chữ OCR</button>
+                <button class="btn btn-secondary btn-sm hidden" id="btnCmRedoOcrErrors" type="button">↻ Vẽ lại trang lỗi chữ</button>
                 <button class="btn btn-secondary btn-sm" id="btnCmBuildCards" type="button">🪪 Sinh Cards Phần (BeVietnamPro)</button>
                 <button class="btn btn-primary btn-sm" id="btnCmToggleReader" type="button">📖 Xem Trình Đọc Webtoon</button>
-                <button class="btn btn-secondary btn-sm" id="btnCmExportZip" type="button">📦 Tải ZIP theo Phần</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmExportStrip" type="button">🖼️ Xuất Ảnh Cuộn Dọc</button>
+                <button class="btn btn-primary btn-sm" id="btnCmOpenVideoModal" type="button">🎬 Xuất Video Truyện MP4</button>
+                <button class="btn btn-secondary btn-sm" id="btnCmExportZip" type="button">📦 Tải ZIP</button>
                 <button class="btn btn-secondary btn-sm" id="btnCmExportPdf" type="button">📕 Xuất PDF</button>
                 <button class="btn btn-secondary btn-sm" id="btnCmExportCbz" type="button">📚 Xuất CBZ</button>
               </div>
@@ -2087,6 +2168,11 @@
               <div class="btn-group">
                 <button class="btn btn-primary btn-sm" id="btnFpOneForAll" type="button" title="Tự động chạy 3 vòng: Cập nhật mới -> Check sống/chết -> Xóa proxy chết">🔥 One For All (3 vòng)</button>
                 <button class="btn btn-secondary btn-sm" id="btnFpFetch" type="button">🔄 Cập nhật mới</button>
+                <button class="btn btn-secondary btn-sm" id="btnFpLoadLocal" type="button" title="Nạp tất cả tệp .json / .txt trong thư mục data/nap-json-proxy">📂 Load từ Local</button>
+                <label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0;" title="Chọn trực tiếp file .json hoặc .txt từ máy tính để nạp vào kho">
+                  <input type="file" id="fpLocalFileInput" accept=".json,.txt" multiple style="display:none;" />
+                  📄 Chọn file
+                </label>
                 <button class="btn btn-secondary btn-sm" id="btnFpCheck" type="button">⚡ Check sống / chết</button>
                 <button class="btn btn-danger btn-sm" id="btnFpClearDead" type="button">🗑️ Xóa proxy chết</button>
                 <select id="fpPromoteCount" style="width:auto;padding:6px 10px;font-size:12px;">
@@ -2284,6 +2370,42 @@
     </div>
   </div>
 
+  <!-- Modal sửa Cookie Header tài khoản Muse -->
+  <div class="modal-backdrop hidden" id="editAccountModal">
+    <div class="modal" style="width:min(640px, 95vw);">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin:0;">🍪 Sửa Cookie Header Tài khoản</h3>
+          <div class="muted" id="editAccSubTitle" style="font-size:12px;">Cập nhật cookie mới từ muse.ai khi tài khoản hết hạn hoặc đổi phiên đăng nhập</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeEditAccountModal" type="button">✕</button>
+      </div>
+      <form id="editAccountForm">
+        <input type="hidden" id="editAccId" />
+        <div class="form-group">
+          <label for="editAccLabel">Tên gợi nhớ</label>
+          <input type="text" id="editAccLabel" placeholder="Ví dụ: Tài khoản Muse 1" />
+        </div>
+        <div class="form-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <label for="editAccCookie" style="margin:0;">Cookie Header (từ muse.ai)</label>
+            <button class="btn btn-ghost btn-xs" id="btnCopyEditCookie" type="button">📋 Sao chép</button>
+          </div>
+          <textarea id="editAccCookie" rows="6" style="font-family:var(--font-mono);font-size:12px;" placeholder="Dán chuỗi Cookie Header mới tại đây (hỗ trợ Header text, JSON array hoặc Netscape)..."></textarea>
+          <div class="muted" id="editAccCookieMeta" style="font-size:11.5px;margin-top:4px;"></div>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="editAccTestAfter" checked />
+          <span>Tự động Kiểm tra kết nối &amp; cập nhật Quota ngay sau khi lưu Cookie</span>
+        </label>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" id="cancelEditAccountModal" type="button">Hủy</button>
+          <button class="btn btn-primary" id="btnSaveEditAccount" type="submit">💾 Lưu Cookie Header</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Modal nhập Proxy -->
   <div class="modal-backdrop hidden" id="proxyModal">
     <div class="modal">
@@ -2419,6 +2541,278 @@
           <button class="btn btn-ghost" id="cancelCmBatchModal" type="button">Đóng</button>
           <button class="btn btn-primary" id="btnCmBatchSubmit" type="button" disabled>💾 Lưu toàn bộ (0 ảnh)</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Thêm / Viết tiếp Phần mới -->
+  <div class="modal-backdrop hidden" id="cmContinuePartModal">
+    <div class="modal" style="width:min(760px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmContModalTitle" style="margin:0;">➕ Viết tiếp Phần mới</h3>
+          <div class="muted" style="font-size:12px;">Nối tiếp mạch truyện, giữ đồng nhất nét vẽ từ Trang Neo &amp; tự kẹp cảnh kết Phần trước.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmContModal" type="button">✕</button>
+      </div>
+
+      <div id="cmContPrevContext" style="padding:10px 12px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);font-size:12px;line-height:1.5;"></div>
+
+      <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;">
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="radio" name="cmContMode" id="cmContModeAi" value="ai" checked />
+          <span>✨ AI viết tiếp kịch bản Phần mới</span>
+        </label>
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="radio" name="cmContMode" id="cmContModeBlank" value="blank" />
+          <span>📝 Tạo khung Phần mới trống (tự nhập thoại / upload ảnh)</span>
+        </label>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1.6;">
+          <label for="cmContPartTitle">Tên Phần mới (tuỳ chọn)</label>
+          <input type="text" id="cmContPartTitle" placeholder="Để trống để AI tự đặt tên phần..." />
+        </div>
+        <div class="form-group" style="flex:1;">
+          <label for="cmContPagesCount">Số trang Phần mới</label>
+          <select id="cmContPagesCount">
+            <option value="4">4 trang</option>
+            <option value="6">6 trang</option>
+            <option value="8" selected>8 trang</option>
+            <option value="10">10 trang</option>
+            <option value="12">12 trang</option>
+            <option value="14">14 trang</option>
+            <option value="15">15 trang</option>
+            <option value="16">16 trang</option>
+            <option value="18">18 trang</option>
+            <option value="20">20 trang</option>
+            <option value="21">21 trang</option>
+            <option value="22">22 trang</option>
+            <option value="23">23 trang</option>
+            <option value="24">24 trang</option>
+            <option value="25">25 trang</option>
+            <option value="26">26 trang</option>
+            <option value="27">27 trang</option>
+            <option value="28">28 trang</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="cmContVaultWrap" class="form-group">
+        <label style="font-size:12px;">Thêm nhân vật mới từ Kho Nhân Vật cho Phần này (tuỳ chọn)</label>
+        <div class="tag-picker" id="cmContVaultPicker"></div>
+      </div>
+
+      <div id="cmContAiBox" class="form-group" style="margin-bottom:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+          <label for="cmContStoryInput" style="margin:0;">Diễn biến / Ý tưởng Phần mới</label>
+          <button class="btn btn-secondary btn-sm" id="btnCmContSuggest" type="button">✨ AI gợi ý tiếp mạch</button>
+        </div>
+        <textarea id="cmContStoryInput" rows="4" placeholder="Nhập diễn biến tiếp theo hoặc bấm 'AI gợi ý tiếp mạch' để Muse AI nối thẳng từ đoạn kết Phần trước..."></textarea>
+      </div>
+
+      <div id="cmContBlankBox" class="form-group hidden" style="margin-bottom:0;">
+        <label for="cmContBlankSummary">Tóm tắt Phần (hiện trên Card Phần, có thể bổ sung sau)</label>
+        <textarea id="cmContBlankSummary" rows="2" placeholder="Nhập tóm tắt 1-2 câu cho phần trống vừa tạo..."></textarea>
+      </div>
+
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmContModal" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btnCmContSubmit" type="button">➕ Tạo Phần mới bằng AI</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Sửa Sheet / Thêm Look mới -->
+  <div class="modal-backdrop hidden" id="cmEditSheetModal">
+    <div class="modal" style="width:min(620px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmEditSheetTitle" style="margin:0;">✏️ Chỉnh sửa Sheet</h3>
+          <div class="muted" id="cmEditSheetKeyLabel" style="font-size:12px;"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmEditSheet" type="button">✕</button>
+      </div>
+
+      <div class="form-group hidden" id="cmEditSheetLookRow" style="margin-bottom:0;">
+        <label for="cmEditSheetLookKey">Mã Look mới (chữ thường, không dấu, vd: night, combat)</label>
+        <input type="text" id="cmEditSheetLookKey" placeholder="night" />
+      </div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1.4;">
+          <label for="cmEditSheetName">Tên hiển thị</label>
+          <input type="text" id="cmEditSheetName" />
+        </div>
+        <div class="form-group" style="flex:1;">
+          <label for="cmEditSheetCat">Phân loại</label>
+          <select id="cmEditSheetCat">
+            <option value="Người">👤 Người</option>
+            <option value="Vật">📦 Vật</option>
+            <option value="Cảnh">🏞️ Cảnh</option>
+            <option value="Con vật">🐾 Con vật</option>
+            <option value="Khác">✨ Khác</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:0.8;">
+          <label for="cmEditSheetPart">Phần áp dụng</label>
+          <input type="number" id="cmEditSheetPart" min="0" value="0" title="0 = Dùng chung mọi phần" />
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-bottom:0;">
+        <label for="cmEditSheetDesc">Mô tả chi tiết tạo hình / bối cảnh / trang phục</label>
+        <textarea id="cmEditSheetDesc" rows="4" placeholder="Mô tả ngoại hình, trang phục hoặc bối cảnh..."></textarea>
+      </div>
+
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmEditSheet" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btnCmEditSheetSave" type="button">💾 Lưu Sheet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Sửa & Vẽ lại Trang thông minh -->
+  <div class="modal-backdrop hidden" id="cmRedoPageModal">
+    <div class="modal" style="width:min(760px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmRedoPageTitle" style="margin:0;">↻ Sửa &amp; Vẽ lại trang</h3>
+          <div class="muted" style="font-size:12px;">Chỉnh layout, refs, thoại khung và yêu cầu sửa chi tiết trước khi Muse AI vẽ lại (ảnh cũ vẫn được giữ để so sánh).</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmRedoPage" type="button">✕</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1;">
+          <label for="cmRedoPageLayout">Bố cục khung (Layout)</label>
+          <select id="cmRedoPageLayout">
+            <option value="1-1-1">1-1-1 (3 hàng ngang)</option>
+            <option value="1-2">1-2 (1 trên + 2 dưới)</option>
+            <option value="2-1">2-1 (2 trên + 1 dưới)</option>
+            <option value="2x2">2x2 (Lưới 4 khung)</option>
+            <option value="1-2-big">1-2-big (1 + 2 + 1 lớn)</option>
+            <option value="big-2">big-2 (1 lớn trên + 2 dưới)</option>
+            <option value="2-big">2-big (2 trên + 1 lớn dưới)</option>
+            <option value="1-big-1">1-big-1 (1 + 1 lớn giữa + 1)</option>
+            <option value="tall+2">tall+2 (1 cao trái + 2 phải)</option>
+            <option value="splash">splash (1 khung toàn trang)</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1.6;">
+          <label for="cmRedoPageRefs">Refs tham chiếu (cách nhau dấu phẩy)</label>
+          <input type="text" id="cmRedoPageRefs" placeholder="nv_main@day, cafe_01" />
+        </div>
+      </div>
+
+      <div id="cmRedoPagePanels" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+      <div class="form-group" style="margin-bottom:0;">
+        <label for="cmRedoPageNote">Yêu cầu sửa riêng gửi Muse AI (tuỳ chọn)</label>
+        <textarea id="cmRedoPageNote" rows="2" placeholder="VD: Làm mặt nhân vật rõ hơn, bỏ bớt hiệu ứng thừa, chữ bóng thoại đậm và rõ nét hơn..."></textarea>
+      </div>
+
+      <label class="checkbox-row" style="margin-bottom:0;">
+        <input type="checkbox" id="cmRedoKeepLayout" />
+        <span>🔒 Kẹp ảnh trang hiện tại làm mẫu để giữ nguyên bố cục (chỉ sửa lỗi / vẽ lại chi tiết)</span>
+      </label>
+
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmRedoPage" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btnCmRedoPageSubmit" type="button">↻ Lưu &amp; Vẽ lại ngay</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Lightbox Xem & So sánh Trước / Sau -->
+  <div class="modal-backdrop hidden" id="cmLightboxModal">
+    <div class="modal" style="width:min(980px, 96vw);max-height:94vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmLbTitle" style="margin:0;">🖼️ Xem ảnh chi tiết</h3>
+          <div class="muted" id="cmLbMeta" style="font-size:12px;"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmLightbox" type="button">✕</button>
+      </div>
+
+      <div class="comic-lightbox-compare" id="cmLbCompare">
+        <div id="cmLbPrevWrap" class="hidden" style="display:flex;flex-direction:column;gap:6px;">
+          <span class="badge badge-ghost" style="align-self:flex-start;">Ảnh trước (Before)</span>
+          <img id="cmLbPrevImg" src="" alt="Before" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span class="badge badge-ok" id="cmLbCurLabel" style="align-self:flex-start;">Bản hiện tại</span>
+          <img id="cmLbCurImg" src="" alt="Current" />
+        </div>
+      </div>
+
+      <div class="modal-actions" style="margin-top:4px;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div class="btn-group">
+          <button class="btn btn-secondary btn-sm hidden" id="btnCmLbAnchor" type="button">⭐ Đặt làm Trang Neo</button>
+          <button class="btn btn-primary btn-sm hidden" id="btnCmLbRedo" type="button">↻ Sửa &amp; Vẽ lại</button>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCmLbCloseFooter" type="button">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Xuất Video Truyện MP4 -->
+  <div class="modal-backdrop hidden" id="cmVideoModal">
+    <div class="modal" style="width:min(700px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 style="margin:0;">🎬 Xuất Video Truyện MP4 (Ken Burns + Giọng đọc)</h3>
+          <div class="muted" style="font-size:12px;">Ghép các trang truyện thành video pan/zoom dọc theo lời thoại Muse TTS &amp; phụ đề SRT.</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmVideoModal" type="button">✕</button>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group" style="flex:1;">
+          <label for="cmVidPart">Phạm vi xuất</label>
+          <select id="cmVidPart"></select>
+        </div>
+        <div class="form-group" style="flex:1.4;">
+          <label for="cmVidVoice">Giọng đọc thuyết minh (Muse TTS)</label>
+          <select id="cmVidVoice">
+            <option value="">(Không thuyết minh — tự căn 4s/trang)</option>
+          </select>
+        </div>
+        <div class="form-group" style="flex:1;">
+          <label for="cmVidPanSpeed">Nhịp di chuyển khung</label>
+          <select id="cmVidPanSpeed">
+            <option value="slow">Chậm (mượt)</option>
+            <option value="normal" selected>Vừa</option>
+            <option value="fast">Nhanh</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:16px;flex-wrap:wrap;font-size:13px;">
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="checkbox" id="cmVidBurnSubs" checked />
+          <span>Ghi cứng phụ đề tiếng Việt (.srt burn-in)</span>
+        </label>
+        <label class="checkbox-row" style="margin-bottom:0;">
+          <input type="checkbox" id="cmVidIncludeCards" checked />
+          <span>Kẹp thêm Card Phần mở/kết nếu có</span>
+        </label>
+      </div>
+
+      <div id="cmVidStatus" class="muted" style="font-size:12px;"></div>
+
+      <div id="cmVidResultBox" class="hidden" style="display:flex;flex-direction:column;gap:10px;padding:10px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);">
+        <video id="cmVidPlayer" controls style="width:100%;max-height:420px;border-radius:8px;background:#000;"></video>
+        <div class="btn-group">
+          <a class="btn btn-primary btn-sm" id="cmVidDownloadMp4" href="#" target="_blank" download>⬇️ Tải Video MP4</a>
+          <a class="btn btn-secondary btn-sm" id="cmVidDownloadSrt" href="#" target="_blank" download>📄 Tải phụ đề SRT</a>
+        </div>
+      </div>
+
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmVideoModal" type="button">Đóng</button>
+        <button class="btn btn-primary" id="btnCmGenerateVideo" type="button">🎬 Tạo Video MP4 ngay</button>
       </div>
     </div>
   </div>

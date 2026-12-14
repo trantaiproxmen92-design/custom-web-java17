@@ -7,6 +7,7 @@ from typing import Any
 
 import requests
 
+import muse_wss
 from muse_wss import requests_proxies
 
 
@@ -71,38 +72,135 @@ def _fetch_ip_meta(proxy_url: str, timeout: float, verify: bool) -> tuple[int, d
     return r.status_code, {}
 
 
-def check_proxy_ipinfo(proxy_url: str, timeout: float = 15.0) -> dict[str, Any]:
+def _try_check_single(proxy_url: str, timeout: float) -> tuple[bool, int, dict[str, Any], str]:
+    try:
+        code, meta = _fetch_ip_meta(proxy_url, timeout, verify=True)
+        return code == 200, code, meta, ("" if code == 200 else f"ipinfo HTTP {code}")
+    except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as ssl_exc:
+        if proxy_url.lower().startswith("https://") and (
+            isinstance(ssl_exc, requests.exceptions.SSLError)
+            or "CERTIFICATE_VERIFY_FAILED" in str(ssl_exc)
+            or "SSLError" in str(ssl_exc)
+        ):
+            try:
+                import urllib3
+                urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+                code, meta = _fetch_ip_meta(proxy_url, timeout, verify=False)
+                return code == 200, code, meta, ("" if code == 200 else f"ipinfo HTTP {code}")
+            except Exception as exc2:
+                return False, 0, {}, str(exc2)[:300]
+        return False, 0, {}, str(ssl_exc)[:300]
+    except Exception as exc:
+        return False, 0, {}, str(exc)[:300]
+
+
+def _should_probe_alternate_scheme(proxy_url: str, err_msg: str) -> bool:
+    if not proxy_url.lower().startswith("http://"):
+        return False
+    low = (err_msg or "").lower()
+    if "407" in low or "timed out" in low or "refused" in low or "name or service not known" in low:
+        return False
+    return any(tok in low for tok in (
+        "badstatusline",
+        "remotedisconnected",
+        "protocolerror",
+        "connection aborted",
+        "unexpected eof",
+        "wrong version number",
+        "connection reset",
+    ))
+
+
+def _swap_proxy_scheme(proxy_url: str, new_scheme: str) -> str:
+    parsed = urllib.parse.urlparse(proxy_url)
+    return parsed._replace(scheme=new_scheme).geturl()
+
+
+def _is_valid_muse_session_probe(status_code: int, body: str) -> bool:
+    txt = (body or "").strip()
+    if status_code == 200:
+        return '"status"' in txt or "assigned" in txt or txt.startswith("{")
+    if status_code == 401:
+        return "Authentication required" in txt or txt.startswith("{")
+    return False
+
+
+def _check_muse_reachable(proxy_url: str, timeout: float = 10.0) -> tuple[bool, int, str]:
     t0 = time.time()
     try:
-        try:
-            code, meta = _fetch_ip_meta(proxy_url, timeout, verify=True)
-        except (requests.exceptions.SSLError, requests.exceptions.ProxyError) as ssl_exc:
-            if not proxy_url.lower().startswith("https://") or (
-                not isinstance(ssl_exc, requests.exceptions.SSLError)
-                and "CERTIFICATE_VERIFY_FAILED" not in str(ssl_exc)
-                and "SSLError" not in str(ssl_exc)
-            ):
-                raise
-            import urllib3
-            urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-            code, meta = _fetch_ip_meta(proxy_url, timeout, verify=False)
-        latency_ms = int((time.time() - t0) * 1000)
-        if code != 200:
-            return {"ok": False, "status": "dead", "latency_ms": latency_ms, "error": f"ipinfo HTTP {code}"}
-        return {
-            "ok": True,
-            "status": "alive",
-            "ip": meta.get("ip", ""),
-            "country": meta.get("country", ""),
-            "city": meta.get("city", ""),
-            "org": meta.get("org", ""),
-            "latency_ms": latency_ms,
-            "error": "",
-        }
+        r = muse_wss._http_get(
+            "https://muse.ai/api/session",
+            proxy_url=proxy_url,
+            proxies=requests_proxies(proxy_url),
+            timeout=timeout,
+            allow_redirects=False,
+            headers={"User-Agent": muse_wss.USER_AGENT, "Accept": "application/json"},
+        )
+        lat = int((time.time() - t0) * 1000)
+        if _is_valid_muse_session_probe(r.status_code, r.text):
+            return True, lat, ""
+        return False, lat, f"Muse HTTP {r.status_code}"
     except Exception as exc:
+        return False, int((time.time() - t0) * 1000), str(exc)[:220]
+
+
+def check_proxy_ipinfo(proxy_url: str, timeout: float = 15.0) -> dict[str, Any]:
+    t0 = time.time()
+    effective_url = proxy_url
+    detected_url = ""
+    detected_scheme = ""
+    ok, code, meta, err_msg = _try_check_single(proxy_url, timeout)
+
+    if not ok and _should_probe_alternate_scheme(proxy_url, err_msg):
+        probe_timeout = min(timeout, 8.0)
+        for alt_scheme in ("socks5h", "https", "socks4"):
+            alt_url = _swap_proxy_scheme(proxy_url, alt_scheme)
+            t_alt = time.time()
+            alt_ok, _, alt_meta, _ = _try_check_single(alt_url, probe_timeout)
+            if alt_ok:
+                ok = True
+                meta = alt_meta
+                effective_url = alt_url
+                detected_url = alt_url
+                detected_scheme = alt_scheme
+                t0 = t_alt
+                break
+        if not ok:
+            err_msg = f"Sai giao thức hoặc cổng proxy trả dữ liệu nhị phân ({err_msg[:180]}) — hãy kiểm tra xem cổng có phải socks5:// hay đúng port HTTP không."
+
+    if not ok:
         return {
             "ok": False,
             "status": "dead",
             "latency_ms": int((time.time() - t0) * 1000),
-            "error": str(exc)[:300],
+            "error": err_msg[:300],
         }
+
+    # Buoc 2: Verify proxy thong thang vao Muse AI (/api/session)
+    muse_ok, muse_lat, muse_err = _check_muse_reachable(effective_url, timeout=min(timeout, 10.0))
+    if not muse_ok:
+        return {
+            "ok": False,
+            "status": "dead",
+            "ip": meta.get("ip", ""),
+            "country": meta.get("country", ""),
+            "city": meta.get("city", ""),
+            "org": meta.get("org", ""),
+            "latency_ms": int((time.time() - t0) * 1000),
+            "error": f"ipinfo OK nhưng không vào được Muse AI: {muse_err}"[:300],
+        }
+
+    res: dict[str, Any] = {
+        "ok": True,
+        "status": "alive",
+        "ip": meta.get("ip", ""),
+        "country": meta.get("country", ""),
+        "city": meta.get("city", ""),
+        "org": meta.get("org", ""),
+        "latency_ms": muse_lat or int((time.time() - t0) * 1000),
+        "error": "",
+    }
+    if detected_url and detected_scheme:
+        res["detected_proxy_url"] = detected_url
+        res["detected_scheme"] = detected_scheme
+    return res

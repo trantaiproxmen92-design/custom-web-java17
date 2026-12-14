@@ -703,11 +703,17 @@
     btn.disabled = true;
     btn.textContent = "⏳ Đang gợi ý...";
     try {
+      const styleOpt = $("imgStylePreset")?.selectedOptions?.[0];
+      const styleLabel = ($("imgStylePreset")?.value && styleOpt) ? styleOpt.textContent.trim() : "";
+      const rawSeed = $("imgPrompt").value.trim();
+      const combinedSeed = styleLabel
+        ? (rawSeed ? `${rawSeed} (Thể loại: ${styleLabel})` : `Ý tưởng theo thể loại: ${styleLabel}`)
+        : rawSeed;
       const res = await apiJson("/api/wizard/suggest-prompt", {
         method: "POST",
         body: JSON.stringify({
           kind: "image",
-          seed: $("imgPrompt").value.trim(),
+          seed: combinedSeed,
           aspectRatio: $("imgSize").value
         })
       });
@@ -727,11 +733,16 @@
     startProgress("img", "Đang gửi yêu cầu tạo ảnh tới Muse AI...", 12);
 
     try {
+      const basePrompt = $("imgPrompt").value.trim();
+      const styleAddon = $("imgStylePreset")?.value?.trim() || "";
+      const finalPrompt = styleAddon && !basePrompt.includes(styleAddon)
+        ? `${basePrompt}. Style: ${styleAddon}`
+        : basePrompt;
       const res = await apiJson("/api/images/generations", {
         method: "POST",
         body: JSON.stringify({
           model: "muse-image",
-          prompt: $("imgPrompt").value.trim(),
+          prompt: finalPrompt,
           aspect_ratio: $("imgSize").value,
           n: parseInt($("imgCount").value, 10),
           response_format: "url"
@@ -2643,6 +2654,16 @@
 
   // --- 6. Tài khoản & Proxy ---
   let cachedProxiesList = [];
+  let cachedAccountsList = [];
+
+  function escAccHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
 
   function formatRuntimeTs(sec) {
     if (!sec || Number(sec) <= 0) return "";
@@ -2688,6 +2709,7 @@
       }
 
       const list = data.accounts || (Array.isArray(data) ? data : []);
+      cachedAccountsList = list;
       if (!list.length) {
         $("accountsTableBody").innerHTML = `<tr><td colspan="7" class="empty-cell">Chưa có tài khoản Muse nào.</td></tr>`;
         return;
@@ -2698,6 +2720,7 @@
         const isEnabled = a.enabled !== false;
         const roleType = getAccountRoleType(a);
         const kaTime = formatRuntimeTs(a.last_keepalive_at);
+        const cookieMeta = a.cookies_masked || (a.cookie_count ? `${a.cookie_count} cookies` : "Chưa có cookie");
         const proxyOptions = `<option value="__AUTO__">⚡ Tự động (Proxy xịn nhất)</option>` +
           cachedProxiesList.map((p) =>
             `<option value="${p.id}" ${a.proxy_id === p.id ? "selected" : ""}>${p.proxy_masked} (${p.latency_ms || "--"} ms · ${p.status})</option>`
@@ -2707,7 +2730,8 @@
         return `
         <tr style="${isEnabled ? "" : "opacity:0.65;"}">
           <td>
-            <strong>${a.label || a.name || "Tài khoản #" + a.id}</strong>
+            <strong>${escAccHtml(a.label || a.name || "Tài khoản #" + a.id)}</strong>
+            <div class="muted" style="font-size:11px;font-family:var(--font-mono);max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escAccHtml(cookieMeta)}">🍪 ${escAccHtml(cookieMeta)}</div>
             ${data.offlineCache ? `<div class="muted" style="font-size:11px;">💾 Runtime cục bộ</div>` : ""}
           </td>
           <td>
@@ -2720,7 +2744,7 @@
           <td>
             <span class="badge ${statusCls}">${statusTxt}</span>
             ${kaTime ? `<div class="muted" style="font-size:11px;margin-top:2px;">KeepAlive: ${kaTime}</div>` : ""}
-            ${a.last_error ? `<div class="muted" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${String(a.last_error).replace(/"/g, "&quot;")}">${a.last_error}</div>` : ""}
+            ${a.last_error ? `<div class="muted" style="max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escAccHtml(a.last_error)}">${escAccHtml(a.last_error)}</div>` : ""}
           </td>
           <td>${weeklyPct}%</td>
           <td>${extraPct}%</td>
@@ -2731,6 +2755,7 @@
             </select>
           </td>
           <td class="btn-group">
+            <button class="btn btn-secondary btn-sm" type="button" onclick="window.__openEditAccount('${a.id}')">🍪 Sửa Cookie</button>
             <button class="btn ${isEnabled ? "btn-ghost" : "btn-primary"} btn-sm" type="button" onclick="window.__toggleAccountEnabled('${a.id}', ${!isEnabled}, this)">${isEnabled ? "⏸ Ngừng" : "▶ Kích hoạt"}</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="window.__accAction('${a.id}', 'test', this)">Kiểm tra</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="window.__accAction('${a.id}', 'keepalive', this)">KeepAlive</button>
@@ -2938,6 +2963,124 @@
     }
   });
 
+  let editAccOrigCookie = "";
+
+  function closeEditAccountModal() {
+    $("editAccountModal")?.classList.add("hidden");
+    editAccOrigCookie = "";
+  }
+
+  window.__openEditAccount = async (accId) => {
+    const acc = cachedAccountsList.find((x) => x.id === accId) || { id: accId };
+    editAccOrigCookie = "";
+    if ($("editAccId")) $("editAccId").value = accId;
+    if ($("editAccLabel")) $("editAccLabel").value = acc.label || acc.name || "";
+    if ($("editAccSubTitle")) $("editAccSubTitle").textContent = `ID: ${accId} · Dán Cookie Header mới từ muse.ai rồi bấm Lưu`;
+    if ($("editAccCookie")) $("editAccCookie").value = "";
+    if ($("editAccCookieMeta")) $("editAccCookieMeta").textContent = "⏳ Đang tải Cookie Header hiện tại...";
+    $("editAccountModal")?.classList.remove("hidden");
+    try {
+      const res = await apiJson(`/api/admin/accounts/${encodeURIComponent(accId)}/cookies`);
+      const ch = (res.cookie_header || "").trim();
+      if ($("editAccId")?.value === accId) {
+        editAccOrigCookie = ch;
+        if ($("editAccCookie")) $("editAccCookie").value = ch;
+        if ($("editAccLabel") && !($("editAccLabel").value.trim()) && res.label) {
+          $("editAccLabel").value = res.label;
+        }
+        const pairCnt = ch ? ch.split(";").filter((s) => s.includes("=")).length : 0;
+        if ($("editAccCookieMeta")) {
+          $("editAccCookieMeta").textContent = ch
+            ? `Đang có ${pairCnt} cookie (${res.offlineCache ? "Runtime cục bộ" : "Lõi Python"}) — dán đè chuỗi mới để thay thế.`
+            : "Chưa lấy được Cookie gốc từ bộ nhớ — hãy dán Cookie Header mới từ muse.ai.";
+        }
+      }
+    } catch (err) {
+      if ($("editAccCookieMeta")) {
+        $("editAccCookieMeta").textContent = "Không tải được cookie cũ (" + err.message + ") — bạn vẫn có thể dán Cookie Header mới.";
+      }
+    }
+  };
+
+  if ($("closeEditAccountModal")) $("closeEditAccountModal").addEventListener("click", closeEditAccountModal);
+  if ($("cancelEditAccountModal")) $("cancelEditAccountModal").addEventListener("click", closeEditAccountModal);
+  if ($("editAccountModal")) {
+    $("editAccountModal").addEventListener("click", (e) => {
+      if (e.target === $("editAccountModal")) closeEditAccountModal();
+    });
+  }
+  if ($("btnCopyEditCookie")) {
+    $("btnCopyEditCookie").addEventListener("click", async () => {
+      const val = $("editAccCookie")?.value || "";
+      if (!val.trim()) return toast("Chưa có Cookie Header để sao chép.", "warn");
+      try {
+        await navigator.clipboard.writeText(val);
+        toast("Đã sao chép Cookie Header!", "ok");
+      } catch (err) {
+        toast("Không sao chép được: " + err.message, "err");
+      }
+    });
+  }
+  if ($("editAccountForm")) {
+    $("editAccountForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const accId = $("editAccId")?.value.trim() || "";
+      if (!accId) return;
+      const label = $("editAccLabel")?.value.trim() || "";
+      const cookiesRaw = $("editAccCookie")?.value.trim() || "";
+      if (!label && !cookiesRaw) {
+        return toast("Vui lòng nhập Tên gợi nhớ hoặc Cookie Header mới.", "err");
+      }
+      const btn = $("btnSaveEditAccount");
+      const oldText = btn ? btn.textContent : "💾 Lưu Cookie Header";
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "⏳ Đang lưu Cookie...";
+      }
+      try {
+        const cookieChanged = Boolean(cookiesRaw && cookiesRaw !== editAccOrigCookie);
+        const body = {};
+        if (label) body.label = label;
+        if (cookieChanged) body.cookies_raw = cookiesRaw;
+        const patchRes = await apiJson(`/api/admin/accounts/${encodeURIComponent(accId)}`, {
+          method: "PATCH",
+          body: JSON.stringify(body)
+        });
+        if (patchRes?.skipped) {
+          throw new Error(patchRes.error || "Tài khoản đang trong quá trình reset");
+        }
+        let testMsg = "";
+        let testType = "ok";
+        if (cookieChanged && $("editAccTestAfter")?.checked && !patchRes?.offlineSaved) {
+          if (btn) btn.textContent = "⏳ Đang kiểm tra Cookie...";
+          const testRes = await apiJson(`/api/admin/accounts/${encodeURIComponent(accId)}/test`, {
+            method: "POST"
+          }).catch((err) => ({ ok: false, error: err.message }));
+          if (testRes?.ok) {
+            const vm = testRes.vm_state ? ` · VM: ${testRes.vm_state}` : "";
+            testMsg = ` (Kiểm tra sống OK${vm})`;
+          } else {
+            testType = "warn";
+            testMsg = ` (Đã lưu Cookie nhưng kiểm tra báo: ${testRes?.error || "expired"})`;
+          }
+        }
+        closeEditAccountModal();
+        toast(patchRes?.offlineSaved
+          ? "Đã lưu Cookie Header mới cục bộ — sẽ đồng bộ khi bật Lõi Python!"
+          : (cookieChanged ? `Đã cập nhật Cookie Header & lưu runtime${testMsg}` : "Đã cập nhật tên tài khoản!"),
+        testType);
+        refreshAllAccountDependents();
+      } catch (err) {
+        toast("Lỗi cập nhật Cookie Header: " + err.message, "err");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = oldText;
+        }
+      }
+    });
+  }
+
   async function loadProxies() {
     try {
       const data = await apiJson("/api/admin/proxies");
@@ -2948,7 +3091,10 @@
       }
       $("proxiesTableBody").innerHTML = list.map((p) => `
         <tr>
-          <td><code>${p.proxy_masked || p.url || p.proxy_url || ""}</code></td>
+          <td>
+            <code>${p.proxy_masked || p.url || p.proxy_url || ""}</code>
+            <span class="badge badge-ghost" style="font-size:10px;margin-left:4px;">${String(p.scheme || "http").toUpperCase()}</span>
+          </td>
           <td>${p.country || ""} ${p.ip || ""}</td>
           <td>${p.latency_ms != null ? p.latency_ms + " ms" : "--"}</td>
           <td>
@@ -3110,13 +3256,17 @@
         const addBtn = p.promoted
           ? `<button class="btn btn-ghost btn-sm" disabled>✓ Đã thêm</button>`
           : `<button class="btn btn-primary btn-sm" ${p.status !== "alive" ? "disabled" : ""} onclick="window.__promoteSingleFreeProxy('${p.proxyUrl}')">+ Thêm lên</button>`;
+        const errTip = p.lastError ? escAccHtml(p.lastError) : "";
         return `
           <tr>
             <td><code>${p.proxyUrl}</code>${newTag}</td>
             <td>${p.source || "--"}</td>
             <td>${p.country || "--"}</td>
             <td><strong>${latencyText}</strong></td>
-            <td><span class="badge ${badgeCls}">${statusLabel}</span></td>
+            <td>
+              <span class="badge ${badgeCls}" title="${errTip}">${statusLabel}</span>
+              ${p.status === "dead" && p.lastError ? `<div class="muted" style="font-size:11px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${errTip}">${errTip}</div>` : ""}
+            </td>
             <td class="btn-group">
               <button class="btn btn-ghost btn-sm" onclick="window.__checkSingleFreeProxy('${p.proxyUrl}')">⚡ Check</button>
               ${addBtn}
@@ -3177,6 +3327,57 @@
       btn.disabled = false;
     }
   });
+
+  if ($("btnFpLoadLocal")) {
+    $("btnFpLoadLocal").addEventListener("click", async () => {
+      const btn = $("btnFpLoadLocal");
+      const oldText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang nạp Local...";
+      const country = $("fpCountryFilter").value;
+      try {
+        const data = await apiJson("/api/free-proxies/load-local", {
+          method: "POST",
+          body: JSON.stringify({ country })
+        });
+        renderFreeProxies(data);
+        toast(data.message || "Đã nạp proxy từ Local!", data.ok ? "ok" : "warn");
+      } catch (err) {
+        toast("Lỗi load proxy local: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    });
+  }
+
+  if ($("fpLocalFileInput")) {
+    $("fpLocalFileInput").addEventListener("change", async (e) => {
+      const input = e.target;
+      const filesList = Array.from(input?.files || []);
+      if (!filesList.length) return;
+      const btn = $("btnFpLoadLocal");
+      if (btn) btn.disabled = true;
+      const country = $("fpCountryFilter").value;
+      try {
+        const filesPayload = await Promise.all(filesList.map(async (f) => ({
+          name: f.name,
+          content: await f.text()
+        })));
+        const data = await apiJson("/api/free-proxies/load-local", {
+          method: "POST",
+          body: JSON.stringify({ files: filesPayload, country, saveToLocal: true })
+        });
+        renderFreeProxies(data);
+        toast(data.message || `Đã nạp ${filesPayload.length} file proxy từ máy!`, data.ok ? "ok" : "warn");
+      } catch (err) {
+        toast("Lỗi đọc file proxy local: " + err.message, "err");
+      } finally {
+        if (input) input.value = "";
+        if (btn) btn.disabled = false;
+      }
+    });
+  }
 
   $("btnFpCheck").addEventListener("click", async () => {
     try {
