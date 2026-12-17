@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -26,6 +27,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -58,6 +60,15 @@ public final class ComicStudioService {
 
     private volatile CapabilityRouter capabilityRouter;
     private volatile Runnable onChangeCallback;
+    private volatile GoogleFlowAccountService googleAccounts;
+    private volatile GoogleVideoTaskService googleVideoTasks;
+    private volatile String geminiApiBaseUrl = "https://generativelanguage.googleapis.com";
+
+    void setGeminiApiBaseUrl(String baseUrl) {
+        if (baseUrl != null && !baseUrl.isBlank()) {
+            this.geminiApiBaseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
+        }
+    }
 
     private final Object projectLock = new Object();
     private final ExecutorService jobExecutor = Executors.newFixedThreadPool(16, r -> {
@@ -99,6 +110,13 @@ public final class ComicStudioService {
 
     public void setOnChangeCallback(Runnable cb) {
         this.onChangeCallback = cb;
+    }
+
+    public void setGoogleVideoServices(
+            GoogleFlowAccountService googleAccounts,
+            GoogleVideoTaskService googleVideoTasks) {
+        this.googleAccounts = googleAccounts;
+        this.googleVideoTasks = googleVideoTasks;
     }
 
     private void notifyChanged() {
@@ -338,17 +356,1502 @@ public final class ComicStudioService {
 
     // ==================== STEP 1: LLM COMIC SCRIPT ENGINE (comic-skill) ====================
 
+    public Map<String, Object> parseStoryUpload(Map<String, Object> body) throws IOException {
+        if (body == null) body = Map.of();
+        String fileName = LocalJson.getString(body, "fileName", "").trim();
+        String fileBase64 = LocalJson.getString(body, "fileBase64", "").trim();
+        String rawText = LocalJson.getString(body, "text", "");
+        String fallbackTitle = LocalJson.getString(body, "title", "").trim();
+        if (fallbackTitle.isEmpty() && !fileName.isEmpty()) {
+            int dot = fileName.lastIndexOf('.');
+            fallbackTitle = dot > 0 ? fileName.substring(0, dot) : fileName;
+        }
+        String extracted;
+        if (!fileBase64.isEmpty()) {
+            String b64 = fileBase64;
+            int comma = b64.indexOf(',');
+            if (b64.startsWith("data:") && comma > 0) {
+                b64 = b64.substring(comma + 1);
+            }
+            byte[] bytes = Base64.getDecoder().decode(b64.replaceAll("\\s+", ""));
+            extracted = ComicStoryParser.extractTextFromFile(fileName, bytes);
+        } else {
+            extracted = ComicStoryParser.normalizeText(rawText);
+        }
+        return ComicStoryParser.analyzeStoryText(extracted, fallbackTitle).toMap();
+    }
+
+    static String normalizeFidelityMode(String rawFidelity, String storyText) {
+        String f = rawFidelity != null ? rawFidelity.trim().toLowerCase(Locale.ROOT) : "";
+        if ("faithful".equals(f) || "strict".equals(f) || "adapt".equals(f)) return "faithful";
+        if ("idea".equals(f) || "creative".equals(f)) return "idea";
+        return ComicStoryParser.recommendedFidelity(storyText);
+    }
+
+    static int resolveRequestedPagesPerPart(Object rawPagesVal, String sourceText) {
+        if (rawPagesVal != null) {
+            String s = String.valueOf(rawPagesVal).trim().toLowerCase(Locale.ROOT);
+            if ("auto".equals(s) || "0".equals(s) || s.isEmpty()) {
+                return ComicStoryParser.estimatePagesForText(sourceText);
+            }
+            try {
+                int parsed = Integer.parseInt(s);
+                if (parsed <= 0) return ComicStoryParser.estimatePagesForText(sourceText);
+                return Math.max(ComicStoryParser.MIN_PAGES_PER_PART, Math.min(ComicStoryParser.MAX_PAGES_PER_PART, parsed));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return ComicStoryParser.estimatePagesForText(sourceText);
+    }
+
+    static String buildFidelityDirective(String fidelity, String language) {
+        if ("faithful".equalsIgnoreCase(fidelity)) {
+            return """
+                    CHẾ ĐỘ BÁM SÁT 100%% NGUYÊN TÁC (BẮT BUỘC TUYỆT ĐỐI):
+                    - Chuyển thể TRỌN VẸN từ câu đầu đến câu cuối đoạn nguyên tác được giao, KHÔNG tóm tắt gộp bỏ cảnh, KHÔNG nhảy cóc tình tiết, KHÔNG tự bịa thêm cốt truyện lệch nguyên tác.
+                    - GIỮ NGUYÊN toàn bộ câu thoại, độc thoại nội tâm, thông báo hệ thống, tên nhân vật, địa danh, chiêu thức/cảnh giới và chất hài/cảm xúc của bản gốc bằng tiếng %s chuẩn dấu.
+                    - Nếu câu thoại/độc thoại gốc dài (> 12 từ), KHÔNG được cắt xén làm mất ý — hãy TÁCH MƯỢT thành 2 bóng thoại liên tiếp trong cùng khung hoặc tách sang 2 khung (panel) liền kề để giữ đủ 100%% chữ gốc mà mỗi bóng vẫn gọn dễ đọc trên điện thoại!
+                    """.formatted(language);
+        }
+        return """
+                CHẾ ĐỘ SÁNG TẠO TỪ Ý TƯỞNG:
+                - Phát triển cốt truyện mạch lạc, giàu hình ảnh và kịch tính từ ý tưởng nguồn; mỗi bóng thoại ≤ 12 từ đọc to rõ trên điện thoại, tối đa 3 bóng thoại/panel.
+                """;
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> startScriptJob(Map<String, Object> req) throws Exception {
+        if (req == null) req = Map.of();
+        String mode = LocalJson.getString(req, "mode", "idea").trim();
+        String existingProjectId = sanitizeProjectId(LocalJson.getString(req, "projectId", ""));
+        String title = LocalJson.getString(req, "title", "Truyện tranh mới").trim();
+        String storyInput = ComicStoryParser.normalizeText(LocalJson.getString(req, "storyInput", ""));
+        String visualStyle = LocalJson.getString(req, "visualStyle",
+                "Modern Vietnamese manhwa/webtoon color art, clean linework, expressive faces, soft cel shading, NOT photorealistic").trim();
+        String language = LocalJson.getString(req, "language", "Vietnamese").trim();
+        String aspectRatio = LocalJson.getString(req, "aspectRatio", "9:16").trim();
+        String preferredAcc = LocalJson.getString(req, "account_id", "").trim();
+        String preferredProxy = LocalJson.getString(req, "proxy_id", "").trim();
+        String chapterMode = LocalJson.getString(req, "chapterMode", "per_part").trim().toLowerCase(Locale.ROOT);
+        Object rawPagesPerPart = req.get("pagesPerPart");
+
+        Map<String, Object> baseComic = null;
+        if ("continue_part".equals(mode) && !existingProjectId.isEmpty()
+                && Files.isRegularFile(comicsRoot.resolve(existingProjectId).resolve("comic.json"))) {
+            baseComic = readJsonObject(comicsRoot.resolve(existingProjectId).resolve("comic.json"));
+            if (title.isBlank() || "Truyện tranh mới".equals(title)) {
+                title = LocalJson.getString(baseComic, "title", title);
+            }
+            if (visualStyle.isBlank()) visualStyle = LocalJson.getString(baseComic, "visualStyle", "");
+        }
+
+        // Thu thap cac phan can sinh (tu danh sach chuong user chon HOAC tu storyInput + partCount)
+        List<Map<String, Object>> plannedParts = new ArrayList<>();
+        int startPartNum = ("continue_part".equals(mode) && baseComic != null)
+                ? detectNextPartNumber(baseComic)
+                : 1;
+
+        List<Map<String, Object>> selectedChapters = new ArrayList<>();
+        if (req.get("selectedChapters") instanceof List<?> rawChs) {
+            for (Object o : rawChs) {
+                if (!(o instanceof Map<?, ?> cmRaw)) continue;
+                Map<String, Object> cm = (Map<String, Object>) cmRaw;
+                String chContent = ComicStoryParser.normalizeText(LocalJson.getString(cm, "content", ""));
+                if (chContent.isEmpty()) continue;
+                String chTitle = LocalJson.getString(cm, "title", "").trim();
+                selectedChapters.add(Map.of("title", chTitle, "content", chContent));
+            }
+        }
+
+        String combinedStoryForBible = storyInput;
+        if (!selectedChapters.isEmpty()) {
+            StringBuilder fullSb = new StringBuilder();
+            for (Map<String, Object> ch : selectedChapters) {
+                if (fullSb.length() > 0) fullSb.append("\n\n");
+                String ct = LocalJson.getString(ch, "title", "");
+                if (!ct.isEmpty()) fullSb.append(ct).append("\n");
+                fullSb.append(LocalJson.getString(ch, "content", ""));
+            }
+            combinedStoryForBible = fullSb.toString();
+            if ("merge_one".equals(chapterMode)) {
+                int targetPages = resolveRequestedPagesPerPart(rawPagesPerPart, combinedStoryForBible);
+                String pTitle = LocalJson.getString(req, "partTitle", "").trim();
+                if (pTitle.isEmpty()) pTitle = LocalJson.getString(selectedChapters.get(0), "title", "Phần " + startPartNum);
+                plannedParts.add(Map.of(
+                        "part", startPartNum,
+                        "partTitle", pTitle,
+                        "sourceText", combinedStoryForBible,
+                        "targetPages", targetPages
+                ));
+            } else {
+                for (int i = 0; i < selectedChapters.size(); i++) {
+                    Map<String, Object> ch = selectedChapters.get(i);
+                    int pNum = startPartNum + i;
+                    String chText = LocalJson.getString(ch, "content", "");
+                    String chTitle = LocalJson.getString(ch, "title", "Phần " + pNum);
+                    if (chTitle.isBlank()) chTitle = "Phần " + pNum;
+                    int targetPages = resolveRequestedPagesPerPart(rawPagesPerPart, chText);
+                    plannedParts.add(Map.of(
+                            "part", pNum,
+                            "partTitle", chTitle,
+                            "sourceText", chText,
+                            "targetPages", targetPages
+                    ));
+                }
+            }
+        } else {
+            if (storyInput.isEmpty()) {
+                throw new IllegalArgumentException("Vui lòng nhập ý tưởng, dán chương truyện hoặc tải file .txt/.md/.docx trước.");
+            }
+            int partCount = "continue_part".equals(mode)
+                    ? 1
+                    : Math.max(1, Math.min(getInt(req, "partCount", 1), 6));
+            String reqPartTitle = LocalJson.getString(req, "partTitle", "").trim();
+            if (partCount == 1) {
+                int targetPages = resolveRequestedPagesPerPart(rawPagesPerPart, storyInput);
+                plannedParts.add(Map.of(
+                        "part", startPartNum,
+                        "partTitle", reqPartTitle.isEmpty() ? ("Phần " + startPartNum) : reqPartTitle,
+                        "sourceText", storyInput,
+                        "targetPages", targetPages
+                ));
+            } else {
+                int totalPagesAll = isAutoPagesSpec(rawPagesPerPart)
+                        ? Math.max(partCount * 4, Math.min(partCount * ComicStoryParser.MAX_PAGES_PER_PART, ComicStoryParser.estimatePagesForText(storyInput)))
+                        : partCount * resolveRequestedPagesPerPart(rawPagesPerPart, storyInput);
+                int perPartBase = Math.max(ComicStoryParser.MIN_PAGES_PER_PART, Math.min(ComicStoryParser.MAX_PAGES_PER_PART, totalPagesAll / partCount));
+                List<ComicStoryParser.TextChunk> partSlices = ComicStoryParser.sliceTextIntoChunks(storyInput, partCount * perPartBase, perPartBase);
+                for (int i = 0; i < partSlices.size(); i++) {
+                    int pNum = startPartNum + i;
+                    String slice = partSlices.get(i).sourceSlice();
+                    int pPages = isAutoPagesSpec(rawPagesPerPart)
+                            ? ComicStoryParser.estimatePagesForText(slice)
+                            : perPartBase;
+                    plannedParts.add(Map.of(
+                            "part", pNum,
+                            "partTitle", "Phần " + pNum,
+                            "sourceText", slice,
+                            "targetPages", pPages
+                    ));
+                }
+            }
+        }
+
+        String fidelity = normalizeFidelityMode(LocalJson.getString(req, "fidelity", ""), combinedStoryForBible);
+
+        // Chia moi Phan thanh cac lo <= 6 trang can doi
+        List<Map<String, Object>> planChunks = new ArrayList<>();
+        int totalPlannedPages = 0;
+        for (Map<String, Object> pp : plannedParts) {
+            int pNum = getInt(pp, "part", 1);
+            String pTitle = LocalJson.getString(pp, "partTitle", "Phần " + pNum);
+            String pSource = LocalJson.getString(pp, "sourceText", "");
+            int pTargetPages = Math.max(ComicStoryParser.MIN_PAGES_PER_PART, Math.min(ComicStoryParser.MAX_PAGES_PER_PART, getInt(pp, "targetPages", 8)));
+            totalPlannedPages += pTargetPages;
+            List<ComicStoryParser.TextChunk> sliced = ComicStoryParser.sliceTextIntoChunks(
+                    pSource, pTargetPages, ComicStoryParser.DEFAULT_MAX_PAGES_PER_CHUNK);
+            for (int c = 0; c < sliced.size(); c++) {
+                ComicStoryParser.TextChunk tc = sliced.get(c);
+                Map<String, Object> cm = new LinkedHashMap<>();
+                cm.put("chunkId", "p" + pNum + "_c" + (c + 1));
+                cm.put("part", pNum);
+                cm.put("partTitle", pTitle);
+                cm.put("partTotalPages", pTargetPages);
+                cm.put("chunkIndexInPart", c + 1);
+                cm.put("chunksInPart", sliced.size());
+                cm.put("startPage", tc.startPage());
+                cm.put("endPage", tc.endPage());
+                cm.put("pageCount", tc.pageCount());
+                cm.put("sourceSlice", tc.sourceSlice());
+                cm.put("status", "pending");
+                cm.put("error", "");
+                cm.put("accountUsed", "");
+                planChunks.add(cm);
+            }
+        }
+
+        List<String> selectedTags = new ArrayList<>();
+        if (req.get("selectedVaultTags") instanceof List<?> list) {
+            for (Object o : list) {
+                String s = String.valueOf(o).trim();
+                if (!s.isEmpty()) selectedTags.add(s);
+            }
+        }
+        List<Object> styleSituations = new ArrayList<>();
+        if (req.get("styleSituations") instanceof List<?> sits) {
+            styleSituations.addAll(sits);
+        }
+
+        // Neu chi co 1 Phan, < 10 trang va user goi generateScript dong bo thi van dung duoc,
+        // nhung startScriptJob luon chay nen Async de co thanh tien do, failover TK va checkpoint!
+        String targetPid = ("continue_part".equals(mode) && !existingProjectId.isEmpty())
+                ? existingProjectId
+                : (slugKey(title, "comic") + "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 6));
+
+        boolean defaultPause = !"continue_part".equals(mode);
+        boolean pauseAfterBible = req.containsKey("pauseAfterBible")
+                ? Boolean.parseBoolean(String.valueOf(req.get("pauseAfterBible")))
+                : defaultPause;
+
+        Map<String, Object> scriptPlan = new LinkedHashMap<>();
+        scriptPlan.put("status", "running");
+        scriptPlan.put("mode", mode);
+        scriptPlan.put("fidelity", fidelity);
+        scriptPlan.put("bibleDone", false);
+        scriptPlan.put("pauseAfterBible", pauseAfterBible);
+        scriptPlan.put("bibleApproved", !pauseAfterBible);
+        scriptPlan.put("bibleEngineUsed", "");
+        scriptPlan.put("totalPages", totalPlannedPages);
+        scriptPlan.put("totalChunks", planChunks.size());
+        scriptPlan.put("doneChunks", 0);
+        scriptPlan.put("failedChunks", 0);
+        scriptPlan.put("language", language);
+        scriptPlan.put("aspectRatio", aspectRatio);
+        scriptPlan.put("visualStyle", visualStyle);
+        scriptPlan.put("title", title);
+        scriptPlan.put("storyInput", combinedStoryForBible);
+        scriptPlan.put("basePartNum", startPartNum);
+        scriptPlan.put("selectedVaultTags", selectedTags);
+        scriptPlan.put("styleSituations", styleSituations);
+        scriptPlan.put("chunks", planChunks);
+        scriptPlan.put("updatedAt", System.currentTimeMillis());
+
+        // Tao hoac cap nhat scaffold comic.json ngay lap tuc
+        Map<String, Object> scaffold = (baseComic != null) ? new LinkedHashMap<>(baseComic) : new LinkedHashMap<>();
+        if (baseComic == null) {
+            scaffold.put("title", title);
+            scaffold.put("language", language);
+            scaffold.put("aspectRatio", aspectRatio);
+            scaffold.put("visualStyle", visualStyle);
+            scaffold.put("storyInput", combinedStoryForBible);
+            scaffold.put("anchor", "1-01");
+            scaffold.put("beats", new ArrayList<>());
+            scaffold.put("characters", new LinkedHashMap<>());
+            scaffold.put("locations", new LinkedHashMap<>());
+            scaffold.put("props", new LinkedHashMap<>());
+            scaffold.put("parts", new LinkedHashMap<>());
+            scaffold.put("pages", new ArrayList<>());
+        }
+        scaffold.put("fidelity", fidelity);
+        scaffold.put("scriptPlan", scriptPlan);
+        saveProject(targetPid, scaffold);
+
+        return launchScriptJobForProject(targetPid, "script", preferredAcc, preferredProxy);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> resumeScriptJob(String projectId, Map<String, Object> req) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        Map<String, Object> comic = readJsonObject(comicFile);
+        if (!(comic.get("scriptPlan") instanceof Map<?, ?> spRaw)) {
+            throw new IllegalStateException("Dự án này không có kế hoạch sinh kịch bản chia lô (scriptPlan) để viết tiếp.");
+        }
+        Map<String, Object> sp = new LinkedHashMap<>((Map<String, Object>) spRaw);
+        boolean bibleDone = Boolean.TRUE.equals(sp.get("bibleDone"));
+        List<Map<String, Object>> chunks = new ArrayList<>();
+        int pendingOrFailed = 0;
+        if (sp.get("chunks") instanceof List<?> rawChunks) {
+            for (Object o : rawChunks) {
+                if (o instanceof Map<?, ?> cm) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) cm);
+                    if (!"done".equals(LocalJson.getString(copy, "status", ""))) {
+                        pendingOrFailed++;
+                    }
+                    chunks.add(copy);
+                }
+            }
+        }
+        sp.put("bibleApproved", true);
+        if (bibleDone && pendingOrFailed == 0) {
+            sp.put("status", "completed");
+            persistScriptPlanCheckpoint(dir, comic, sp, chunks);
+            return Map.of("ok", true, "alreadyComplete", true, "projectId", projectId, "project", getProject(projectId));
+        }
+        sp.put("status", "running");
+        persistScriptPlanCheckpoint(dir, comic, sp, chunks);
+        String accId = req != null ? LocalJson.getString(req, "account_id", "").trim() : "";
+        String prxId = req != null ? LocalJson.getString(req, "proxy_id", "").trim() : "";
+        return launchScriptJobForProject(projectId, "script_resume", accId, prxId);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> updateStoryBible(String projectId, Map<String, Object> body) throws IOException {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        if (body == null) body = Map.of();
+        Map<String, Object> comic;
+        synchronized (projectLock) {
+            comic = readJsonObject(comicFile);
+        }
+        if (body.get("title") instanceof String t && !t.isBlank()) {
+            comic.put("title", t.trim());
+        }
+        if (body.get("visualStyle") instanceof String vs && !vs.isBlank()) {
+            comic.put("visualStyle", vs.trim());
+        }
+        if (body.get("characters") instanceof Map<?, ?> rawChars) {
+            Map<String, Object> prevChars = comic.get("characters") instanceof Map<?, ?> pm
+                    ? (Map<String, Object>) pm : Map.of();
+            Map<String, Object> nextChars = new LinkedHashMap<>();
+            for (var e : rawChars.entrySet()) {
+                String k = slugKey(String.valueOf(e.getKey()), "char");
+                if (!(e.getValue() instanceof Map<?, ?> cmRaw)) continue;
+                Map<String, Object> cm = new LinkedHashMap<>((Map<String, Object>) cmRaw);
+                if (prevChars.get(k) instanceof Map<?, ?> oldC) {
+                    if (!cm.containsKey("vaultTag") && oldC.get("vaultTag") != null) cm.put("vaultTag", oldC.get("vaultTag"));
+                    if (!cm.containsKey("part") && oldC.get("part") != null) cm.put("part", oldC.get("part"));
+                    if (!cm.containsKey("category") && oldC.get("category") != null) cm.put("category", oldC.get("category"));
+                }
+                Map<String, Object> looks = new LinkedHashMap<>();
+                if (cm.get("looks") instanceof Map<?, ?> lkMap) {
+                    for (var le : lkMap.entrySet()) {
+                        String lk = slugKey(String.valueOf(le.getKey()), "default");
+                        String desc = le.getValue() != null ? String.valueOf(le.getValue()).trim() : "";
+                        if (!lk.isEmpty()) looks.put(lk, desc);
+                    }
+                }
+                if (looks.isEmpty()) looks.put("default", "OUTFIT: signature outfit");
+                cm.put("looks", looks);
+                if (LocalJson.getString(cm, "name", "").isBlank()) cm.put("name", k);
+                nextChars.put(k, cm);
+            }
+            comic.put("characters", nextChars);
+        }
+        if (body.get("locations") instanceof Map<?, ?> rawLocs) {
+            Map<String, Object> prevLocs = comic.get("locations") instanceof Map<?, ?> pm
+                    ? (Map<String, Object>) pm : Map.of();
+            Map<String, Object> nextLocs = new LinkedHashMap<>();
+            for (var e : rawLocs.entrySet()) {
+                String k = slugKey(String.valueOf(e.getKey()), "loc");
+                if (!(e.getValue() instanceof Map<?, ?> lmRaw)) continue;
+                Map<String, Object> lm = new LinkedHashMap<>((Map<String, Object>) lmRaw);
+                if (prevLocs.get(k) instanceof Map<?, ?> oldL) {
+                    if (!lm.containsKey("part") && oldL.get("part") != null) lm.put("part", oldL.get("part"));
+                    if (!lm.containsKey("category") && oldL.get("category") != null) lm.put("category", oldL.get("category"));
+                }
+                if (LocalJson.getString(lm, "name", "").isBlank()) lm.put("name", k);
+                nextLocs.put(k, lm);
+            }
+            comic.put("locations", nextLocs);
+        }
+        if (body.get("props") instanceof Map<?, ?> rawProps) {
+            Map<String, Object> prevProps = comic.get("props") instanceof Map<?, ?> pm
+                    ? (Map<String, Object>) pm : Map.of();
+            Map<String, Object> nextProps = new LinkedHashMap<>();
+            for (var e : rawProps.entrySet()) {
+                String k = slugKey(String.valueOf(e.getKey()), "prop");
+                if (!(e.getValue() instanceof Map<?, ?> pmRaw)) continue;
+                Map<String, Object> pm = new LinkedHashMap<>((Map<String, Object>) pmRaw);
+                if (prevProps.get(k) instanceof Map<?, ?> oldP) {
+                    if (!pm.containsKey("part") && oldP.get("part") != null) pm.put("part", oldP.get("part"));
+                    if (!pm.containsKey("category") && oldP.get("category") != null) pm.put("category", oldP.get("category"));
+                }
+                if (LocalJson.getString(pm, "name", "").isBlank()) pm.put("name", k);
+                nextProps.put(k, pm);
+            }
+            comic.put("props", nextProps);
+        }
+        saveProject(projectId, comic);
+        notifyChanged();
+        return Map.of("ok", true, "projectId", projectId, "project", getProject(projectId));
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> redoScriptChunk(String projectId, Map<String, Object> req) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        if (req == null) req = Map.of();
+        String chunkId = LocalJson.getString(req, "chunkId", "").trim();
+        String note = LocalJson.getString(req, "note", "").trim();
+        if (chunkId.isEmpty()) {
+            throw new IllegalArgumentException("Thiếu mã lô (chunkId) cần viết lại.");
+        }
+        Map<String, Object> comic;
+        synchronized (projectLock) {
+            comic = readJsonObject(comicFile);
+        }
+        if (!(comic.get("scriptPlan") instanceof Map<?, ?> spRaw)) {
+            throw new IllegalStateException("Dự án này không có scriptPlan chia lô để chạy lại.");
+        }
+        Map<String, Object> plan = new LinkedHashMap<>((Map<String, Object>) spRaw);
+        List<Map<String, Object>> chunks = new ArrayList<>();
+        boolean matched = false;
+        if (plan.get("chunks") instanceof List<?> rawChunks) {
+            for (Object o : rawChunks) {
+                if (!(o instanceof Map<?, ?> cmRaw)) continue;
+                Map<String, Object> cm = new LinkedHashMap<>((Map<String, Object>) cmRaw);
+                if (chunkId.equals(LocalJson.getString(cm, "chunkId", ""))) {
+                    cm.put("status", "pending");
+                    cm.put("error", "");
+                    cm.put("redoNote", note);
+                    matched = true;
+                }
+                chunks.add(cm);
+            }
+        }
+        if (!matched) {
+            throw new IllegalArgumentException("Không tìm thấy lô kịch bản: " + chunkId);
+        }
+        plan.put("bibleApproved", true);
+        plan.put("status", "running");
+        persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+        String accId = LocalJson.getString(req, "account_id", "").trim();
+        String prxId = LocalJson.getString(req, "proxy_id", "").trim();
+        return launchScriptJobForProject(projectId, "script_redo_chunk", accId, prxId);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rewriteScriptPage(String projectId, Map<String, Object> req) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        if (req == null) req = Map.of();
+        String pageId = LocalJson.getString(req, "pageId", "").trim();
+        String instruction = LocalJson.getString(req, "instruction", "").trim();
+        if (pageId.isEmpty()) {
+            throw new IllegalArgumentException("Thiếu pageId cần AI sửa.");
+        }
+        if (instruction.isEmpty()) {
+            instruction = "Cải thiện bố cục khung, giữ sát lời thoại nguyên tác, chia bóng thoại ngắn dễ đọc và khớp Story Bible.";
+        }
+        String accId = LocalJson.getString(req, "account_id", "").trim();
+        String prxId = LocalJson.getString(req, "proxy_id", "").trim();
+
+        Map<String, Object> comic;
+        synchronized (projectLock) {
+            comic = readJsonObject(comicFile);
+        }
+        List<Map<String, Object>> pages = new ArrayList<>();
+        int targetIdx = -1;
+        if (comic.get("pages") instanceof List<?> rawPages) {
+            for (int i = 0; i < rawPages.size(); i++) {
+                Object o = rawPages.get(i);
+                if (o instanceof Map<?, ?> pm) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) pm);
+                    if (pageId.equals(LocalJson.getString(copy, "id", ""))) targetIdx = pages.size();
+                    pages.add(copy);
+                }
+            }
+        }
+        if (targetIdx < 0) {
+            throw new IllegalArgumentException("Không tìm thấy trang: " + pageId);
+        }
+
+        Map<String, Object> oldPage = new LinkedHashMap<>(pages.get(targetIdx));
+        boolean isCover = "cover".equals(pageId);
+        int partNum = isCover ? 1 : getInt(oldPage, "part", 1);
+        int pageNum = parsePageNumberFromId(pageId);
+        String language = LocalJson.getString(comic, "language", "Vietnamese");
+        String aspectRatio = LocalJson.getString(comic, "aspectRatio", "9:16");
+        String visualStyle = LocalJson.getString(comic, "visualStyle", "");
+        String fidelity = normalizeFidelityMode(LocalJson.getString(comic, "fidelity", ""), LocalJson.getString(comic, "storyInput", ""));
+
+        // Tim doan nguyen tac cua lo tuong ung neu co scriptPlan
+        String matchingSourceSlice = "";
+        if (comic.get("scriptPlan") instanceof Map<?, ?> sp && sp.get("chunks") instanceof List<?> rawChunks) {
+            for (Object o : rawChunks) {
+                if (!(o instanceof Map<?, ?> cmRaw)) continue;
+                Map<String, Object> cm = (Map<String, Object>) cmRaw;
+                if (getInt(cm, "part", 1) == partNum) {
+                    int sPg = getInt(cm, "startPage", 1);
+                    int ePg = getInt(cm, "endPage", 99);
+                    if (isCover || (pageNum >= sPg && pageNum <= ePg)) {
+                        matchingSourceSlice = LocalJson.getString(cm, "sourceSlice", "");
+                        break;
+                    }
+                }
+            }
+        }
+        if (matchingSourceSlice.isEmpty()) {
+            matchingSourceSlice = buildCompactBibleExcerpt(LocalJson.getString(comic, "storyInput", ""), 4000);
+        }
+
+        String sysPrompt;
+        if (isCover) {
+            sysPrompt = """
+                    Bạn là Đạo diễn Kịch bản Truyện Tranh chuyên nghiệp chuẩn comic-skill.
+                    Nhiệm vụ: VIẾT LẠI duy nhất Trang Bìa ("cover") theo yêu cầu chỉnh sửa, giữ đúng Story Bible khóa cứng.
+                    Trả về DUY NHẤT JSON hợp lệ (không giải thích, không markdown):
+                    {
+                      "id": "cover",
+                      "refs": ["char_key@look", "loc_key"],
+                      "p": "A comic BOOK COVER, vertical %s. ... Big bold title lettering: \\"TÊN TRUYỆN\\" ..."
+                    }
+                    """.formatted(aspectRatio);
+        } else {
+            sysPrompt = """
+                    Bạn là Đạo diễn & Họa sĩ Kịch bản Truyện Tranh chuyên nghiệp chuẩn comic-skill.
+                    Nhiệm vụ: VIẾT LẠI duy nhất 1 trang truyện ID "%s" (Phần %d) theo yêu cầu chỉnh sửa.
+                    Trả về DUY NHẤT JSON hợp lệ (không giải thích, không markdown):
+                    {
+                      "id": "%s",
+                      "part": %d,
+                      "layout": "1-2",
+                      "refs": ["char_key@look", "loc_key"],
+                      "panels": [
+                        "English camera/action/expression description. Speech bubble: \\"Thoại %s chuẩn dấu\\"",
+                        "English visual description...",
+                        "English visual description..."
+                      ]
+                    }
+                    QUY TẮC BẮT BUỘC:
+                    1. Số phần tử trong `panels` PHẢI KHỚP layout: splash=1; 1-1-1/1-2/2-1/big-2/2-big/1-big-1/tall+2=3; 2x2/1-2-big=4.
+                    2. Mô tả góc máy/hành động viết bằng TIẾNG ANH; chữ thoại trong dấu ngoặc kép "..." viết bằng %s chuẩn dấu.
+                    3. Dùng ĐÚNG key nhân vật/bối cảnh/đạo cụ trong Story Bible (tối đa 5 refs).
+                    """.formatted(pageId, partNum, pageId, partNum, language, language);
+        }
+
+        StringBuilder userPrompt = new StringBuilder();
+        userPrompt.append("Truyện: \"").append(LocalJson.getString(comic, "title", "")).append("\" · visualStyle: ").append(visualStyle).append("\n\n");
+        userPrompt.append(buildFidelityDirective(fidelity, language)).append("\n");
+        userPrompt.append("STORY BIBLE KHÓA CỨNG:\n").append(LocalJson.stringify(Map.of(
+                "characters", comic.getOrDefault("characters", Map.of()),
+                "locations", comic.getOrDefault("locations", Map.of()),
+                "props", comic.getOrDefault("props", Map.of())
+        ))).append("\n\n");
+        if (!isCover && targetIdx > 0 && !"cover".equals(LocalJson.getString(pages.get(targetIdx - 1), "id", ""))) {
+            userPrompt.append("TRANG NGAY TRƯỚC (để nối mạch):\n").append(LocalJson.stringify(pages.get(targetIdx - 1))).append("\n\n");
+        }
+        if (!isCover && targetIdx + 1 < pages.size()) {
+            userPrompt.append("TRANG NGAY SAU (để khớp nhịp chuyển sang):\n").append(LocalJson.stringify(pages.get(targetIdx + 1))).append("\n\n");
+        }
+        userPrompt.append("TRANG HIỆN TẠI CẦN SỬA:\n").append(LocalJson.stringify(oldPage)).append("\n\n");
+        if (!matchingSourceSlice.isBlank()) {
+            userPrompt.append("ĐOẠN NGUYÊN TÁC THAM CHIẾU:\n").append(matchingSourceSlice).append("\n\n");
+        }
+        userPrompt.append("YÊU CẦU CHỈNH SỬA TỪ ĐẠO DIỄN (ƯU TIÊN CAO NHẤT):\n").append(instruction).append("\n");
+
+        ChatJsonResult res = callScriptLlmJsonWithDualEngine(
+                sysPrompt, userPrompt.toString(), "faithful".equals(fidelity) ? 0.5 : 0.65,
+                accId, prxId, null, "AI sửa trang " + pageId);
+        Map<String, Object> rewritten = new LinkedHashMap<>(res.json());
+        if (rewritten.get("page") instanceof Map<?, ?> nested) {
+            rewritten = new LinkedHashMap<>((Map<String, Object>) nested);
+        }
+        rewritten.put("id", pageId);
+        if (!isCover) {
+            rewritten.put("part", partNum);
+            if (!(rewritten.get("panels") instanceof List<?> ps) || ps.isEmpty()) {
+                throw new IllegalStateException("AI không trả về mảng `panels` hợp lệ cho trang " + pageId);
+            }
+        } else if (LocalJson.getString(rewritten, "p", "").isBlank()) {
+            throw new IllegalStateException("AI không trả về mô tả bìa `p` hợp lệ.");
+        }
+        pages.set(targetIdx, rewritten);
+        comic.put("pages", pages);
+        saveProject(projectId, comic);
+        notifyChanged();
+
+        Map<String, Object> refreshed = getProject(projectId);
+        Map<String, Object> savedPage = rewritten;
+        if (refreshed.get("comic") instanceof Map<?, ?> rc && rc.get("pages") instanceof List<?> rps) {
+            for (Object o : rps) {
+                if (o instanceof Map<?, ?> pm && pageId.equals(LocalJson.getString((Map<String, Object>) pm, "id", ""))) {
+                    savedPage = (Map<String, Object>) pm;
+                    break;
+                }
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("pageId", pageId);
+        out.put("engineUsed", res.accountLabel());
+        out.put("previousPage", oldPage);
+        out.put("page", savedPage);
+        out.put("project", refreshed);
+        return out;
+    }
+
+    private Map<String, Object> launchScriptJobForProject(
+            String projectId, String action, String accId, String prxId) throws IOException {
+        String existingId = activeJobByProject.get(projectId);
+        if (existingId != null && jobs.containsKey(existingId)) {
+            ComicJob cur = jobs.get(existingId);
+            if ("queued".equals(cur.status) || "running".equals(cur.status)) {
+                return Map.of("ok", true, "alreadyRunning", true, "projectId", projectId, "job", cur.toMap());
+            }
+        }
+        Path dir = resolveProjectDir(projectId);
+        ComicJob job = new ComicJob(projectId, action);
+        job.proxyId = prxId != null ? prxId : "";
+        jobs.put(job.id, job);
+        activeJobByProject.put(projectId, job.id);
+
+        jobExecutor.submit(() -> runChunkedScriptJob(job, dir, accId != null ? accId : "", prxId != null ? prxId : ""));
+        return Map.of("ok", true, "projectId", projectId, "job", job.toMap());
+    }
+
+    private static boolean isAutoPagesSpec(Object raw) {
+        if (raw == null) return true;
+        String s = String.valueOf(raw).trim().toLowerCase(Locale.ROOT);
+        return s.isEmpty() || "auto".equals(s) || "0".equals(s);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void runChunkedScriptJob(ComicJob job, Path dir, String preferredAcc, String preferredProxy) {
+        job.status = "running";
+        notifyChanged();
+        try {
+            Map<String, Object> comic;
+            synchronized (projectLock) {
+                comic = readJsonObject(dir.resolve("comic.json"));
+            }
+            Map<String, Object> plan = comic.get("scriptPlan") instanceof Map<?, ?> spRaw
+                    ? new LinkedHashMap<>((Map<String, Object>) spRaw)
+                    : null;
+            if (plan == null) {
+                throw new IllegalStateException("Không tìm thấy scriptPlan trong comic.json.");
+            }
+            List<Map<String, Object>> chunks = new ArrayList<>();
+            if (plan.get("chunks") instanceof List<?> rawChunks) {
+                for (Object o : rawChunks) {
+                    if (o instanceof Map<?, ?> cm) chunks.add(new LinkedHashMap<>((Map<String, Object>) cm));
+                }
+            }
+            boolean bibleDone = Boolean.TRUE.equals(plan.get("bibleDone"));
+            String mode = LocalJson.getString(plan, "mode", "idea");
+            String fidelity = LocalJson.getString(plan, "fidelity", "faithful");
+            String language = LocalJson.getString(plan, "language", "Vietnamese");
+            String aspectRatio = LocalJson.getString(plan, "aspectRatio", "9:16");
+            String visualStyle = LocalJson.getString(plan, "visualStyle", "");
+            String title = LocalJson.getString(plan, "title", LocalJson.getString(comic, "title", "Truyện mới"));
+            String fullStory = LocalJson.getString(plan, "storyInput", LocalJson.getString(comic, "storyInput", ""));
+            int basePartNum = getInt(plan, "basePartNum", 1);
+
+            List<String> selectedTags = new ArrayList<>();
+            if (plan.get("selectedVaultTags") instanceof List<?> tl) {
+                for (Object o : tl) selectedTags.add(String.valueOf(o));
+            }
+            List<Map<String, Object>> vaultChars = characterVault != null ? characterVault.findByTags(selectedTags) : List.of();
+            Map<String, Map<String, Object>> vaultByCleanKey = new LinkedHashMap<>();
+            StringBuilder vaultContext = new StringBuilder();
+            for (Map<String, Object> vc : vaultChars) {
+                String tag = LocalJson.getString(vc, "tag", "");
+                String cleanKey = slugKey(tag, "char");
+                vaultByCleanKey.put(cleanKey, vc);
+                vaultContext.append("- key=\"").append(cleanKey).append("\" (tag gốc ").append(tag).append("), tên=\"")
+                        .append(LocalJson.getString(vc, "name", "")).append("\", mô tả: ")
+                        .append(LocalJson.getString(vc, "description", "")).append("\n");
+            }
+            StringBuilder sitHints = new StringBuilder();
+            if (plan.get("styleSituations") instanceof List<?> sits && !sits.isEmpty()) {
+                for (Object s : sits) {
+                    if (s instanceof Map<?, ?> sm) {
+                        String lbl = LocalJson.getString((Map<String, Object>) sm, "label", "");
+                        String pmt = LocalJson.getString((Map<String, Object>) sm, "prompt", "");
+                        if (!pmt.isEmpty()) sitHints.append("  + ").append(lbl).append(": ").append(pmt).append("\n");
+                    } else if (s != null) {
+                        sitHints.append("  + ").append(s).append("\n");
+                    }
+                }
+            }
+
+            int remainingChunks = 0;
+            for (Map<String, Object> c : chunks) {
+                if (!"done".equals(LocalJson.getString(c, "status", ""))) remainingChunks++;
+            }
+            boolean pauseAfterBible = Boolean.TRUE.equals(plan.get("pauseAfterBible"))
+                    && !Boolean.TRUE.equals(plan.get("bibleApproved"));
+            job.total = (!bibleDone && pauseAfterBible) ? 1 : ((bibleDone ? 0 : 1) + remainingChunks);
+            plan.put("status", "running");
+            persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+            notifyChanged();
+
+            // ==================== STAGE 1: BIBLE & STORY BLUEPRINT ====================
+            if (!bibleDone) {
+                if (job.cancelled.get()) {
+                    markPlanPartial(dir, comic, plan, chunks, job, "Đã dừng trước bước lập Bible.");
+                    return;
+                }
+                job.currentKey = "Tầng 1: Lập Bible nhân vật, bối cảnh & trang bìa";
+                job.log("🧠 " + job.currentKey + "...");
+                notifyChanged();
+
+                String bibleSys = """
+                        Bạn là Đạo diễn Kịch bản Truyện Tranh chuyên nghiệp chuẩn comic-skill.
+                        Nhiệm vụ bước này CHỈ lập Story Bible khóa cứng danh sách nhân vật, trang phục, bối cảnh, đạo cụ, trang bìa và khung dàn ý (KHÔNG viết nội dung các trang truyện 1-01.. ở bước này).
+                        Trả về DUY NHẤT một JSON hợp lệ (không giải thích, không markdown):
+                        {
+                          "title": "Tên truyện ngắn gọn in hoa đẹp cho bìa",
+                          "visualStyle": "English one-sentence unified art style description",
+                          "characters": {
+                            "char_key": {
+                              "name": "Tên nhân vật tiếng Việt",
+                              "appearance": "English appearance: age, BODY, FACE, HAIR (NO clothing here)",
+                              "looks": {
+                                "day": "OUTFIT: English detailed outfit description"
+                              }
+                            }
+                          },
+                          "locations": {
+                            "loc_key": {"name": "Tên địa điểm tiếng Việt", "description": "English architectural/lighting/prop description"}
+                          },
+                          "props": {
+                            "prop_key": {"name": "Tên đạo cụ tiếng Việt", "description": "English prop detail"}
+                          },
+                          "parts": {
+                            "1": {"title": "Tên phần 1", "summary": "Tóm tắt 1-2 câu tiếng Việt"}
+                          },
+                          "beats": [
+                            {"part": 1, "beat": "Tình tiết chính...", "pagesHint": "1-01..1-06"}
+                          ],
+                          "cover": {
+                            "id": "cover",
+                            "refs": ["char_key@day", "loc_key"],
+                            "p": "A comic BOOK COVER, vertical %s. ... Big bold title lettering: \\"TÊN TRUYỆN\\" ..."
+                          }
+                        }
+                        """.formatted(aspectRatio);
+
+                StringBuilder bibleUser = new StringBuilder();
+                bibleUser.append("Lập Story Bible khóa cứng nhân vật/bối cảnh/đạo cụ cho truyện sau:\n")
+                        .append("- Tiêu đề gợi ý: ").append(title).append("\n")
+                        .append("- Ngôn ngữ thoại: ").append(language).append("\n")
+                        .append("- Tỉ lệ trang: ").append(aspectRatio).append("\n")
+                        .append("- Phong cách vẽ (visualStyle): ").append(visualStyle).append("\n")
+                        .append("- Chế độ: ").append("faithful".equals(fidelity) ? "Bám sát 100% nguyên tác" : "Sáng tạo từ ý tưởng").append("\n");
+                if ("continue_part".equals(mode)) {
+                    bibleUser.append("- Đây là chế độ VIẾT TIẾP TỪ PHẦN ").append(basePartNum)
+                            .append(". Hãy GIỮ NGUYÊN toàn bộ key `characters`, `locations`, `props` đã có dưới đây và CHỈ thêm nhân vật/look/bối cảnh mới nếu xuất hiện:\n")
+                            .append(LocalJson.stringify(Map.of(
+                                    "characters", comic.getOrDefault("characters", Map.of()),
+                                    "locations", comic.getOrDefault("locations", Map.of()),
+                                    "props", comic.getOrDefault("props", Map.of())
+                            ))).append("\n");
+                }
+                if (vaultContext.length() > 0) {
+                    bibleUser.append("- Nhân vật bắt buộc lấy từ Kho Nhân Vật (giữ nguyên key):\n").append(vaultContext);
+                }
+                if (sitHints.length() > 0) {
+                    bibleUser.append("- Từ khóa phong cách theo tình huống:\n").append(sitHints);
+                }
+                bibleUser.append("- Danh sách các Phần dự kiến:\n");
+                Set<Integer> seenParts = new LinkedHashSet<>();
+                for (Map<String, Object> cm : chunks) {
+                    int pn = getInt(cm, "part", 1);
+                    if (seenParts.add(pn)) {
+                        bibleUser.append("  + Phần ").append(pn).append(": \"").append(LocalJson.getString(cm, "partTitle", "Phần " + pn))
+                                .append("\" (~").append(getInt(cm, "partTotalPages", 8)).append(" trang)\n");
+                    }
+                }
+                bibleUser.append("- Nội dung nguồn để trích xuất ĐẦY ĐỦ nhân vật, ngoại hình, trang phục, bối cảnh, đạo cụ:\n")
+                        .append(buildCompactBibleExcerpt(fullStory, 14_000)).append("\n");
+
+                ChatJsonResult bibleRes = callScriptLlmJsonWithDualEngine(
+                        bibleSys, bibleUser.toString(), 0.55, preferredAcc, preferredProxy, job, "Bible");
+                mergeBibleIntoComic(comic, bibleRes.json(), mode, title, visualStyle, language, aspectRatio, fullStory, chunks);
+                linkVaultCharacters(comic, vaultByCleanKey, vaultChars, "continue_part".equals(mode) ? basePartNum : 0);
+                plan.put("bibleDone", true);
+                plan.put("bibleEngineUsed", bibleRes.accountLabel());
+                plan.put("title", LocalJson.getString(comic, "title", title));
+                job.markDone("Bible [" + bibleRes.accountLabel() + "]");
+
+                if (pauseAfterBible) {
+                    plan.put("status", "awaiting_bible");
+                    persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+                    job.currentKey = "Chờ duyệt Story Bible";
+                    job.status = "completed";
+                    job.finishedAt = System.currentTimeMillis();
+                    job.log("⏸ Đã lập xong Story Bible [" + bibleRes.accountLabel() + "] — kiểm tra/sửa Nhân vật, Bối cảnh, Đạo cụ rồi bấm 'Xác nhận Bible & Viết tiếp'!");
+                    notifyChanged();
+                    return;
+                }
+                persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+                notifyChanged();
+            }
+
+            // ==================== STAGE 2: 6-PAGE CHUNKS WITH CONTINUITY ====================
+            for (int ci = 0; ci < chunks.size(); ci++) {
+                Map<String, Object> cm = chunks.get(ci);
+                if ("done".equals(LocalJson.getString(cm, "status", ""))) {
+                    continue;
+                }
+                if (job.cancelled.get()) {
+                    markPlanPartial(dir, comic, plan, chunks, job, "Đã dừng theo yêu cầu người dùng.");
+                    return;
+                }
+                int pNum = getInt(cm, "part", 1);
+                String pTitle = LocalJson.getString(cm, "partTitle", "Phần " + pNum);
+                int idxInPart = getInt(cm, "chunkIndexInPart", 1);
+                int totalInPart = getInt(cm, "chunksInPart", 1);
+                int startPg = getInt(cm, "startPage", 1);
+                int endPg = getInt(cm, "endPage", 6);
+                int pageCount = getInt(cm, "pageCount", Math.max(1, endPg - startPg + 1));
+                String sourceSlice = LocalJson.getString(cm, "sourceSlice", "");
+                String startId = String.format("%d-%02d", pNum, startPg);
+                String endId = String.format("%d-%02d", pNum, endPg);
+                String chunkLabel = "Phần " + pNum + " · Lô " + idxInPart + "/" + totalInPart + " (" + startId + ".." + endId + ")";
+
+                cm.put("status", "running");
+                cm.put("error", "");
+                job.currentKey = chunkLabel;
+                job.log("✍️ Đang viết " + chunkLabel + " (" + pageCount + " trang)...");
+                persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+                notifyChanged();
+
+                String chunkSys = """
+                        Bạn là Đạo diễn & Họa sĩ Kịch bản Truyện Tranh chuyên nghiệp chuẩn comic-skill.
+                        Hãy viết ĐÚNG %d trang truyện từ "%s" đến "%s" (thuộc Phần %d) bám theo đoạn nội dung nguồn được giao.
+                        Trả về DUY NHẤT một JSON hợp lệ (không giải thích, không markdown):
+                        {
+                          "pages": [
+                            {
+                              "id": "%s",
+                              "part": %d,
+                              "layout": "1-2",
+                              "refs": ["char_key@look", "loc_key"],
+                              "panels": [
+                                "English camera/action/expression description. Speech bubble: \\"Thoại %s chuẩn dấu\\"",
+                                "English visual description...",
+                                "English visual description..."
+                              ]
+                            }
+                          ],
+                          "beats": [
+                            {"part": %d, "beat": "Tóm tắt tình tiết chính của lô trang này", "pagesHint": "%s..%s"}
+                          ],
+                          "newCharacters": {},
+                          "newLocations": {},
+                          "newProps": {}
+                        }
+                        QUY TẮC BẮT BUỘC CỦA COMIC-SKILL:
+                        1. Layout hợp lệ (SỐ phần tử trong `panels` PHẢI KHỚP CHÍNH XÁC layout):
+                           - "splash": 1 panel (chỉ dùng cho cảnh lật / reveal cực mạnh)
+                           - "1-1-1", "1-2", "2-1", "big-2", "2-big", "1-big-1", "tall+2": ĐÚNG 3 panels
+                           - "2x2", "1-2-big": ĐÚNG 4 panels
+                        2. Phần mô tả góc máy, hành động, biểu cảm, bối cảnh trong `panels` VIẾT BẰNG TIẾNG ANH chi tiết rõ ràng.
+                           CHỈ chữ trong dấu ngoặc kép (Speech bubble: "...", Caption box: "...", Sound effect: "...") viết bằng %s chuẩn dấu.
+                        3. Mọi nhân vật xuất hiện trong panel PHẢI ghi rõ tag đúng theo Bible khóa cứng (vd `Từ Tiểu Thụ (tu_tieu_thu@night)`) và liệt kê trong mảng `refs` của trang (tối đa 5 refs/trang).
+                           Chỉ thêm vào `newCharacters`/`newLocations`/`newProps` nếu có nhân vật/bối cảnh MỚI HOÀN TOÀN chưa có trong Bible.
+                        4. Không dùng gore/máu me thô bạo; diễn đạt bằng bóng đổ, biểu cảm và bối cảnh.
+                        """.formatted(pageCount, startId, endId, pNum, startId, pNum, language, pNum, startId, endId, language);
+
+                String continuityTail = buildChunkContinuityTail(comic, pNum, startPg);
+                StringBuilder chunkUser = new StringBuilder();
+                chunkUser.append("Truyện: \"").append(LocalJson.getString(comic, "title", title)).append("\" — Phần ").append(pNum)
+                        .append(" (\"").append(pTitle).append("\")\n")
+                        .append("Phong cách vẽ: ").append(LocalJson.getString(comic, "visualStyle", visualStyle)).append("\n")
+                        .append("Tỉ lệ khung hình: ").append(aspectRatio).append("\n")
+                        .append("Các ID trang BẮT BUỘC sinh đủ theo đúng thứ tự: ");
+                List<String> reqIds = new ArrayList<>();
+                for (int pg = startPg; pg <= endPg; pg++) reqIds.add(String.format("%d-%02d", pNum, pg));
+                chunkUser.append(String.join(", ", reqIds)).append(" (tổng ĐÚNG ").append(pageCount).append(" trang).\n\n");
+                chunkUser.append(buildFidelityDirective(fidelity, language)).append("\n");
+                chunkUser.append("STORY BIBLE KHÓA CỨNG (BẮT BUỘC DÙNG ĐÚNG KEY):\n")
+                        .append(LocalJson.stringify(Map.of(
+                                "characters", comic.getOrDefault("characters", Map.of()),
+                                "locations", comic.getOrDefault("locations", Map.of()),
+                                "props", comic.getOrDefault("props", Map.of())
+                        ))).append("\n\n");
+                if (sitHints.length() > 0) {
+                    chunkUser.append("Từ khóa mở rộng theo tình huống (lồng vào panel phù hợp):\n").append(sitHints).append("\n");
+                }
+                if (!continuityTail.isEmpty()) {
+                    chunkUser.append("MẠCH NỐI TIẾP TỪ TRANG NGAY TRƯỚC ĐÓ (KHÔNG viết lại các cảnh này, hãy nối tiếp ngay sau khung cuối):\n")
+                            .append(continuityTail).append("\n");
+                }
+                chunkUser.append("ĐOẠN NGUYÊN TÁC GIAO CHO LÔ ").append(startId).append("..").append(endId).append(":\n")
+                        .append(sourceSlice).append("\n");
+                String redoNote = LocalJson.getString(cm, "redoNote", "").trim();
+                if (!redoNote.isEmpty()) {
+                    chunkUser.append("\nYÊU CẦU SỬA LẠI RIÊNG CHO LÔ NÀY TỪ ĐẠO DIỄN (ƯU TIÊN CAO NHẤT):\n")
+                            .append(redoNote).append("\n");
+                }
+
+                try {
+                    ChatJsonResult chunkRes = callScriptLlmJsonWithDualEngine(
+                            chunkSys, chunkUser.toString(), "faithful".equals(fidelity) ? 0.55 : 0.7,
+                            preferredAcc, preferredProxy, job, chunkLabel);
+                    mergeChunkResultIntoComic(comic, chunkRes.json(), pNum, pTitle, startPg, endPg);
+                    cm.put("status", "done");
+                    cm.put("error", "");
+                    cm.put("redoNote", "");
+                    cm.put("accountUsed", chunkRes.accountLabel());
+                    persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+                    job.markDone(chunkLabel + " [" + chunkRes.accountLabel() + "]");
+                    notifyChanged();
+                } catch (Exception ex) {
+                    String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                    cm.put("status", "failed");
+                    cm.put("error", errMsg);
+                    plan.put("status", "partial");
+                    persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+                    job.markFailed(chunkLabel, errMsg);
+                    job.stopReason = "Dừng ở " + chunkLabel + ": " + errMsg + " (đã lưu toàn bộ các lô trước đó — bấm 'Viết tiếp các lô còn thiếu' để chạy tiếp).";
+                    job.status = "failed";
+                    job.finishedAt = System.currentTimeMillis();
+                    notifyChanged();
+                    return;
+                }
+            }
+
+            // Hoan tat tat ca cac lo!
+            plan.put("status", "completed");
+            persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+            job.currentKey = "";
+            job.status = "completed";
+            job.finishedAt = System.currentTimeMillis();
+            job.log("🎉 Hoàn tất toàn bộ kịch bản (" + countStoryPages(comic) + " trang truyện)!");
+            notifyChanged();
+        } catch (Exception ex) {
+            String errMsg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            job.lastError = errMsg;
+            job.stopReason = errMsg;
+            job.status = "failed";
+            job.finishedAt = System.currentTimeMillis();
+            job.log("✗ Lỗi sinh kịch bản: " + errMsg);
+            notifyChanged();
+        }
+    }
+
+    private void markPlanPartial(
+            Path dir, Map<String, Object> comic, Map<String, Object> plan,
+            List<Map<String, Object>> chunks, ComicJob job, String reason) throws IOException {
+        plan.put("status", "partial");
+        persistScriptPlanCheckpoint(dir, comic, plan, chunks);
+        job.status = "cancelled";
+        job.stopReason = reason;
+        job.finishedAt = System.currentTimeMillis();
+        job.log("⏹ " + reason);
+        notifyChanged();
+    }
+
+    private void persistScriptPlanCheckpoint(
+            Path dir, Map<String, Object> comic, Map<String, Object> plan, List<Map<String, Object>> chunks) throws IOException {
+        int doneCnt = 0;
+        int failCnt = 0;
+        for (Map<String, Object> c : chunks) {
+            String st = LocalJson.getString(c, "status", "pending");
+            if ("done".equals(st)) doneCnt++;
+            else if ("failed".equals(st)) failCnt++;
+        }
+        plan.put("chunks", chunks);
+        plan.put("totalChunks", chunks.size());
+        plan.put("doneChunks", doneCnt);
+        plan.put("failedChunks", failCnt);
+        plan.put("updatedAt", System.currentTimeMillis());
+        comic.put("scriptPlan", plan);
+        synchronized (projectLock) {
+            Path comicFile = dir.resolve("comic.json");
+            Map<String, Object> existing = Files.isRegularFile(comicFile) ? readJsonObject(comicFile) : new LinkedHashMap<>();
+            Map<String, Object> norm = normalizeComicProject(comic, existing);
+            norm.put("id", dir.getFileName().toString());
+            long now = System.currentTimeMillis();
+            norm.put("createdAt", getLong(existing, "createdAt", now));
+            norm.put("updatedAt", now);
+            writeJsonFile(comicFile, norm);
+        }
+    }
+
+    private static String buildCompactBibleExcerpt(String fullText, int maxChars) {
+        if (fullText == null) return "";
+        String t = fullText.trim();
+        if (t.length() <= maxChars) return t;
+        int head = (int) (maxChars * 0.55);
+        int mid = (int) (maxChars * 0.25);
+        int tail = maxChars - head - mid;
+        int midStart = Math.max(head, (t.length() - mid) / 2);
+        return t.substring(0, head)
+                + "\n\n[... lược bớt phần giữa để tập trung Bible ...]\n\n"
+                + t.substring(midStart, Math.min(t.length(), midStart + mid))
+                + "\n\n[... phần kết ...]\n\n"
+                + t.substring(Math.max(0, t.length() - tail));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeBibleIntoComic(
+            Map<String, Object> comic,
+            Map<String, Object> bible,
+            String mode,
+            String fallbackTitle,
+            String visualStyle,
+            String language,
+            String aspectRatio,
+            String storyInput,
+            List<Map<String, Object>> plannedChunks) {
+        if (bible == null) return;
+        if (!"continue_part".equals(mode)) {
+            String bt = LocalJson.getString(bible, "title", "").trim();
+            comic.put("title", bt.isEmpty() ? fallbackTitle : bt);
+            comic.put("visualStyle", !visualStyle.isBlank() ? visualStyle : LocalJson.getString(bible, "visualStyle", ""));
+            comic.put("language", language);
+            comic.put("aspectRatio", aspectRatio);
+            comic.put("storyInput", storyInput);
+        }
+        mergeStringObjectMap(comic, "characters", bible.get("characters"));
+        mergeStringObjectMap(comic, "locations", bible.get("locations"));
+        mergeStringObjectMap(comic, "props", bible.get("props"));
+
+        // Parts metadata
+        Map<String, Object> parts = comic.get("parts") instanceof Map<?, ?> pm
+                ? new LinkedHashMap<>((Map<String, Object>) pm) : new LinkedHashMap<>();
+        if (bible.get("parts") instanceof Map<?, ?> bpm) {
+            for (var e : bpm.entrySet()) {
+                if (e.getValue() instanceof Map<?, ?> pObj) {
+                    parts.put(String.valueOf(e.getKey()), new LinkedHashMap<>((Map<String, Object>) pObj));
+                }
+            }
+        }
+        for (Map<String, Object> cm : plannedChunks) {
+            String pk = String.valueOf(getInt(cm, "part", 1));
+            parts.computeIfAbsent(pk, k -> {
+                Map<String, Object> pmNew = new LinkedHashMap<>();
+                pmNew.put("title", LocalJson.getString(cm, "partTitle", "Phần " + pk));
+                pmNew.put("summary", "");
+                pmNew.put("recap", new ArrayList<>());
+                pmNew.put("endBg", "");
+                return pmNew;
+            });
+        }
+        comic.put("parts", parts);
+
+        if (bible.get("beats") instanceof List<?> bl && !bl.isEmpty()) {
+            List<Object> curBeats = comic.get("beats") instanceof List<?> cb ? new ArrayList<>(cb) : new ArrayList<>();
+            curBeats.addAll(bl);
+            comic.put("beats", curBeats);
+        }
+
+        // Cover page (only if not already present)
+        List<Map<String, Object>> pages = new ArrayList<>();
+        boolean hasCover = false;
+        if (comic.get("pages") instanceof List<?> curPages) {
+            for (Object o : curPages) {
+                if (o instanceof Map<?, ?> pm) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) pm);
+                    if ("cover".equals(LocalJson.getString(copy, "id", ""))) hasCover = true;
+                    pages.add(copy);
+                }
+            }
+        }
+        if (!hasCover && bible.get("cover") instanceof Map<?, ?> covRaw) {
+            Map<String, Object> cov = new LinkedHashMap<>((Map<String, Object>) covRaw);
+            cov.put("id", "cover");
+            pages.add(0, cov);
+        }
+        comic.put("pages", pages);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeStringObjectMap(Map<String, Object> target, String key, Object incomingRaw) {
+        if (!(incomingRaw instanceof Map<?, ?> inMap) || inMap.isEmpty()) return;
+        Map<String, Object> cur = target.get(key) instanceof Map<?, ?> cm
+                ? new LinkedHashMap<>((Map<String, Object>) cm) : new LinkedHashMap<>();
+        for (var e : inMap.entrySet()) {
+            String k = String.valueOf(e.getKey()).trim();
+            if (k.isEmpty() || e.getValue() == null) continue;
+            if (!cur.containsKey(k)) {
+                cur.put(k, e.getValue());
+            } else if ("characters".equals(key) && cur.get(k) instanceof Map<?, ?> oldC && e.getValue() instanceof Map<?, ?> newC) {
+                Map<String, Object> mergedC = new LinkedHashMap<>((Map<String, Object>) oldC);
+                if (newC.get("looks") instanceof Map<?, ?> nl) {
+                    Map<String, Object> mergedLooks = mergedC.get("looks") instanceof Map<?, ?> ol
+                            ? new LinkedHashMap<>((Map<String, Object>) ol) : new LinkedHashMap<>();
+                    for (var le : nl.entrySet()) {
+                        mergedLooks.putIfAbsent(String.valueOf(le.getKey()), le.getValue());
+                    }
+                    mergedC.put("looks", mergedLooks);
+                }
+                cur.put(k, mergedC);
+            }
+        }
+        target.put(key, cur);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String buildChunkContinuityTail(Map<String, Object> comic, int partNum, int startPage) {
+        List<Map<String, Object>> prior = new ArrayList<>();
+        if (comic.get("pages") instanceof List<?> rawPages) {
+            for (Object o : rawPages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> pg = (Map<String, Object>) pm;
+                String pid = LocalJson.getString(pg, "id", "");
+                if ("cover".equals(pid)) continue;
+                int p = getInt(pg, "part", 1);
+                int num = parsePageNumberFromId(pid);
+                if (p < partNum || (p == partNum && num > 0 && num < startPage)) {
+                    prior.add(pg);
+                }
+            }
+        }
+        if (prior.isEmpty()) return "";
+        prior.sort(Comparator.comparingInt((Map<String, Object> m) -> getInt(m, "part", 1))
+                .thenComparingInt(m -> parsePageNumberFromId(LocalJson.getString(m, "id", ""))));
+        StringBuilder sb = new StringBuilder();
+        int from = Math.max(0, prior.size() - 2);
+        for (int i = from; i < prior.size(); i++) {
+            Map<String, Object> pg = prior.get(i);
+            sb.append("- Trang ").append(LocalJson.getString(pg, "id", "")).append(": ");
+            if (pg.get("panels") instanceof List<?> panels && !panels.isEmpty()) {
+                int pFrom = Math.max(0, panels.size() - 2);
+                List<String> tailPs = new ArrayList<>();
+                for (int j = pFrom; j < panels.size(); j++) tailPs.add(String.valueOf(panels.get(j)));
+                sb.append(String.join(" | ", tailPs));
+            } else {
+                sb.append(LocalJson.getString(pg, "p", ""));
+            }
+            sb.append("\n");
+        }
+        return sb.toString();
+    }
+
+    private static int parsePageNumberFromId(String id) {
+        if (id == null || id.isBlank() || "cover".equals(id)) return 0;
+        int dash = id.lastIndexOf('-');
+        String tail = dash >= 0 ? id.substring(dash + 1) : id;
+        try {
+            return Integer.parseInt(tail.replaceAll("[^0-9]", ""));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mergeChunkResultIntoComic(
+            Map<String, Object> comic,
+            Map<String, Object> chunkJson,
+            int partNum,
+            String partTitle,
+            int startPage,
+            int endPage) {
+        if (chunkJson == null) return;
+        mergeStringObjectMap(comic, "characters", chunkJson.get("newCharacters"));
+        mergeStringObjectMap(comic, "characters", chunkJson.get("characters"));
+        mergeStringObjectMap(comic, "locations", chunkJson.get("newLocations"));
+        mergeStringObjectMap(comic, "locations", chunkJson.get("locations"));
+        mergeStringObjectMap(comic, "props", chunkJson.get("newProps"));
+        mergeStringObjectMap(comic, "props", chunkJson.get("props"));
+
+        if (chunkJson.get("beats") instanceof List<?> bl && !bl.isEmpty()) {
+            List<Object> curBeats = comic.get("beats") instanceof List<?> cb ? new ArrayList<>(cb) : new ArrayList<>();
+            for (Object b : bl) {
+                if (b instanceof Map<?, ?> bm) {
+                    Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) bm);
+                    copy.putIfAbsent("part", partNum);
+                    curBeats.add(copy);
+                } else if (b != null) {
+                    curBeats.add(b);
+                }
+            }
+            comic.put("beats", curBeats);
+        }
+
+        List<Map<String, Object>> incomingPages = new ArrayList<>();
+        if (chunkJson.get("pages") instanceof List<?> rawPages) {
+            int expectedPg = startPage;
+            for (Object o : rawPages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) pm);
+                String pid = LocalJson.getString(copy, "id", "").trim();
+                if ("cover".equalsIgnoreCase(pid)) continue;
+                String enforcedId = String.format("%d-%02d", partNum, expectedPg);
+                copy.put("id", enforcedId);
+                copy.put("part", partNum);
+                incomingPages.add(copy);
+                expectedPg++;
+                if (expectedPg > endPage) break;
+            }
+        }
+        if (incomingPages.isEmpty()) {
+            throw new IllegalStateException("Muse AI không trả về mảng `pages` hợp lệ cho lô trang " + startPage + ".." + endPage + ".");
+        }
+
+        Map<String, Map<String, Object>> byId = new LinkedHashMap<>();
+        Map<String, Object> coverPage = null;
+        if (comic.get("pages") instanceof List<?> curPages) {
+            for (Object o : curPages) {
+                if (!(o instanceof Map<?, ?> pm)) continue;
+                Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) pm);
+                String pid = LocalJson.getString(copy, "id", "");
+                if ("cover".equals(pid)) coverPage = copy;
+                else if (!pid.isEmpty()) byId.put(pid, copy);
+            }
+        }
+        for (Map<String, Object> pg : incomingPages) {
+            byId.put(LocalJson.getString(pg, "id", ""), pg);
+        }
+
+        List<Map<String, Object>> sortedStoryPages = new ArrayList<>(byId.values());
+        sortedStoryPages.sort(Comparator
+                .comparingInt((Map<String, Object> m) -> getInt(m, "part", 1))
+                .thenComparingInt(m -> parsePageNumberFromId(LocalJson.getString(m, "id", ""))));
+
+        List<Map<String, Object>> finalPages = new ArrayList<>();
+        if (coverPage != null) finalPages.add(coverPage);
+        finalPages.addAll(sortedStoryPages);
+        comic.put("pages", finalPages);
+
+        // Cap nhat recap & endBg cho Part nay
+        List<String> partPageIds = new ArrayList<>();
+        for (Map<String, Object> pg : sortedStoryPages) {
+            if (getInt(pg, "part", 1) == partNum) {
+                partPageIds.add(LocalJson.getString(pg, "id", ""));
+            }
+        }
+        Map<String, Object> parts = comic.get("parts") instanceof Map<?, ?> pm
+                ? new LinkedHashMap<>((Map<String, Object>) pm) : new LinkedHashMap<>();
+        String pk = String.valueOf(partNum);
+        Map<String, Object> pMeta = parts.get(pk) instanceof Map<?, ?> exP
+                ? new LinkedHashMap<>((Map<String, Object>) exP) : new LinkedHashMap<>();
+        if (LocalJson.getString(pMeta, "title", "").isBlank()) pMeta.put("title", partTitle);
+        if (!partPageIds.isEmpty()) {
+            List<String> recap = new ArrayList<>();
+            recap.add(partPageIds.get(0));
+            if (partPageIds.size() > 2) recap.add(partPageIds.get(partPageIds.size() / 2));
+            if (partPageIds.size() > 1) recap.add(partPageIds.get(partPageIds.size() - 1));
+            pMeta.put("recap", recap);
+            pMeta.put("endBg", partPageIds.get(partPageIds.size() - 1));
+        }
+        parts.put(pk, pMeta);
+        comic.put("parts", parts);
+    }
+
+    private static int countStoryPages(Map<String, Object> comic) {
+        int cnt = 0;
+        if (comic.get("pages") instanceof List<?> pages) {
+            for (Object o : pages) {
+                if (o instanceof Map<?, ?> pm && !"cover".equals(LocalJson.getString((Map<String, Object>) pm, "id", ""))) {
+                    cnt++;
+                }
+            }
+        }
+        return cnt;
+    }
+
+    private record ChatJsonResult(Map<String, Object> json, String accountId, String accountLabel) {}
+
+    private ChatJsonResult callScriptLlmJsonWithDualEngine(
+            String systemPrompt,
+            String userPrompt,
+            double temperature,
+            String preferredAcc,
+            String preferredProxy,
+            ComicJob job,
+            String stageLabel) throws Exception {
+        List<GoogleFlowAccountService.GeminiKey> geminiCandidates = googleAccounts != null
+                ? googleAccounts.pickVeoCandidates("")
+                : List.of();
+        if (!geminiCandidates.isEmpty()) {
+            int maxGeminiAttempts = Math.min(3, geminiCandidates.size());
+            String lastGeminiErr = "";
+            for (int i = 0; i < maxGeminiAttempts; i++) {
+                GoogleFlowAccountService.GeminiKey gk = geminiCandidates.get(i);
+                String keyLabel = (gk.label != null && !gk.label.isBlank()) ? gk.label : gk.id;
+                try {
+                    if (job != null) {
+                        job.log("⚡ Dual-Engine: gọi Gemini API [" + keyLabel + "] cho " + stageLabel + "...");
+                        notifyChanged();
+                    }
+                    Map<String, Object> parsed = callGeminiGenerateJson(gk.apiKey, systemPrompt, userPrompt, temperature);
+                    googleAccounts.updateRuntimeStatus("veo", gk.id, "ready", "");
+                    return new ChatJsonResult(parsed, gk.id, "Gemini · " + keyLabel);
+                } catch (Exception ex) {
+                    lastGeminiErr = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+                    boolean rateLimited = lastGeminiErr.contains("429") || lastGeminiErr.toLowerCase(Locale.ROOT).contains("quota");
+                    googleAccounts.updateRuntimeStatus("veo", gk.id, rateLimited ? "cooldown" : "error", lastGeminiErr);
+                    if (job != null) {
+                        job.log("⚠️ Gemini [" + keyLabel + "] lỗi (" + lastGeminiErr + ") — thử key kế / fallback Muse Chat...");
+                        notifyChanged();
+                    }
+                    if (job != null && job.cancelled.get()) {
+                        throw ex;
+                    }
+                }
+            }
+            if (job != null) {
+                job.log("↪ Chuyển sang Muse Chat cho " + stageLabel + " (sau lỗi Gemini: " + lastGeminiErr + ")...");
+                notifyChanged();
+            }
+        }
+        ChatJsonResult museRes = callMuseChatJsonWithFailover(
+                systemPrompt, userPrompt, temperature, preferredAcc, preferredProxy, job, stageLabel);
+        String label = museRes.accountLabel().startsWith("Muse") ? museRes.accountLabel() : ("Muse · " + museRes.accountLabel());
+        return new ChatJsonResult(museRes.json(), museRes.accountId(), label);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> callGeminiGenerateJson(
+            String apiKey,
+            String systemPrompt,
+            String userPrompt,
+            double temperature) throws Exception {
+        if (apiKey == null || apiKey.isBlank()) {
+            throw new IllegalArgumentException("Thiếu Gemini API Key.");
+        }
+        String[] models = { "gemini-2.5-flash", "gemini-2.0-flash" };
+        Exception lastEx = null;
+        for (int mi = 0; mi < models.length; mi++) {
+            String model = models[mi];
+            String url = geminiApiBaseUrl + "/v1beta/models/" + model + ":generateContent?key="
+                    + java.net.URLEncoder.encode(apiKey.trim(), StandardCharsets.UTF_8);
+            Map<String, Object> payload = new LinkedHashMap<>();
+            if (systemPrompt != null && !systemPrompt.isBlank()) {
+                payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", systemPrompt))));
+            }
+            payload.put("contents", List.of(Map.of("role", "user", "parts", List.of(Map.of("text", userPrompt)))));
+            Map<String, Object> genCfg = new LinkedHashMap<>();
+            genCfg.put("temperature", temperature);
+            genCfg.put("responseMimeType", "application/json");
+            genCfg.put("maxOutputTokens", 8192);
+            payload.put("generationConfig", genCfg);
+
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .timeout(Duration.ofSeconds(120))
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(payload), StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            int code = resp.statusCode();
+            if (code == 404 && mi + 1 < models.length) {
+                lastEx = new IOException("Gemini model " + model + " trả HTTP 404");
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                String snippet = resp.body() != null ? resp.body() : "";
+                if (snippet.length() > 260) snippet = snippet.substring(0, 260);
+                throw new IOException("Gemini HTTP " + code + ": " + snippet);
+            }
+            String text = extractGeminiReplyText(resp.body());
+            return parseJsonFromAssistant(text);
+        }
+        throw lastEx != null ? lastEx : new IOException("Gemini API không trả kết quả hợp lệ.");
+    }
+
+    @SuppressWarnings("unchecked")
+    static String extractGeminiReplyText(String responseBody) {
+        Map<String, Object> root = LocalJson.parseObject(responseBody);
+        if (root.get("candidates") instanceof List<?> cands && !cands.isEmpty()) {
+            Object first = cands.get(0);
+            if (first instanceof Map<?, ?> cm && cm.get("content") instanceof Map<?, ?> content
+                    && content.get("parts") instanceof List<?> parts) {
+                StringBuilder sb = new StringBuilder();
+                for (Object p : parts) {
+                    if (p instanceof Map<?, ?> pm && pm.get("text") != null) {
+                        sb.append(pm.get("text"));
+                    }
+                }
+                if (sb.length() > 0) return sb.toString().trim();
+            }
+        }
+        throw new IllegalStateException("Phản hồi Gemini không chứa nội dung text hợp lệ.");
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<String> listHealthyAccountIdsForCapability(String capability) {
+        List<String> ids = new ArrayList<>();
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts"))
+                    .timeout(Duration.ofSeconds(4))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                Map<String, Object> root = LocalJson.parseObject(resp.body());
+                if (root.get("accounts") instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (!(o instanceof Map<?, ?> m)) continue;
+                        Map<String, Object> acc = (Map<String, Object>) m;
+                        if (!Boolean.TRUE.equals(acc.get("enabled"))) continue;
+                        String st = LocalJson.getString(acc, "status", "");
+                        if ("expired".equals(st) || "resetting".equals(st)) continue;
+                        if (acc.get("supported_models") instanceof List<?> sm && !sm.isEmpty()) {
+                            boolean okCap = sm.stream().anyMatch(x -> capability.equalsIgnoreCase(String.valueOf(x)));
+                            if (!okCap) continue;
+                        }
+                        String id = LocalJson.getString(acc, "id", "").trim();
+                        if (!id.isEmpty()) ids.add(id);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return ids;
+    }
+
+    private ChatJsonResult callMuseChatJsonWithFailover(
+            String systemPrompt,
+            String userPrompt,
+            double temperature,
+            String preferredAcc,
+            String preferredProxy,
+            ComicJob job,
+            String stageLabel) throws Exception {
+        LinkedHashSet<String> candidateSet = new LinkedHashSet<>();
+        if (preferredAcc != null && !preferredAcc.isBlank()) {
+            candidateSet.add(preferredAcc.trim());
+        }
+        for (String id : listHealthyAccountIdsForCapability("chat")) {
+            candidateSet.add(id);
+        }
+        if (candidateSet.isEmpty()) {
+            candidateSet.add("");
+        }
+        List<String> candidates = new ArrayList<>(candidateSet);
+        int maxAttempts = Math.min(3, Math.max(2, candidates.size()));
+        Exception lastEx = null;
+
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            String accId = candidates.get(attempt % candidates.size());
+            String accTag = accId.isEmpty() ? "auto" : accId;
+            try {
+                if (attempt > 0 && job != null) {
+                    job.log("↻ Thử lại " + stageLabel + " (lần " + (attempt + 1) + "/" + maxAttempts + ", đổi sang TK " + accTag + ")...");
+                    notifyChanged();
+                }
+                routeCapability("chat", accId, preferredProxy);
+                Map<String, Object> chatBody = new LinkedHashMap<>();
+                chatBody.put("model", "muse-spark");
+                chatBody.put("stream", false);
+                chatBody.put("temperature", temperature);
+                if (!accId.isEmpty()) chatBody.put("account_id", accId);
+                chatBody.put("messages", List.of(
+                        Map.of("role", "system", "content", systemPrompt),
+                        Map.of("role", "user", "content", userPrompt)
+                ));
+                String rawReply = callMuseChat(chatBody);
+                Map<String, Object> parsed = parseJsonFromAssistant(rawReply);
+                return new ChatJsonResult(parsed, accId, accTag);
+            } catch (Exception ex) {
+                lastEx = ex;
+                if (job != null && job.cancelled.get()) {
+                    throw ex;
+                }
+                try {
+                    Thread.sleep(900L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw ex;
+                }
+            }
+        }
+        throw lastEx != null ? lastEx : new IllegalStateException("Muse AI không trả về kịch bản hợp lệ cho " + stageLabel);
+    }
+
     @SuppressWarnings("unchecked")
     public Map<String, Object> generateScript(Map<String, Object> req) throws Exception {
         String title = LocalJson.getString(req, "title", "Truyện tranh mới").trim();
         String storyInput = LocalJson.getString(req, "storyInput", "").trim();
         String mode = LocalJson.getString(req, "mode", "idea").trim();
+        String fidelity = normalizeFidelityMode(LocalJson.getString(req, "fidelity", ""), storyInput);
         String visualStyle = LocalJson.getString(req, "visualStyle",
                 "Modern Vietnamese manhwa/webtoon color art, clean linework, expressive faces, soft cel shading, NOT photorealistic").trim();
         String language = LocalJson.getString(req, "language", "Vietnamese").trim();
         String aspectRatio = LocalJson.getString(req, "aspectRatio", "9:16").trim();
         int partCount = Math.max(1, Math.min(getInt(req, "partCount", 1), 6));
-        int pagesPerPart = Math.max(3, Math.min(getInt(req, "pagesPerPart", 8), 28));
+        int pagesPerPart = resolveRequestedPagesPerPart(req.get("pagesPerPart"), storyInput);
         String existingProjectId = sanitizeProjectId(LocalJson.getString(req, "projectId", ""));
         String preferredAcc = LocalJson.getString(req, "account_id", "").trim();
         String preferredProxy = LocalJson.getString(req, "proxy_id", "").trim();
@@ -514,20 +2017,12 @@ public final class ComicStudioService {
             }
             userPrompt.append("- Ý tưởng / Nội dung nguồn:\n").append(storyInput).append("\n");
         }
-        userPrompt.append("\n").append(layoutRule);
+        userPrompt.append("\n").append(buildFidelityDirective(fidelity, language)).append("\n").append(layoutRule);
 
-        routeCapability("chat", preferredAcc, preferredProxy);
-        Map<String, Object> chatBody = new LinkedHashMap<>();
-        chatBody.put("model", "muse-spark");
-        chatBody.put("stream", false);
-        chatBody.put("temperature", 0.7);
-        chatBody.put("messages", List.of(
-                Map.of("role", "system", "content", systemPrompt),
-                Map.of("role", "user", "content", userPrompt.toString())
-        ));
-
-        String rawReply = callMuseChat(chatBody);
-        Map<String, Object> parsed = parseJsonFromAssistant(rawReply);
+        ChatJsonResult singleRes = callScriptLlmJsonWithDualEngine(
+                systemPrompt, userPrompt.toString(), "faithful".equals(fidelity) ? 0.55 : 0.7,
+                preferredAcc, preferredProxy, null, "Kịch bản");
+        Map<String, Object> parsed = singleRes.json();
 
         Map<String, Object> mergedInput;
         if ("continue_part".equals(mode) && baseComic != null) {
@@ -540,6 +2035,7 @@ public final class ComicStudioService {
             mergedInput.put("language", language);
             mergedInput.put("aspectRatio", aspectRatio);
             mergedInput.put("storyInput", storyInput);
+            mergedInput.put("fidelity", fidelity);
         }
 
         // Gan thong tin Vault tag/imageUrl neu khop key
@@ -1041,8 +2537,33 @@ public final class ComicStudioService {
                 + "No text, no dimension lines, no characters, no watermark.";
     }
 
-    @SuppressWarnings("unchecked")
     public static String buildPagePrompt(String style, String lang, String aspectRatio, Map<String, Object> pageSpec, String legend) {
+        return buildPagePrompt(style, lang, aspectRatio, pageSpec, legend, false);
+    }
+
+    static String stripTextDirectivesForTextless(String panelText) {
+        if (panelText == null || panelText.isBlank()) return "";
+        String s = panelText;
+        // Strip labeled bubble/caption/SFX/title clauses containing quotes
+        s = s.replaceAll("(?i)\\b(?:speech\\s*bubbles?|thought\\s*bubbles?|dialogue\\s*bubbles?|caption\\s*box(?:es)?|narration\\s*box(?:es)?|sound\\s*effects?|sfx|title\\s*lettering|big\\s+bold\\s+title\\s+lettering|text\\s*overlay|bóng\\s*thoại|hộp\\s*chữ|âm\\s*thanh)\\s*[:\\-–]?\\s*(?:\"[^\"]*\"|“[^”]*”)", "");
+        // Strip any remaining quoted text strings
+        s = s.replaceAll("\"[^\"]*\"|“[^”]*”", "");
+        // Clean orphaned labels or repeated punctuation
+        s = s.replaceAll("(?i)\\b(?:speech\\s*bubble|thought\\s*bubble|caption\\s*box|sound\\s*effect|sfx)\\s*[:\\-–]?\\s*", "");
+        s = s.replaceAll("\\s*[,.;:]+\\s*([,.;:])", "$1");
+        s = s.replaceAll("\\s+", " ").trim();
+        s = s.replaceAll("[:;,\\-]+$", "").trim();
+        return s.isEmpty() ? "Clean cinematic visual frame matching the scene mood and character expression" : s;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static String buildPagePrompt(
+            String style,
+            String lang,
+            String aspectRatio,
+            Map<String, Object> pageSpec,
+            String legend,
+            boolean textlessPages) {
         String body;
         if (pageSpec.get("panels") instanceof List<?> panels && !panels.isEmpty()) {
             String layout = LocalJson.getString(pageSpec, "layout", "1-2");
@@ -1054,22 +2575,29 @@ public final class ComicStudioService {
                     .append(" No panel may be wider than 2:1. Reading order: left to right, top to bottom.\n");
             for (int i = 0; i < panels.size(); i++) {
                 String cellDesc = i < def.cells().size() ? def.cells().get(i) : ("panel " + (i + 1));
+                String pTxt = String.valueOf(panels.get(i));
+                if (textlessPages) pTxt = stripTextDirectivesForTextless(pTxt);
                 sb.append("Panel ").append(i + 1).append(" (").append(cellDesc).append("): ")
-                        .append(panels.get(i)).append("\n");
+                        .append(pTxt).append("\n");
             }
             body = sb.toString();
         } else {
-            body = LocalJson.getString(pageSpec, "p", "") + "\n";
+            String rawP = LocalJson.getString(pageSpec, "p", "");
+            body = (textlessPages ? stripTextDirectivesForTextless(rawP) : rawP) + "\n";
         }
 
-        String lettering = "LETTERING: all text in " + lang
-                + ", copied EXACTLY character by character from inside the quotes — double-check every diacritic / tone mark; "
-                + "never substitute a similar-looking word. Clean comic font, speech bubbles white with black text, "
-                + "caption boxes rectangular. No other text, no page numbers, no watermark, no signature.\n"
-                + "READABLE ON A PHONE: large bold lettering — the height of each text line about 1/25 of the page WIDTH; "
-                + "caption boxes use the SAME large bold size as speech bubbles; generous padding; high contrast.\n"
-                + "SAFE ZONE: keep every bubble, caption and sound effect out of the bottom 18% and the right 12% of the page "
-                + "(covered by app buttons on TikTok); artwork may extend there.";
+        String lettering = textlessPages
+                ? "STRICTLY TEXTLESS ARTWORK (OPTIMIZED FOR ANIMATION KEYFRAMES): ZERO speech bubbles, ZERO thought bubbles, "
+                  + "ZERO caption boxes, ZERO sound-effect letters, ZERO title text, ZERO floating words, ZERO UI text, "
+                  + "ZERO watermarks, ZERO signatures anywhere in the image. Pure clean cinematic illustration only."
+                : "LETTERING: all text in " + lang
+                  + ", copied EXACTLY character by character from inside the quotes — double-check every diacritic / tone mark; "
+                  + "never substitute a similar-looking word. Clean comic font, speech bubbles white with black text, "
+                  + "caption boxes rectangular. No other text, no page numbers, no watermark, no signature.\n"
+                  + "READABLE ON A PHONE: large bold lettering — the height of each text line about 1/25 of the page WIDTH; "
+                  + "caption boxes use the SAME large bold size as speech bubbles; generous padding; high contrast.\n"
+                  + "SAFE ZONE: keep every bubble, caption and sound effect out of the bottom 18% and the right 12% of the page "
+                  + "(covered by app buttons on TikTok); artwork may extend there.";
 
         return body + "Art style: " + style + "\n"
                 + (legend.isBlank() ? "" : "Reference images: " + legend
@@ -1084,6 +2612,8 @@ public final class ComicStudioService {
         final String projectId;
         final String action;
         final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean abortOnError = new AtomicBoolean(false);
+        volatile String stopReason = "";
         volatile String status = "queued";
         volatile int total = 0;
         volatile int done = 0;
@@ -1143,6 +2673,8 @@ public final class ComicStudioService {
             m.put("activeKeys", new ArrayList<>(activeKeys));
             m.put("failedKeys", new LinkedHashMap<>(failedKeys));
             m.put("lastError", lastError);
+            m.put("stopReason", stopReason);
+            m.put("abortedOnError", abortOnError.get());
             m.put("logs", new ArrayList<>(logs));
             m.put("startedAt", startedAt);
             m.put("finishedAt", finishedAt);
@@ -1292,7 +2824,6 @@ public final class ComicStudioService {
                 if (accId.isBlank() && countExactHealthyAccountsForCapability("video") == 0) {
                     throw new IllegalStateException("Chưa có tài khoản Muse nào bật quyền 'video'. Hãy vào tab 'Tài khoản & Proxy' đổi sang '🎬 Tạo Video' hoặc bấm '🌟 Bật Đa năng tất cả'.");
                 }
-                Map<String, Object> anim = loadAnimationRaw(dir);
                 List<String> existingTargets = collectAnimationSceneIds(dir, List.of(), partFilter, false, true);
                 if (existingTargets.isEmpty()) {
                     job.log("🧠 Đang lập Storyboard Hoạt Hình từ truyện & panel...");
@@ -1307,7 +2838,7 @@ public final class ComicStudioService {
                 } else {
                     job.done = 1;
                 }
-                if (!job.cancelled.get()) {
+                if (!job.cancelled.get() && !job.abortOnError.get() && job.failed == 0) {
                     try {
                         job.log("🎞️ Đang ghép tập Hoạt Hình MP4 + phụ đề .srt...");
                         notifyChanged();
@@ -1316,11 +2847,21 @@ public final class ComicStudioService {
                     } catch (Exception ex) {
                         job.log("⚠️ Lưu ý ghép phim: " + ex.getMessage());
                     }
+                } else if (job.abortOnError.get() || job.failed > 0) {
+                    if (job.stopReason.isEmpty()) {
+                        job.stopReason = !job.lastError.isEmpty()
+                                ? job.lastError
+                                : "Tự động A-Z Bước 5 đã dừng vì có cảnh render bị lỗi.";
+                    }
+                    job.lastError = job.stopReason;
+                    job.log("🛑 Đã dừng Tự động A-Z (bỏ qua ghép tập) vì: " + job.stopReason);
                 }
             }
 
             if (job.cancelled.get()) {
                 job.status = "cancelled";
+            } else if ("anim_auto".equalsIgnoreCase(job.action) && (job.abortOnError.get() || job.failed > 0)) {
+                job.status = "failed";
             } else if (job.failed > 0 && job.done == 0) {
                 job.status = "failed";
             } else {
@@ -1488,6 +3029,16 @@ public final class ComicStudioService {
         return countFreeAccountsForCapability("video");
     }
 
+    int countFreeVideoAccounts(String videoProvider) {
+        String p = GoogleFlowAccountService.normalizeProvider(videoProvider);
+        if ((GoogleFlowAccountService.PROVIDER_FLOW.equals(p) || GoogleFlowAccountService.PROVIDER_VEO.equals(p))
+                && googleAccounts != null) {
+            int enabled = googleAccounts.countEnabledAccounts(p);
+            if (enabled > 0) return enabled;
+        }
+        return countFreeVideoAccounts();
+    }
+
     @SuppressWarnings("unchecked")
     private void renderSingleKey(
             Path dir, Map<String, Object> comic, Map<String, Object> man, String key,
@@ -1591,7 +3142,8 @@ public final class ComicStudioService {
                 refLabels.add(prevLastPageId);
                 legendParts.add("image " + refDataUrls.size() + " = final scene of previous Part (" + prevLastPageId + ") — continue lighting, mood, costumes and scene flow naturally from this ending");
             }
-            prompt = buildPagePrompt(style, lang, defaultAspect, pg, String.join("; ", legendParts));
+            boolean textlessPages = Boolean.TRUE.equals(comic.get("textlessPages"));
+            prompt = buildPagePrompt(style, lang, defaultAspect, pg, String.join("; ", legendParts), textlessPages);
         }
 
         boolean hasExistingDraft = isRedo && Files.isRegularFile(outFile);
@@ -2909,7 +4461,8 @@ public final class ComicStudioService {
     }
 
     @SuppressWarnings("unchecked")
-    private String fetchDefaultTtsVoice() {
+    private List<Map<String, Object>> fetchTtsVoicesList() {
+        List<Map<String, Object>> out = new ArrayList<>();
         try {
             HttpRequest.Builder b = HttpRequest.newBuilder()
                     .uri(URI.create(config.getPythonBaseUrl() + "/v1/audio/voices"))
@@ -2922,21 +4475,162 @@ public final class ComicStudioService {
                 Map<String, Object> root = LocalJson.parseObject(resp.body());
                 Object raw = root.get("voices") instanceof List<?> ? root.get("voices") : root.get("data");
                 if (raw instanceof List<?> list) {
-                    String fallback = "";
                     for (Object o : list) {
-                        if (!(o instanceof Map<?, ?> vm)) continue;
-                        String id = LocalJson.getString((Map<String, Object>) vm, "id", "");
-                        if (fallback.isEmpty()) fallback = id;
-                        String lang = LocalJson.getString((Map<String, Object>) vm, "language", "").toLowerCase();
-                        String name = LocalJson.getString((Map<String, Object>) vm, "name", "").toLowerCase();
-                        if (lang.contains("vi") || name.contains("viet") || name.contains("tiếng việt")) return id;
+                        if (o instanceof Map<?, ?> vm) out.add((Map<String, Object>) vm);
                     }
-                    return fallback;
                 }
             }
         } catch (Exception ignored) {
         }
-        return "";
+        return out;
+    }
+
+    private String fetchDefaultTtsVoice() {
+        List<Map<String, Object>> list = fetchTtsVoicesList();
+        String fallback = "";
+        for (Map<String, Object> vm : list) {
+            String id = LocalJson.getString(vm, "voice_id", LocalJson.getString(vm, "id", ""));
+            if (id.isEmpty()) continue;
+            if (fallback.isEmpty()) fallback = id;
+            String lang = LocalJson.getString(vm, "language", "").toLowerCase(Locale.ROOT);
+            String name = LocalJson.getString(vm, "name", "").toLowerCase(Locale.ROOT);
+            if (lang.contains("vi") || name.contains("viet") || name.contains("tiếng việt")) return id;
+        }
+        return fallback;
+    }
+
+    static int computeSmartSceneDurationSec(String audioType, String dialogue, int aiSuggestedDur) {
+        if ("ambient_only".equalsIgnoreCase(audioType) || dialogue == null || dialogue.isBlank()) {
+            return 5;
+        }
+        int words = ComicStoryParser.countWords(dialogue);
+        if (words >= 24) return 10;
+        if (words >= 12) return 8;
+        return 5;
+    }
+
+    private static final Pattern FLASHBACK_PATTERN = Pattern.compile(
+            "\\b(?:flashback|memory|memories|years\\s+ago|past\\s+life|hospital|dream\\s+sequence)\\b|(?:hồi\\s*tưởng|ký\\s*ức|ba\\s+năm\\s+trước|năm\\s+trước|kiếp\\s+trước|đời\\s+trước|phòng\\s+bệnh|giấc\\s+mơ|mộng\\s+cảnh)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    static boolean isFlashbackOrTimeJump(String prevDesc, String curDesc) {
+        boolean prevFb = prevDesc != null && FLASHBACK_PATTERN.matcher(prevDesc).find();
+        boolean curFb = curDesc != null && FLASHBACK_PATTERN.matcher(curDesc).find();
+        return prevFb != curFb;
+    }
+
+    private static final Pattern STRONG_ANGLE_SHIFT_PATTERN = Pattern.compile(
+            "\\b(?:extreme\\s+close[- ]?up|bird'?s[- ]?eye|overhead|top[- ]?down|low[- ]?angle|high[- ]?angle|reverse\\s+angle|dutch\\s+angle|over[- ]?the[- ]?shoulder|wide\\s+establishing|pull\\s+back\\s+to\\s+reveal)\\b|(?:cận\\s+cảnh|toàn\\s+cảnh|góc\\s+cao|góc\\s+thấp|phóng\\s+to)",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    static boolean isStrongCameraAngleShift(String curDesc, String curCamera) {
+        String combined = (curDesc == null ? "" : curDesc) + " " + (curCamera == null ? "" : curCamera);
+        return STRONG_ANGLE_SHIFT_PATTERN.matcher(combined).find();
+    }
+
+    private static boolean isFemaleCharacterHint(String text) {
+        if (text == null || text.isBlank()) return false;
+        String low = text.toLowerCase(Locale.ROOT);
+        if (low.matches(".*\\b(?:female|woman|girl|lady|queen|princess|mother|sister|actress|heroine)\\b.*")) return true;
+        return low.contains("nữ ") || low.contains("cô gái") || low.contains("thiếu nữ")
+                || low.contains("tiểu thư") || low.contains("chị gái") || low.contains("nàng ");
+    }
+
+    private static boolean isMaleCharacterHint(String text) {
+        if (text == null || text.isBlank()) return false;
+        String low = text.toLowerCase(Locale.ROOT);
+        if (low.matches(".*\\b(?:male|man|boy|young\\s+man|gentleman|prince|king|brother|hero|cultivator\\s+boy)\\b.*")) return true;
+        return low.contains("nam ") || low.contains("chàng trai") || low.contains("thiếu niên")
+                || low.contains("hắn ") || low.contains("cậu ") || low.contains("anh trai");
+    }
+
+    private static boolean isFemaleVoiceMeta(Map<String, Object> v) {
+        String g = LocalJson.getString(v, "gender", "").toLowerCase(Locale.ROOT);
+        if (g.contains("female") || g.equals("f") || g.contains("nữ") || g.contains("nu")) return true;
+        if (g.contains("male") || g.equals("m") || g.contains("nam")) return false;
+        String n = (LocalJson.getString(v, "name", "") + " " + LocalJson.getString(v, "id", "")).toLowerCase(Locale.ROOT);
+        return n.contains("female") || n.contains("woman") || n.contains("hoai") || n.contains("linh")
+                || n.contains("mai") || n.contains("lan") || n.contains("ngoc") || n.contains("thao") || n.contains("phuong");
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> autoAssignVoiceCast(
+            Map<String, Object> comic,
+            List<Map<String, Object>> scenes,
+            List<Map<String, Object>> voices,
+            Map<String, Object> existingCast) {
+        Map<String, Object> cast = new LinkedHashMap<>();
+        if (existingCast != null) cast.putAll(existingCast);
+        if (voices == null || voices.isEmpty()) return cast;
+
+        // Uu tien giong tieng Viet neu co
+        List<Map<String, Object>> viVoices = new ArrayList<>();
+        for (Map<String, Object> v : voices) {
+            String lang = LocalJson.getString(v, "language", "").toLowerCase(Locale.ROOT);
+            String name = LocalJson.getString(v, "name", "").toLowerCase(Locale.ROOT);
+            if (lang.contains("vi") || name.contains("viet") || name.contains("tiếng việt")) {
+                viVoices.add(v);
+            }
+        }
+        List<Map<String, Object>> pool = viVoices.isEmpty() ? voices : viVoices;
+        List<String> allIds = new ArrayList<>();
+        List<String> femaleIds = new ArrayList<>();
+        List<String> maleIds = new ArrayList<>();
+        for (Map<String, Object> v : pool) {
+            String id = LocalJson.getString(v, "voice_id", LocalJson.getString(v, "id", "")).trim();
+            if (id.isEmpty()) continue;
+            allIds.add(id);
+            if (isFemaleVoiceMeta(v)) femaleIds.add(id);
+            else maleIds.add(id);
+        }
+        if (allIds.isEmpty()) return cast;
+
+        int fIdx = 0;
+        int mIdx = 0;
+        int aIdx = 0;
+
+        // 1. Narrator & System
+        if (LocalJson.getString(cast, "narrator", "").isBlank()) {
+            cast.put("narrator", !maleIds.isEmpty() ? maleIds.get(mIdx++ % maleIds.size()) : allIds.get(aIdx++ % allIds.size()));
+        }
+        if (LocalJson.getString(cast, "system", "").isBlank()) {
+            String sysV = !femaleIds.isEmpty()
+                    ? femaleIds.get(fIdx++ % femaleIds.size())
+                    : allIds.get((aIdx++ + 1) % allIds.size());
+            cast.put("system", sysV);
+        }
+
+        // 2. Collect speaking character roles
+        LinkedHashSet<String> roles = new LinkedHashSet<>();
+        if (comic != null && comic.get("characters") instanceof Map<?, ?> cm) {
+            for (Object k : cm.keySet()) roles.add(String.valueOf(k));
+        }
+        if (scenes != null) {
+            for (Map<String, Object> sc : scenes) {
+                String sp = LocalJson.getString(sc, "speaker", "").trim();
+                if (!sp.isEmpty() && !"narrator".equals(sp) && !"system".equals(sp)) roles.add(sp);
+            }
+        }
+
+        Map<?, ?> charsMap = comic != null && comic.get("characters") instanceof Map<?, ?> cm ? cm : Map.of();
+        for (String role : roles) {
+            if (!LocalJson.getString(cast, role, "").isBlank()) continue;
+            String hint = role;
+            if (charsMap.get(role) instanceof Map<?, ?> cObj) {
+                Map<String, Object> cm = (Map<String, Object>) cObj;
+                hint = LocalJson.getString(cm, "name", "") + " " + LocalJson.getString(cm, "appearance", "");
+            }
+            if (isFemaleCharacterHint(hint) && !femaleIds.isEmpty()) {
+                cast.put(role, femaleIds.get(fIdx++ % femaleIds.size()));
+            } else if (isMaleCharacterHint(hint) && !maleIds.isEmpty()) {
+                cast.put(role, maleIds.get(mIdx++ % maleIds.size()));
+            } else {
+                cast.put(role, allIds.get(aIdx++ % allIds.size()));
+            }
+        }
+        return cast;
     }
 
     private boolean generateComicSpeech(String text, String voiceId, Path dest) {
@@ -3002,6 +4696,20 @@ public final class ComicStudioService {
         out.putIfAbsent("audioMode", "tts");
         out.putIfAbsent("voice", "");
         out.putIfAbsent("burnSubtitles", true);
+        out.putIfAbsent("seamless", true);
+        out.putIfAbsent("lockBlock", "");
+        out.putIfAbsent("visualAnchor", "");
+        out.putIfAbsent("lockedSeed", "");
+        out.putIfAbsent("mixNativeSfx", true);
+        out.putIfAbsent("nativeSfxDb", -14.0);
+        out.putIfAbsent("bgmSource", "");
+        out.putIfAbsent("bgmName", "");
+        out.putIfAbsent("bgmVolumeDb", -16.0);
+        out.putIfAbsent("crossfadeSceneCut", true);
+        out.putIfAbsent("videoProvider", GoogleFlowAccountService.PROVIDER_MUSE);
+        out.putIfAbsent("googleModel", GoogleVeoApiClient.MODEL_VEO_31_FAST);
+        out.putIfAbsent("fallbackToMuse", true);
+        if (!(out.get("voiceCast") instanceof Map<?, ?>)) out.put("voiceCast", new LinkedHashMap<>());
         if (!(out.get("scenes") instanceof List<?>)) out.put("scenes", new ArrayList<>());
         if (!(out.get("episodes") instanceof Map<?, ?>)) out.put("episodes", new LinkedHashMap<>());
         return out;
@@ -3010,18 +4718,55 @@ public final class ComicStudioService {
     @SuppressWarnings("unchecked")
     private Map<String, Object> loadAnimationView(String projectId, Path dir) {
         Map<String, Object> raw = loadAnimationRaw(dir);
+        String activeJid = activeJobByProject.get(projectId);
+        ComicJob curJob = activeJid != null ? jobs.get(activeJid) : null;
+        boolean jobRunning = curJob != null && ("queued".equals(curJob.status) || "running".equals(curJob.status));
+
+        String bgmSrc = LocalJson.getString(raw, "bgmSource", "").trim();
+        if (bgmSrc.startsWith("project:")) {
+            String rel = bgmSrc.substring("project:".length()).trim();
+            Path bf = !rel.isEmpty() ? dir.resolve(rel).normalize() : null;
+            if (bf != null && bf.startsWith(dir) && Files.isRegularFile(bf)) {
+                raw.put("bgmUrl", "/comic-media/" + projectId + "/" + rel);
+            }
+        }
+
         List<Map<String, Object>> decoratedScenes = new ArrayList<>();
         if (raw.get("scenes") instanceof List<?> list) {
+            boolean seamlessView = !Boolean.FALSE.equals(raw.get("seamless"));
+            String prevLastFrameUrl = "";
+            Map<String, Object> prevQuality = null;
+            int prevPart = -1;
             for (Object o : list) {
                 if (!(o instanceof Map<?, ?> sm)) continue;
                 Map<String, Object> sc = new LinkedHashMap<>((Map<String, Object>) sm);
+                int curPart = getInt(sc, "part", 1);
+                if (curPart != prevPart) {
+                    prevLastFrameUrl = "";
+                    prevQuality = null;
+                }
+                String sceneId = LocalJson.getString(sc, "sceneId", "");
                 String kfRel = LocalJson.getString(sc, "keyframeRel", "");
                 long ts = getLong(sc, "updatedAt", 0L);
                 if (!kfRel.isEmpty() && Files.isRegularFile(dir.resolve(kfRel))) {
                     sc.put("keyframeUrl", "/comic-media/" + projectId + "/" + kfRel + (ts > 0 ? "?t=" + ts : ""));
                 }
                 String vRel = LocalJson.getString(sc, "videoRel", "");
-                if (!vRel.isEmpty() && Files.isRegularFile(dir.resolve(vRel))) {
+                String lfRel = LocalJson.getString(sc, "lastFrameRel", "");
+                String curLfUrl = "";
+                Map<String, Object> curQuality = null;
+                if (!lfRel.isEmpty() && Files.isRegularFile(dir.resolve(lfRel))) {
+                    curLfUrl = "/comic-media/" + projectId + "/" + lfRel + (ts > 0 ? "?t=" + ts : "");
+                    sc.put("lastFrameUrl", curLfUrl);
+                    curQuality = resolveSceneFrameQuality(sc, dir.resolve(lfRel));
+                    sc.put("lastFrameQuality", curQuality);
+                }
+                if (seamlessView && Boolean.TRUE.equals(sc.get("linkPrevFrame")) && !prevLastFrameUrl.isEmpty()) {
+                    sc.put("startFrameUrl", prevLastFrameUrl);
+                    if (prevQuality != null) sc.put("startFrameQuality", prevQuality);
+                }
+                boolean hasVideoFile = !vRel.isEmpty() && Files.isRegularFile(dir.resolve(vRel));
+                if (hasVideoFile) {
                     sc.put("videoUrl", "/comic-media/" + projectId + "/" + vRel + (ts > 0 ? "?t=" + ts : ""));
                 } else {
                     sc.remove("videoUrl");
@@ -3029,6 +4774,14 @@ public final class ComicStudioService {
                         sc.put("status", "pending");
                     }
                 }
+                if ("rendering".equals(LocalJson.getString(sc, "status", ""))
+                        && !(jobRunning && curJob.activeKeys.contains(sceneId))) {
+                    sc.put("status", hasVideoFile ? "done" : "pending");
+                    if (!hasVideoFile) sc.put("renderStage", "stopped");
+                }
+                prevLastFrameUrl = curLfUrl;
+                prevQuality = curQuality;
+                prevPart = curPart;
                 decoratedScenes.add(sc);
             }
         }
@@ -3066,7 +4819,7 @@ public final class ComicStudioService {
         int partFilter = body != null ? Math.max(0, getInt(body, "part", 0)) : 0;
         String inputMode = body != null ? LocalJson.getString(body, "inputMode", "panel").trim().toLowerCase() : "panel";
         if (!"page".equals(inputMode)) inputMode = "panel";
-        int defaultDur = (body != null && getInt(body, "defaultDuration", 5) == 10) ? 10 : 5;
+        int defaultDur = normalizeAnimDurationSec(body != null ? getInt(body, "defaultDuration", 5) : 5);
         String aspect = body != null ? LocalJson.getString(body, "aspectRatio", "").trim() : "";
         String audioMode = body != null ? LocalJson.getString(body, "audioMode", "tts").trim() : "tts";
         String voice = body != null ? LocalJson.getString(body, "voice", "").trim() : "";
@@ -3148,10 +4901,10 @@ public final class ComicStudioService {
                     if (cm.get("expectedTexts") instanceof List<?> eq) {
                         for (Object q : eq) {
                             String qs = String.valueOf(q).trim();
-                            if (!qs.isEmpty()) quotes.add(qs);
+                            if (!qs.isEmpty() && !isNonSpokenSfxOrLayoutText(qs)) quotes.add(qs);
                         }
                     }
-                    if (quotes.isEmpty()) quotes.addAll(extractQuotedTexts(desc));
+                    if (quotes.isEmpty()) quotes.addAll(extractSpokenDialogueQuotes(desc));
                     String sid = "anim_" + slugKey(pid, "pg") + "_p" + panelIdx;
                     seeds.add(new AnimShotSeed(sid, pNum, pid, panelIdx, cropRel, refs, desc, String.join(". ", quotes)));
                 }
@@ -3159,7 +4912,7 @@ public final class ComicStudioService {
                 String pageRel = man.get(pid) instanceof Map<?, ?> me ? LocalJson.getString((Map<String, Object>) me, "path", "") : "";
                 if (pageRel.isEmpty() || !Files.isRegularFile(dir.resolve(pageRel))) continue;
                 List<String> quotes = new ArrayList<>();
-                for (String rp : rawPanels) quotes.addAll(extractQuotedTexts(rp));
+                for (String rp : rawPanels) quotes.addAll(extractSpokenDialogueQuotes(rp));
                 String sid = "anim_" + slugKey(pid, "pg");
                 seeds.add(new AnimShotSeed(sid, pNum, pid, 1, pageRel, refs, String.join(" | ", rawPanels), String.join(". ", quotes)));
             }
@@ -3171,6 +4924,11 @@ public final class ComicStudioService {
 
         String visualStyle = LocalJson.getString(comic, "visualStyle", "Vietnamese anime / donghua animation");
         String lang = LocalJson.getString(comic, "language", "Vietnamese");
+        List<String> charKeys = new ArrayList<>();
+        if (comic.get("characters") instanceof Map<?, ?> cm) {
+            for (Object ck : cm.keySet()) charKeys.add(String.valueOf(ck));
+        }
+        String speakerHint = charKeys.isEmpty() ? "\"narrator\" or \"system\"" : "\"narrator\", \"system\", or one of " + charKeys;
         Map<String, Map<String, Object>> aiByScene = new LinkedHashMap<>();
         String warning = "";
         boolean usedFallback = false;
@@ -3179,18 +4937,25 @@ public final class ComicStudioService {
         for (int start = 0; start < seeds.size(); start += chunkSize) {
             List<AnimShotSeed> chunk = seeds.subList(start, Math.min(seeds.size(), start + chunkSize));
             try {
-                routeCapability("chat", accId, prxId);
                 String sysPrompt = """
-                        You are an Anime/Donghua Animation Director adapting sequential comic panels into Image-to-Video animation shots.
+                        You are an Anime/Donghua Animation Director adapting sequential comic panels into clean textless Image-to-Video animation shots.
                         Art style: %s
                         Return ONLY a valid JSON object (no markdown fences) with key "scenes":
-                        {"scenes":[{"sceneId":"...","motionPrompt":"...","dialogue":"...","durationSec":5}]}
+                        {"scenes":[{"sceneId":"...","action":"...","camera":"...","transition":"auto","transitionFocus":"","linkPrevFrame":false,"useTargetKeyframe":false,"audioType":"dialogue","ambientSfx":"...","speaker":"narrator","dialogue":"...","durationSec":5}]}
                         Rules for each scene:
                         1. "sceneId": EXACTLY match the input sceneId.
-                        2. "motionPrompt": English prompt (25-50 words) describing ONLY motion to animate from the keyframe image: dynamic camera movement (slow push-in, pan, parallax), character expressions/blinking/turning/gestures, hair/clothing/particle physics, atmospheric lighting. Explicitly EXCLUDE static comic panels, gutters, speech bubbles, and text overlays.
-                        3. "dialogue": Natural spoken %s voiceover/dialogue faithful to the input dialogueSeed (short enough to speak in durationSec; "" if silent action shot).
-                        4. "durationSec": either 5 or 10 (prefer %d unless heavy dialogue/action needs 10).
-                        """.formatted(visualStyle, lang, defaultDur);
+                        2. "action": English (20-40 words) describing ONLY visual motion to animate from the keyframe: character gestures/expressions/turning, hair/clothing/particle physics. Action continuity: the end pose of the previous scene is the start pose of this scene. Be concrete: NEVER use vague words like "a man", "a woman", "beautiful lighting"; refer to the character by name with visible traits. STRICTLY EXCLUDE comic panels, gutters, speech bubbles, captions, sound-effect letters, or text overlays.
+                        3. "camera": English camera flow terms continuing from the previous shot (e.g. slow push in, then medium close-up and pan following the movement).
+                        4. "transition": technique linking THIS scene to the NEXT one, one of "match_cut","whip_pan","object_wipe","push_pull","auto". Use "match_cut" whenever the next shot links Start Frame in the same location (NEVER blur/whip_pan before a linked shot); use "whip_pan"/"object_wipe"/"push_pull" only when changing location or flashback.
+                        5. "transitionFocus": the object to push into when transition is push_pull, else "".
+                        6. "linkPrevFrame": true ONLY when this shot continues in the SAME physical location/timeline right after the previous shot. Set false whenever location changes, flashback begins/ends, or a sharp scene cut occurs.
+                        7. "useTargetKeyframe": false for direct same-angle match_cut continuations (keep clean Start Frame + Sheets only); set true when linkPrevFrame is true AND this shot swings to a dramatically new angle or highlights a new prop/object from the comic panel.
+                        8. "audioType": one of "dialogue" (character speaks or inner thought), "narration" (storyteller voiceover), or "ambient_only" (establishing shot, location/layout intro, environment atmosphere, silent action, or sound-effect-only shot with NO spoken voiceover). CRITICAL RULE: If dialogueSeed is empty OR the shot only introduces scenery/layout/environment/SFX, you MUST set "audioType": "ambient_only", "speaker": "", and "dialogue": "" — NEVER invent spoken narration for layout or environment shots!
+                        9. "ambientSfx": Concise English environmental sound cue for the video audio (6-14 words, e.g. "soft crackling candle flame, distant summer cicadas, gentle night breeze"). ALWAYS fill this even when spoken dialogue exists.
+                        10. "speaker": who speaks the dialogue (%s; MUST be "" when audioType is "ambient_only").
+                        11. "dialogue": Natural spoken %s voiceover/dialogue faithful to dialogueSeed (MUST be "" when audioType is "ambient_only"; exclude pure SFX words like "KÉT!", "RẦM!", "VO VE" and exclude scene/layout labels).
+                        12. "durationSec": 5, 8, or 10 (prefer %d; choose 8 or 10 when heavy dialogue/action needs extra time).
+                        """.formatted(visualStyle, speakerHint, lang, defaultDur);
                 List<Map<String, Object>> compactInput = new ArrayList<>();
                 for (AnimShotSeed s : chunk) {
                     Map<String, Object> m = new LinkedHashMap<>();
@@ -3198,19 +4963,16 @@ public final class ComicStudioService {
                     m.put("part", s.part());
                     m.put("pageId", s.pageId());
                     m.put("panel", s.panelIndex());
-                    m.put("visualDesc", s.rawDesc());
+                    m.put("refs", s.refs());
+                    m.put("visualDesc", stripTextDirectivesForTextless(s.rawDesc()));
                     m.put("dialogueSeed", s.dialogueSeed());
                     compactInput.add(m);
                 }
-                Map<String, Object> chatReq = new LinkedHashMap<>();
-                chatReq.put("model", "muse-chat");
-                chatReq.put("temperature", 0.35);
-                chatReq.put("messages", List.of(
-                        Map.of("role", "system", "content", sysPrompt),
-                        Map.of("role", "user", "content", "Adapt these comic panels into animated video scenes JSON:\n" + LocalJson.stringify(compactInput))
-                ));
-                String reply = callMuseChat(chatReq);
-                Map<String, Object> parsed = parseJsonFromAssistant(reply);
+                ChatJsonResult llmRes = callScriptLlmJsonWithDualEngine(
+                        sysPrompt,
+                        "Adapt these comic panels into animated video scenes JSON:\n" + LocalJson.stringify(compactInput),
+                        0.35, accId, prxId, null, "Storyboard Bước 5");
+                Map<String, Object> parsed = llmRes.json();
                 if (parsed.get("scenes") instanceof List<?> sList) {
                     for (Object o : sList) {
                         if (!(o instanceof Map<?, ?> sm)) continue;
@@ -3221,24 +4983,66 @@ public final class ComicStudioService {
             } catch (Exception ex) {
                 usedFallback = true;
                 if (warning.isEmpty()) {
-                    warning = "AI Chat tạm bận — đã tự chuyển kịch bản góc thành prompt hoạt hình để bạn chỉnh sửa/render ngay (" + ex.getMessage() + ").";
+                    warning = "AI Chat tạm bận — đã tự chuyển kịch bản gốc thành prompt hoạt hình để bạn chỉnh sửa/render ngay (" + ex.getMessage() + ").";
                 }
             }
         }
 
         List<Map<String, Object>> generatedForPart = new ArrayList<>();
         long now = System.currentTimeMillis();
+        int seedPos = 0;
         for (AnimShotSeed seed : seeds) {
             Map<String, Object> ai = aiByScene.getOrDefault(seed.sceneId(), Map.of());
+            String action = LocalJson.getString(ai, "action", "").trim();
+            String camera = LocalJson.getString(ai, "camera", "").trim();
             String motionPrompt = LocalJson.getString(ai, "motionPrompt", "").trim();
-            if (motionPrompt.isEmpty()) {
+            if (action.isEmpty() && motionPrompt.isEmpty()) {
                 usedFallback = true;
                 motionPrompt = buildFallbackMotionPrompt(visualStyle, seed.rawDesc());
+                action = motionPrompt;
+            } else if (action.isEmpty()) {
+                action = motionPrompt;
             }
-            String dialogue = ai.containsKey("dialogue")
+            if (camera.isEmpty()) camera = "Subtle slow camera push-in continuing from the previous shot";
+            if (motionPrompt.isEmpty()) motionPrompt = (action + " " + camera).trim();
+            String rawDialogue = ai.containsKey("dialogue")
                     ? LocalJson.getString(ai, "dialogue", "").trim()
                     : seed.dialogueSeed();
-            int dur = getInt(ai, "durationSec", defaultDur) >= 8 ? 10 : defaultDur;
+            if (isNonSpokenSfxOrLayoutText(rawDialogue)) rawDialogue = "";
+            String audioType = normalizeSceneAudioType(LocalJson.getString(ai, "audioType", ""), rawDialogue, seed.rawDesc());
+            // Neu anh khong co chu thoai (dialogueSeed rong) ma AI tu bia narration/thoai cho canh moi truong -> ep ve ambient_only
+            if (seed.dialogueSeed().isBlank() && !ai.containsKey("audioType")) {
+                audioType = "ambient_only";
+            }
+            String dialogue = "ambient_only".equals(audioType) ? "" : rawDialogue;
+            String ambientSfx = LocalJson.getString(ai, "ambientSfx", "").trim();
+            if (ambientSfx.isEmpty()) {
+                ambientSfx = buildFallbackAmbientSfx(seed.rawDesc());
+            }
+            int aiDur = normalizeAnimDurationSec(getInt(ai, "durationSec", defaultDur));
+            int dur = computeSmartSceneDurationSec(audioType, dialogue, aiDur);
+            String speaker = "ambient_only".equals(audioType) ? "" : LocalJson.getString(ai, "speaker", "").trim();
+            if (speaker.isEmpty() && !dialogue.isEmpty()) {
+                speaker = "narration".equals(audioType) ? "narrator" : inferSpeakerFromSeed(comic, seed.refs(), dialogue);
+            }
+
+            AnimShotSeed prevSeed = seedPos > 0 ? seeds.get(seedPos - 1) : null;
+            boolean samePartAsPrev = prevSeed != null && prevSeed.part() == seed.part();
+            boolean locationShifted = samePartAsPrev && isLocationSwitch(comic, prevSeed.refs(), seed.refs());
+            boolean flashbackShifted = samePartAsPrev && isFlashbackOrTimeJump(prevSeed.rawDesc(), seed.rawDesc());
+            boolean aiSaysLink = !(ai.get("linkPrevFrame") instanceof Boolean lb) || lb;
+            boolean linkPrev = samePartAsPrev && !locationShifted && !flashbackShifted && aiSaysLink;
+            String normTrans = ScenePromptComposer.normalize(LocalJson.getString(ai, "transition", "auto"));
+            boolean useTargetKf = false;
+            if (linkPrev) {
+                if (ai.get("useTargetKeyframe") instanceof Boolean uk) {
+                    useTargetKf = uk || isStrongCameraAngleShift(seed.rawDesc(), camera);
+                } else {
+                    useTargetKf = hasNewPropOrCharacter(comic, prevSeed.refs(), seed.refs())
+                            || isStrongCameraAngleShift(seed.rawDesc(), camera)
+                            || ScenePromptComposer.PUSH_PULL.equals(normTrans);
+                }
+            }
 
             Map<String, Object> sc = new LinkedHashMap<>();
             sc.put("sceneId", seed.sceneId());
@@ -3248,16 +5052,33 @@ public final class ComicStudioService {
             sc.put("keyframeRel", seed.keyframeRel());
             sc.put("refs", seed.refs());
             sc.put("motionPrompt", motionPrompt);
+            sc.put("action", action);
+            sc.put("camera", camera);
+            sc.put("transition", normTrans);
+            sc.put("transitionFocus", LocalJson.getString(ai, "transitionFocus", "").trim());
+            sc.put("linkPrevFrame", linkPrev);
+            sc.put("useTargetKeyframe", useTargetKf);
+            sc.put("audioType", audioType);
+            sc.put("ambientSfx", ambientSfx);
+            sc.put("speaker", speaker);
+            sc.put("voiceOverride", "");
             sc.put("dialogue", dialogue);
             sc.put("durationSec", dur);
             sc.put("enabled", true);
             sc.put("status", "pending");
             sc.put("videoRel", "");
+            sc.put("lastFrameRel", "");
             sc.put("lastError", "");
             sc.put("updatedAt", now);
             generatedForPart.add(sc);
+            seedPos++;
         }
 
+        List<Map<String, Object>> availVoices = fetchTtsVoicesList();
+        boolean needAutoDna;
+        String dnaSeedSnapshot;
+        String dnaLockSnapshot;
+        String dnaAnchorSnapshot;
         synchronized (projectLock) {
             Map<String, Object> anim = loadAnimationRaw(dir);
             anim.put("aspectRatio", aspect);
@@ -3266,6 +5087,29 @@ public final class ComicStudioService {
             anim.put("audioMode", audioMode);
             anim.put("voice", voice);
             anim.put("burnSubtitles", burnSubtitles);
+            if (body != null) {
+                if (body.containsKey("videoProvider")) {
+                    anim.put("videoProvider", GoogleFlowAccountService.normalizeProvider(LocalJson.getString(body, "videoProvider", "muse")));
+                }
+                if (body.containsKey("googleModel")) {
+                    anim.put("googleModel", GoogleVeoApiClient.normalizeModel(LocalJson.getString(body, "googleModel", "")));
+                }
+                if (body.containsKey("fallbackToMuse")) {
+                    anim.put("fallbackToMuse", !Boolean.FALSE.equals(body.get("fallbackToMuse")));
+                }
+            }
+            if (LocalJson.getString(anim, "lockedSeed", "").isBlank()) {
+                anim.put("lockedSeed", String.valueOf(100000 + new java.util.Random().nextInt(899999)));
+            }
+            needAutoDna = LocalJson.getString(anim, "lockBlock", "").isBlank()
+                    || LocalJson.getString(anim, "visualAnchor", "").isBlank();
+            if (LocalJson.getString(anim, "lockBlock", "").isBlank()) {
+                anim.put("lockBlock", buildDefaultLockBlock(comic));
+            }
+            if (LocalJson.getString(anim, "visualAnchor", "").isBlank()) {
+                anim.put("visualAnchor", visualStyle + ", consistent color palette, consistent lens and lighting across every shot");
+            }
+            anim.putIfAbsent("seamless", true);
 
             List<Map<String, Object>> mergedScenes = new ArrayList<>();
             if (partFilter > 0 && anim.get("scenes") instanceof List<?> oldList) {
@@ -3286,9 +5130,45 @@ public final class ComicStudioService {
                 return Integer.compare(getInt(a, "panelIndex", 1), getInt(b, "panelIndex", 1));
             });
 
+            populateSceneTransitions(mergedScenes, !Boolean.FALSE.equals(anim.get("seamless")), true);
             anim.put("scenes", mergedScenes);
+
+            // Auto Voice Cast thong minh theo vai tro & gioi tinh nhan vat (giu nguyen vai da chon tay)
+            if (!availVoices.isEmpty()) {
+                Map<String, Object> existingCast = anim.get("voiceCast") instanceof Map<?, ?> vc
+                        ? new LinkedHashMap<>((Map<String, Object>) vc) : new LinkedHashMap<>();
+                Map<String, Object> nextCast = autoAssignVoiceCast(comic, mergedScenes, availVoices, existingCast);
+                anim.put("voiceCast", nextCast);
+                anim.put("voiceCastAutoAssigned", true);
+                if (LocalJson.getString(anim, "voice", "").isBlank() && !LocalJson.getString(nextCast, "narrator", "").isBlank()) {
+                    anim.put("voice", LocalJson.getString(nextCast, "narrator", ""));
+                }
+            }
+            dnaSeedSnapshot = LocalJson.getString(anim, "lockedSeed", "");
+            dnaLockSnapshot = LocalJson.getString(anim, "lockBlock", "");
+            dnaAnchorSnapshot = LocalJson.getString(anim, "visualAnchor", "");
             anim.put("updatedAt", now);
             writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
+        }
+
+        // Auto Khoa DNA & Visual Anchor ngoai projectLock (khong chan SSE/GET)
+        if (needAutoDna) {
+            try {
+                Map<String, Object> dnaParsed = synthesizeContinuityDnaJson(
+                        comic, dnaLockSnapshot, dnaAnchorSnapshot, dnaSeedSnapshot, accId, prxId);
+                String newLock = LocalJson.getString(dnaParsed, "lockBlock", "").trim();
+                String newAnchor = LocalJson.getString(dnaParsed, "visualAnchor", "").trim();
+                synchronized (projectLock) {
+                    Map<String, Object> freshAnim = loadAnimationRaw(dir);
+                    if (!newLock.isEmpty()) freshAnim.put("lockBlock", newLock);
+                    if (!newAnchor.isEmpty()) freshAnim.put("visualAnchor", newAnchor);
+                    freshAnim.put("dnaAutoRefined", true);
+                    freshAnim.put("updatedAt", System.currentTimeMillis());
+                    writeJsonFile(dir.resolve("anim").resolve("animation.json"), freshAnim);
+                }
+            } catch (Exception ignored) {
+                // Giu default lockBlock/visualAnchor an toan
+            }
         }
         notifyChanged();
 
@@ -3327,11 +5207,43 @@ public final class ComicStudioService {
             Map<String, Object> anim = loadAnimationRaw(dir);
             if (body != null) {
                 if (body.containsKey("aspectRatio")) anim.put("aspectRatio", LocalJson.getString(body, "aspectRatio", "9:16"));
-                if (body.containsKey("defaultDuration")) anim.put("defaultDuration", getInt(body, "defaultDuration", 5) == 10 ? 10 : 5);
+                if (body.containsKey("defaultDuration")) anim.put("defaultDuration", normalizeAnimDurationSec(getInt(body, "defaultDuration", 5)));
                 if (body.containsKey("inputMode")) anim.put("inputMode", LocalJson.getString(body, "inputMode", "panel"));
                 if (body.containsKey("audioMode")) anim.put("audioMode", LocalJson.getString(body, "audioMode", "tts"));
                 if (body.containsKey("voice")) anim.put("voice", LocalJson.getString(body, "voice", ""));
                 if (body.containsKey("burnSubtitles")) anim.put("burnSubtitles", !Boolean.FALSE.equals(body.get("burnSubtitles")));
+                if (body.containsKey("seamless")) anim.put("seamless", !Boolean.FALSE.equals(body.get("seamless")));
+                if (body.containsKey("lockBlock")) anim.put("lockBlock", LocalJson.getString(body, "lockBlock", "").trim());
+                if (body.containsKey("visualAnchor")) anim.put("visualAnchor", LocalJson.getString(body, "visualAnchor", "").trim());
+                if (body.containsKey("lockedSeed")) anim.put("lockedSeed", LocalJson.getString(body, "lockedSeed", "").trim());
+                if (body.containsKey("mixNativeSfx")) anim.put("mixNativeSfx", !Boolean.FALSE.equals(body.get("mixNativeSfx")));
+                if (body.containsKey("nativeSfxDb") && body.get("nativeSfxDb") instanceof Number ndb) {
+                    anim.put("nativeSfxDb", Math.max(-30.0, Math.min(-4.0, ndb.doubleValue())));
+                }
+                if (body.containsKey("bgmSource")) anim.put("bgmSource", LocalJson.getString(body, "bgmSource", "").trim());
+                if (body.containsKey("bgmName")) anim.put("bgmName", LocalJson.getString(body, "bgmName", "").trim());
+                if (body.containsKey("bgmVolumeDb") && body.get("bgmVolumeDb") instanceof Number bdb) {
+                    anim.put("bgmVolumeDb", Math.max(-32.0, Math.min(-4.0, bdb.doubleValue())));
+                }
+                if (body.containsKey("crossfadeSceneCut")) anim.put("crossfadeSceneCut", !Boolean.FALSE.equals(body.get("crossfadeSceneCut")));
+                if (body.containsKey("videoProvider")) {
+                    anim.put("videoProvider", GoogleFlowAccountService.normalizeProvider(LocalJson.getString(body, "videoProvider", "muse")));
+                }
+                if (body.containsKey("googleModel")) {
+                    anim.put("googleModel", GoogleVeoApiClient.normalizeModel(LocalJson.getString(body, "googleModel", "")));
+                }
+                if (body.containsKey("fallbackToMuse")) {
+                    anim.put("fallbackToMuse", !Boolean.FALSE.equals(body.get("fallbackToMuse")));
+                }
+                if (body.get("voiceCast") instanceof Map<?, ?> vcMap) {
+                    Map<String, Object> cleanCast = new LinkedHashMap<>();
+                    for (var e : vcMap.entrySet()) {
+                        String k = String.valueOf(e.getKey()).trim();
+                        String v = e.getValue() != null ? String.valueOf(e.getValue()).trim() : "";
+                        if (!k.isEmpty()) cleanCast.put(k, v);
+                    }
+                    anim.put("voiceCast", cleanCast);
+                }
 
                 Map<String, Map<String, Object>> oldById = new LinkedHashMap<>();
                 if (anim.get("scenes") instanceof List<?> oldList) {
@@ -3365,19 +5277,182 @@ public final class ComicStudioService {
                         if (inSc.containsKey("keyframeRel")) base.put("keyframeRel", LocalJson.getString(inSc, "keyframeRel", ""));
                         if (inSc.get("refs") instanceof List<?> rl) base.put("refs", rl);
                         if (inSc.containsKey("motionPrompt")) base.put("motionPrompt", LocalJson.getString(inSc, "motionPrompt", "").trim());
+                        if (inSc.containsKey("action")) base.put("action", LocalJson.getString(inSc, "action", "").trim());
+                        if (inSc.containsKey("camera")) base.put("camera", LocalJson.getString(inSc, "camera", "").trim());
+                        String oldTrans = LocalJson.getString(base, "transition", "auto");
+                        String oldFocus = LocalJson.getString(base, "transitionFocus", "");
+                        if (inSc.containsKey("transition")) base.put("transition", ScenePromptComposer.normalize(LocalJson.getString(inSc, "transition", "auto")));
+                        if (inSc.containsKey("transitionFocus")) base.put("transitionFocus", LocalJson.getString(inSc, "transitionFocus", "").trim());
+                        boolean transChanged = !oldTrans.equals(LocalJson.getString(base, "transition", "auto"))
+                                || !oldFocus.equals(LocalJson.getString(base, "transitionFocus", ""));
+                        if (inSc.containsKey("transitionIn") && !transChanged) {
+                            base.put("transitionIn", LocalJson.getString(inSc, "transitionIn", "").trim());
+                        } else if (transChanged) {
+                            base.remove("transitionOut");
+                        }
+                        if (inSc.containsKey("transitionOut") && !transChanged) {
+                            base.put("transitionOut", LocalJson.getString(inSc, "transitionOut", "").trim());
+                        }
+                        if (inSc.containsKey("linkPrevFrame")) {
+                            boolean nv = Boolean.TRUE.equals(inSc.get("linkPrevFrame"));
+                            if (!Boolean.valueOf(nv).equals(base.get("linkPrevFrame"))) {
+                                base.remove("transitionIn");
+                                if (!updated.isEmpty()) {
+                                    Map<String, Object> prevSc = updated.get(updated.size() - 1);
+                                    prevSc.put("transition", "auto");
+                                    prevSc.remove("transitionOut");
+                                }
+                            }
+                            base.put("linkPrevFrame", nv);
+                        }
+                        if (inSc.containsKey("useTargetKeyframe")) {
+                            base.put("useTargetKeyframe", Boolean.TRUE.equals(inSc.get("useTargetKeyframe")));
+                        }
+                        if (inSc.containsKey("audioType")) {
+                            String rawAt = LocalJson.getString(inSc, "audioType", "").trim().toLowerCase(Locale.ROOT);
+                            String savedAt = switch (rawAt) {
+                                case "ambient_only", "ambient", "silent", "sfx", "environment" -> "ambient_only";
+                                case "narration", "narrator", "voiceover" -> "narration";
+                                default -> "dialogue";
+                            };
+                            base.put("audioType", savedAt);
+                        }
+                        if (inSc.containsKey("ambientSfx")) base.put("ambientSfx", LocalJson.getString(inSc, "ambientSfx", "").trim());
+                        if (inSc.containsKey("speaker")) base.put("speaker", LocalJson.getString(inSc, "speaker", "").trim());
+                        if (inSc.containsKey("voiceOverride")) base.put("voiceOverride", LocalJson.getString(inSc, "voiceOverride", "").trim());
                         if (inSc.containsKey("dialogue")) base.put("dialogue", LocalJson.getString(inSc, "dialogue", "").trim());
-                        if (inSc.containsKey("durationSec")) base.put("durationSec", getInt(inSc, "durationSec", 5) >= 8 ? 10 : 5);
+                        if (inSc.containsKey("durationSec")) base.put("durationSec", normalizeAnimDurationSec(getInt(inSc, "durationSec", 5)));
                         if (inSc.containsKey("enabled")) base.put("enabled", !Boolean.FALSE.equals(inSc.get("enabled")));
                         updated.add(base);
                     }
+                    populateSceneTransitions(updated, !Boolean.FALSE.equals(anim.get("seamless")), false);
                     anim.put("scenes", updated);
                 }
             }
             anim.put("updatedAt", System.currentTimeMillis());
             writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
         }
+        backfillMissingLastFrames(dir);
         notifyChanged();
         return Map.of("ok", true, "animation", loadAnimationView(projectId, dir));
+    }
+
+    private static Map<String, Object> resolveSceneFrameQuality(Map<String, Object> sc, Path imgFile) {
+        if (sc != null && sc.get("lastFrameLuma") instanceof Number ln && sc.get("lastFrameSharpness") instanceof Number sn) {
+            double luma = ln.doubleValue();
+            double sharp = sn.doubleValue();
+            boolean dark = luma < 18.0;
+            boolean blur = sharp < 5.5;
+            String lbl = LocalJson.getString(sc, "lastFrameQualityLabel",
+                    dark && blur ? "Tối & nhòe" : (dark ? "Frame tối" : (blur ? "Frame hơi nhòe" : "Sắc nét")));
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("meanLuma", luma);
+            m.put("sharpness", sharp);
+            m.put("darkWarning", dark);
+            m.put("blurWarning", blur);
+            m.put("label", lbl);
+            return m;
+        }
+        ComicRenderer.FrameQuality q = ComicRenderer.assessFrameQuality(imgFile);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("meanLuma", q.meanLuma());
+        m.put("sharpness", q.sharpness());
+        m.put("darkWarning", q.darkWarning());
+        m.put("blurWarning", q.blurWarning());
+        m.put("label", q.label());
+        return m;
+    }
+
+    private static Map<String, Object> buildFrameQualityFields(Path lfPath) {
+        ComicRenderer.FrameQuality q = ComicRenderer.assessFrameQuality(lfPath);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("lastFrameLuma", q.meanLuma());
+        m.put("lastFrameSharpness", q.sharpness());
+        m.put("lastFrameWarn", q.darkWarning() || q.blurWarning());
+        m.put("lastFrameQualityLabel", q.label());
+        return m;
+    }
+
+    static boolean isLocationSwitch(Map<String, Object> comic, List<String> prevRefs, List<String> curRefs) {
+        if (comic == null || prevRefs == null || curRefs == null) return false;
+        if (!(comic.get("locations") instanceof Map<?, ?> locs) || locs.isEmpty()) return false;
+        Set<String> prevLocs = new LinkedHashSet<>();
+        Set<String> curLocs = new LinkedHashSet<>();
+        for (String r : prevRefs) if (locs.containsKey(r)) prevLocs.add(r);
+        for (String r : curRefs) if (locs.containsKey(r)) curLocs.add(r);
+        if (prevLocs.isEmpty() || curLocs.isEmpty()) return false;
+        for (String c : curLocs) {
+            if (prevLocs.contains(c)) return false;
+        }
+        return true;
+    }
+
+    static boolean hasNewPropOrCharacter(Map<String, Object> comic, List<String> prevRefs, List<String> curRefs) {
+        if (curRefs == null || curRefs.isEmpty()) return false;
+        Set<String> prevSet = new LinkedHashSet<>();
+        if (prevRefs != null) prevSet.addAll(prevRefs);
+        Map<?, ?> locs = comic != null && comic.get("locations") instanceof Map<?, ?> lm ? lm : Map.of();
+        for (String r : curRefs) {
+            if (r == null || r.isBlank() || locs.containsKey(r)) continue;
+            if (!prevSet.contains(r)) return true;
+        }
+        return false;
+    }
+
+    private static String inferSpeakerFromSeed(Map<String, Object> comic, List<String> refs, String dialogue) {
+        String low = dialogue == null ? "" : dialogue.toLowerCase(Locale.ROOT);
+        if (low.contains("hệ thống") || low.contains("điểm bị động") || low.contains("khởi động") || low.contains("lv.")) {
+            return "system";
+        }
+        if (refs != null) {
+            for (String r : refs) {
+                if (r != null && r.contains("@")) {
+                    return r.substring(0, r.indexOf('@'));
+                }
+            }
+        }
+        return "narrator";
+    }
+
+    @SuppressWarnings("unchecked")
+    private void backfillMissingLastFrames(Path dir) {
+        String ffmpeg = ComicRenderer.resolveFfmpegExecutable();
+        if (ffmpeg == null) return;
+        List<String[]> work = new ArrayList<>();
+        synchronized (projectLock) {
+            Map<String, Object> anim = loadAnimationRaw(dir);
+            if (!(anim.get("scenes") instanceof List<?> sl)) return;
+            for (int i = 0; i < sl.size(); i++) {
+                if (!(sl.get(i) instanceof Map<?, ?> rawSc)) continue;
+                Map<String, Object> sc = (Map<String, Object>) rawSc;
+                String sid = LocalJson.getString(sc, "sceneId", "");
+                String vRel = LocalJson.getString(sc, "videoRel", "");
+                if (sid.isEmpty() || vRel.isEmpty()) continue;
+                Path vFile = dir.resolve(vRel).normalize();
+                if (!vFile.startsWith(dir) || !Files.isRegularFile(vFile)) continue;
+                String lfRel = LocalJson.getString(sc, "lastFrameRel", "");
+                Path lfFile = lfRel.isEmpty() ? null : dir.resolve(lfRel).normalize();
+                boolean need = (lfFile == null || !lfFile.startsWith(dir) || !Files.isRegularFile(lfFile)
+                        || ComicRenderer.estimateMeanLuma(lfFile) < 16.0);
+                if (need) {
+                    String safeName = sid.replaceAll("[^a-zA-Z0-9_.-]", "_");
+                    work.add(new String[]{sid, vRel, "anim/frames/" + safeName + "_last.jpg"});
+                }
+            }
+        }
+        for (String[] item : work) {
+            try {
+                Path vFile = dir.resolve(item[1]).normalize();
+                Path lfPath = dir.resolve(item[2]).normalize();
+                if (ComicRenderer.extractCrispLastFrameJpg(ffmpeg, vFile, lfPath)) {
+                    Map<String, Object> upd = new LinkedHashMap<>();
+                    upd.put("lastFrameRel", item[2]);
+                    upd.putAll(buildFrameQualityFields(lfPath));
+                    updateAnimationSceneFields(dir, item[0], upd);
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -3409,6 +5484,129 @@ public final class ComicStudioService {
         return out;
     }
 
+    @SuppressWarnings("unchecked")
+    private void updateAnimationSceneFields(Path dir, String sceneId, Map<String, Object> fields) {
+        if (dir == null || sceneId == null || sceneId.isBlank() || fields == null || fields.isEmpty()) return;
+        synchronized (projectLock) {
+            try {
+                Map<String, Object> anim = loadAnimationRaw(dir);
+                if (anim.get("scenes") instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Map<?, ?> m && sceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
+                            Map<String, Object> sc = (Map<String, Object>) m;
+                            for (Map.Entry<String, Object> e : fields.entrySet()) {
+                                if (e.getValue() == null) sc.remove(e.getKey());
+                                else sc.put(e.getKey(), e.getValue());
+                            }
+                            sc.put("updatedAt", System.currentTimeMillis());
+                            break;
+                        }
+                    }
+                }
+                anim.put("updatedAt", System.currentTimeMillis());
+                writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static String formatElapsedSec(long ms) {
+        return String.format(Locale.US, "%.1fs", Math.max(0L, ms) / 1000.0);
+    }
+
+    private String resolveAccountLabelById(String accId) {
+        if (accId == null || accId.isBlank()) return "";
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/admin/accounts"))
+                    .timeout(Duration.ofSeconds(3))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                Map<String, Object> root = LocalJson.parseObject(resp.body());
+                if (root.get("accounts") instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Map<?, ?> m && accId.equals(LocalJson.getString((Map<String, Object>) m, "id", ""))) {
+                            return LocalJson.getString((Map<String, Object>) m, "label", accId);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return accId;
+    }
+
+    @FunctionalInterface
+    interface SceneAnimRunner {
+        boolean runScene(String sceneId);
+    }
+
+    static boolean runAnimSceneSequence(
+            ComicJob job, List<String> sceneIds, boolean stopOnError, SceneAnimRunner runner) {
+        for (String sid : sceneIds) {
+            if (job.cancelled.get() || (stopOnError && job.abortOnError.get())) {
+                return false;
+            }
+            boolean ok = runner.runScene(sid);
+            if (!ok && stopOnError) {
+                job.abortOnError.set(true);
+                if (job.stopReason.isEmpty()) {
+                    job.stopReason = !job.lastError.isEmpty() ? job.lastError : ("Lỗi render cảnh " + sid);
+                }
+                job.log("🛑 Dừng chạy Tự động A-Z Bước 5 do render cảnh " + sid + " bị lỗi: " + job.stopReason);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Tach danh sach canh can render thanh cac chuoi (chain) doc lap tai cac diem ngat Start Frame (linkPrevFrame=false
+     * hoac doi phan/khong lien ke). Ben trong moi chuoi van chay tuan tu 100% de trich Frame cuoi, con cac chuoi doc lap
+     * chay song song tren cac tai khoan Video ranh.
+     */
+    @SuppressWarnings("unchecked")
+    static List<List<String>> partitionAnimSceneChains(
+            List<Map<String, Object>> allScenes, List<String> requestedIds, boolean seamlessMode) {
+        List<List<String>> chains = new ArrayList<>();
+        if (requestedIds == null || requestedIds.isEmpty()) return chains;
+        if (!seamlessMode || allScenes == null || allScenes.isEmpty()) {
+            for (String sid : requestedIds) chains.add(List.of(sid));
+            return chains;
+        }
+        Map<String, Integer> idxById = new LinkedHashMap<>();
+        for (int i = 0; i < allScenes.size(); i++) {
+            String id = LocalJson.getString(allScenes.get(i), "sceneId", "");
+            if (!id.isEmpty()) idxById.put(id, i);
+        }
+        int prevGlobalIdx = -999;
+        int prevPart = -999;
+        for (String sid : requestedIds) {
+            Integer gi = idxById.get(sid);
+            Map<String, Object> sc = (gi != null && gi >= 0 && gi < allScenes.size()) ? allScenes.get(gi) : null;
+            int curPart = sc != null ? getInt(sc, "part", 1) : 1;
+            boolean linkPrev = sc != null && Boolean.TRUE.equals(sc.get("linkPrevFrame"));
+            boolean continuesChain = !chains.isEmpty()
+                    && linkPrev
+                    && gi != null
+                    && gi == prevGlobalIdx + 1
+                    && curPart == prevPart;
+            if (continuesChain) {
+                chains.get(chains.size() - 1).add(sid);
+            } else {
+                List<String> fresh = new ArrayList<>();
+                fresh.add(sid);
+                chains.add(fresh);
+            }
+            prevGlobalIdx = gi != null ? gi : -999;
+            prevPart = curPart;
+        }
+        return chains;
+    }
+
+    @SuppressWarnings("unchecked")
     private void processAnimationScenes(
             ComicJob job,
             Path dir,
@@ -3418,30 +5616,45 @@ public final class ComicStudioService {
             String accId,
             String prxId) {
         if (sceneIds.isEmpty()) return;
-        int freeAccs = (accId == null || accId.isBlank()) ? countFreeVideoAccounts() : 1;
-        int workers = Math.max(1, Math.min(sceneIds.size(), Math.min(freeAccs, 32)));
+        boolean stopOnError = "anim_auto".equalsIgnoreCase(job.action);
+        Map<String, Object> animCfg = loadAnimationRaw(dir);
+        String videoProvider = GoogleFlowAccountService.normalizeProvider(
+                (job != null && job.jobOptions.get("videoProvider") != null)
+                        ? LocalJson.getString(job.jobOptions, "videoProvider", "")
+                        : LocalJson.getString(animCfg, "videoProvider", GoogleFlowAccountService.PROVIDER_MUSE));
+        int freeAccs = (accId == null || accId.isBlank()) ? countFreeVideoAccounts(videoProvider) : 1;
+        boolean seamlessMode = !Boolean.FALSE.equals(animCfg.get("seamless"));
+        List<Map<String, Object>> allScenes = new ArrayList<>();
+        if (animCfg.get("scenes") instanceof List<?> scl) {
+            for (Object o : scl) if (o instanceof Map<?, ?> m) allScenes.add((Map<String, Object>) m);
+        }
+
+        List<List<String>> chains = partitionAnimSceneChains(allScenes, sceneIds, seamlessMode);
+        int workers = Math.max(1, Math.min(chains.size(), Math.min(freeAccs, 32)));
         if (workers == 1) {
-            for (String sid : sceneIds) {
-                if (job.cancelled.get()) break;
-                executeSingleAnimationScene(job, dir, comic, man, sid, accId, prxId);
+            if (seamlessMode && chains.stream().anyMatch(c -> c.size() > 1)) {
+                job.log("🔗 Chế độ nối tiếp liền mạch: render tuần tự " + chains.size() + " chuỗi (" + sceneIds.size() + " cảnh) để lấy Frame cuối cảnh trước...");
             }
+            runAnimSceneSequence(job, sceneIds, stopOnError, sid ->
+                    executeSingleAnimationScene(job, dir, comic, man, sid, accId, prxId));
+            notifyChanged();
             return;
         }
         ExecutorService exec = Executors.newFixedThreadPool(workers, r -> {
-            Thread t = new Thread(r, "comic-anim-worker");
+            Thread t = new Thread(r, "comic-anim-chain-worker");
             t.setDaemon(true);
             return t;
         });
         try {
-            CompletionService<Void> ecs = new ExecutorCompletionService<>(exec);
-            List<Future<Void>> futures = new ArrayList<>();
-            job.log("🎬 Phân phối song song qua " + workers + " luồng tài khoản Video rảnh...");
+            CompletionService<Boolean> ecs = new ExecutorCompletionService<>(exec);
+            List<Future<Boolean>> futures = new ArrayList<>();
+            job.log("🎬 Phân phối song song " + chains.size() + " chuỗi cảnh độc lập qua " + workers + " luồng tài khoản Video (bên trong mỗi chuỗi vẫn nối Start Frame tuần tự)...");
             notifyChanged();
-            for (String sid : sceneIds) {
+            for (List<String> chain : chains) {
                 futures.add(ecs.submit(() -> {
-                    if (job.cancelled.get()) return null;
-                    executeSingleAnimationScene(job, dir, comic, man, sid, accId, prxId);
-                    return null;
+                    if (job.cancelled.get() || (stopOnError && job.abortOnError.get())) return Boolean.TRUE;
+                    return runAnimSceneSequence(job, chain, stopOnError, sid ->
+                            executeSingleAnimationScene(job, dir, comic, man, sid, accId, prxId));
                 }));
             }
             for (int i = 0; i < futures.size(); i++) {
@@ -3449,44 +5662,90 @@ public final class ComicStudioService {
                     ecs.take().get();
                 } catch (Exception ignored) {
                 }
+                if (stopOnError && job.abortOnError.get()) {
+                    for (Future<Boolean> f : futures) {
+                        if (!f.isDone()) f.cancel(false);
+                    }
+                }
             }
         } finally {
             exec.shutdownNow();
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private void executeSingleAnimationScene(
+    private boolean executeSingleAnimationScene(
             ComicJob job, Path dir, Map<String, Object> comic, Map<String, Object> man,
             String sceneId, String accId, String prxId) {
+        long t0 = System.currentTimeMillis();
         job.activeKeys.add(sceneId);
         updateConcurrentCurrentKey(job, job.activeKeys);
+        String accDisplay = (accId != null && !accId.isBlank()) ? resolveAccountLabelById(accId) : "Đang phân bổ TK...";
+        Map<String, Object> initTelemetry = new LinkedHashMap<>();
+        initTelemetry.put("status", "rendering");
+        initTelemetry.put("renderStage", "queued");
+        initTelemetry.put("renderStartedAt", t0);
+        initTelemetry.put("renderDurationMs", 0L);
+        initTelemetry.put("renderAccountId", accId != null ? accId : "");
+        initTelemetry.put("renderAccountLabel", accDisplay);
+        initTelemetry.put("lastError", "");
+        updateAnimationSceneFields(dir, sceneId, initTelemetry);
         job.log("🎬 Đang dựng clip " + sceneId + "...");
         notifyChanged();
         try {
-            renderSingleAnimationScene(job, dir, comic, man, sceneId, accId, prxId);
-            job.markDone(sceneId);
-        } catch (Exception ex) {
-            String err = ex.getMessage() != null ? ex.getMessage() : "Lỗi tạo video cảnh";
-            job.markFailed(sceneId, err);
-            synchronized (projectLock) {
-                try {
-                    Map<String, Object> anim = loadAnimationRaw(dir);
-                    if (anim.get("scenes") instanceof List<?> list) {
-                        for (Object o : list) {
-                            if (o instanceof Map<?, ?> m && sceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
-                                Map<String, Object> sc = (Map<String, Object>) m;
-                                sc.put("status", "failed");
-                                sc.put("lastError", err);
-                                sc.put("updatedAt", System.currentTimeMillis());
-                                break;
-                            }
-                        }
-                    }
-                    writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
-                } catch (Exception ignored) {
-                }
+            AnimVideoResult res = renderSingleAnimationScene(job, dir, comic, man, sceneId, accId, prxId, t0);
+            job.done++;
+            job.failedKeys.remove(sceneId);
+            String accTxt = !res.accountLabel().isEmpty() ? res.accountLabel() : (!res.accountId().isEmpty() ? res.accountId() : "Muse AI");
+            job.log("✓ Xong " + sceneId + " (" + formatElapsedSec(res.elapsedMs()) + " · TK: " + accTxt + ")");
+            return true;
+        } catch (InterruptedException ie) {
+            long elapsed = System.currentTimeMillis() - t0;
+            if (job.abortOnError.get()) {
+                Map<String, Object> stopFields = new LinkedHashMap<>();
+                stopFields.put("status", "pending");
+                stopFields.put("renderStage", "stopped");
+                stopFields.put("renderStartedAt", 0L);
+                stopFields.put("renderDurationMs", elapsed);
+                updateAnimationSceneFields(dir, sceneId, stopFields);
+                job.log("⏹ Đã dừng cảnh " + sceneId + " do có cảnh trước bị lỗi.");
+                return true;
             }
+            String err = ie.getMessage() != null ? ie.getMessage() : "Đã hủy bởi người dùng";
+            Map<String, Object> errFields = new LinkedHashMap<>();
+            errFields.put("status", "failed");
+            errFields.put("renderStage", "failed");
+            errFields.put("renderStartedAt", 0L);
+            errFields.put("renderDurationMs", elapsed);
+            errFields.put("lastError", err);
+            updateAnimationSceneFields(dir, sceneId, errFields);
+            job.markFailed(sceneId, err);
+            return false;
+        } catch (Exception ex) {
+            long elapsed = System.currentTimeMillis() - t0;
+            String failedAccId = accId != null ? accId : "";
+            String failedAccLabel = accId != null && !accId.isBlank() ? accDisplay : "";
+            if (ex instanceof AnimRenderFailedException arf) {
+                elapsed = arf.elapsedMs;
+                if (!arf.accountId.isEmpty()) failedAccId = arf.accountId;
+                if (!arf.accountLabel.isEmpty()) failedAccLabel = arf.accountLabel;
+            }
+            String err = ex.getMessage() != null ? ex.getMessage() : "Lỗi tạo video cảnh";
+            Map<String, Object> errFields = new LinkedHashMap<>();
+            errFields.put("status", "failed");
+            errFields.put("renderStage", "failed");
+            errFields.put("renderStartedAt", 0L);
+            errFields.put("renderDurationMs", elapsed);
+            errFields.put("renderAccountId", failedAccId);
+            errFields.put("renderAccountLabel", failedAccLabel);
+            if (ex instanceof AnimRenderFailedException arf2) {
+                if (arf2.chatDeleted != null) errFields.put("chatDeleted", arf2.chatDeleted);
+                if (!arf2.chatDeleteNote.isEmpty()) errFields.put("chatDeleteNote", arf2.chatDeleteNote);
+            }
+            errFields.put("lastError", err);
+            updateAnimationSceneFields(dir, sceneId, errFields);
+            String accNote = !failedAccLabel.isEmpty() ? (" · TK: " + failedAccLabel) : "";
+            job.markFailed(sceneId, err + " (" + formatElapsedSec(elapsed) + accNote + ")");
+            return false;
         } finally {
             job.activeKeys.remove(sceneId);
             updateConcurrentCurrentKey(job, job.activeKeys);
@@ -3494,21 +5753,54 @@ public final class ComicStudioService {
         }
     }
 
+    private record ComposedAnimPrompt(
+            String prompt,
+            List<String> refDataUrls,
+            List<Map<String, Object>> refPlan,
+            boolean hasStartFrame,
+            boolean usedTargetKeyframe,
+            String aspect,
+            int durationSec
+    ) {}
+
+    private int refPriorityRank(Map<String, Object> comic, String refKey, boolean preferLocationBeforeProp) {
+        if (refKey == null) return 99;
+        if (refKey.contains("@")) return 1;
+        if (comic.get("characters") instanceof Map<?, ?> cm && cm.containsKey(refKey)) return 1;
+        boolean isLoc = comic.get("locations") instanceof Map<?, ?> lm && lm.containsKey(refKey);
+        boolean isProp = comic.get("props") instanceof Map<?, ?> pm && pm.containsKey(refKey);
+        if (preferLocationBeforeProp) {
+            if (isLoc) return 2;
+            if (isProp) return 3;
+        } else {
+            if (isProp) return 2;
+            if (isLoc) return 3;
+        }
+        return 4;
+    }
+
     @SuppressWarnings("unchecked")
-    private void renderSingleAnimationScene(
-            ComicJob job, Path dir, Map<String, Object> comic, Map<String, Object> man,
-            String sceneId, String accId, String prxId) throws Exception {
-        Map<String, Object> animSnapshot;
+    private ComposedAnimPrompt composeAnimationScenePrompt(
+            String projectId,
+            Path dir,
+            Map<String, Object> comic,
+            Map<String, Object> man,
+            Map<String, Object> animSnapshot,
+            String sceneId,
+            String aspectOverride,
+            boolean allowExtractPrevFrame,
+            boolean includeDataUrls) throws Exception {
+        List<Map<String, Object>> allSceneMaps = new ArrayList<>();
+        if (animSnapshot.get("scenes") instanceof List<?> asl) {
+            for (Object o : asl) if (o instanceof Map<?, ?> om) allSceneMaps.add((Map<String, Object>) om);
+        }
+        int selfIdx = -1;
         Map<String, Object> targetScene = null;
-        synchronized (projectLock) {
-            animSnapshot = loadAnimationRaw(dir);
-            if (animSnapshot.get("scenes") instanceof List<?> list) {
-                for (Object o : list) {
-                    if (o instanceof Map<?, ?> m && sceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
-                        targetScene = new LinkedHashMap<>((Map<String, Object>) m);
-                        break;
-                    }
-                }
+        for (int i = 0; i < allSceneMaps.size(); i++) {
+            if (sceneId.equals(LocalJson.getString(allSceneMaps.get(i), "sceneId", ""))) {
+                selfIdx = i;
+                targetScene = allSceneMaps.get(i);
+                break;
             }
         }
         if (targetScene == null) {
@@ -3521,134 +5813,996 @@ public final class ComicStudioService {
             throw new IllegalStateException("Thiếu ảnh khung hình (keyframe) cho cảnh " + sceneId);
         }
 
-        List<String> refDataUrls = new ArrayList<>();
-        refDataUrls.add(toDataUrl(kfFile));
-        List<String> refNotes = new ArrayList<>();
-        if (targetScene.get("refs") instanceof List<?> rl) {
-            for (Object o : rl) {
-                if (refDataUrls.size() >= 4) break;
-                String refKey = String.valueOf(o).trim();
-                if (refKey.isEmpty() || !haveAsset(dir, man, refKey)) continue;
-                refDataUrls.add(toDataUrl(resolveAssetFile(dir, man, refKey)));
-                refNotes.add("Reference #" + refDataUrls.size() + " = " + resolveRefLabel(comic, refKey));
+        Map<String, Object> prevSceneMap = selfIdx > 0 ? allSceneMaps.get(selfIdx - 1) : null;
+        Map<String, Object> nextSceneMap = (selfIdx >= 0 && selfIdx + 1 < allSceneMaps.size()) ? allSceneMaps.get(selfIdx + 1) : null;
+        if (prevSceneMap != null && getInt(prevSceneMap, "part", 1) != getInt(targetScene, "part", 1)) prevSceneMap = null;
+        if (nextSceneMap != null && getInt(nextSceneMap, "part", 1) != getInt(targetScene, "part", 1)) nextSceneMap = null;
+
+        boolean seamless = !Boolean.FALSE.equals(animSnapshot.get("seamless"));
+        boolean linkPrev = seamless && Boolean.TRUE.equals(targetScene.get("linkPrevFrame"));
+        boolean wantTargetKf = Boolean.TRUE.equals(targetScene.get("useTargetKeyframe"));
+        Path startFrameFile = null;
+        String startFrameRel = "";
+        if (linkPrev && prevSceneMap != null) {
+            String lfRel = LocalJson.getString(prevSceneMap, "lastFrameRel", "");
+            Path lfFile = lfRel.isEmpty() ? null : dir.resolve(lfRel).normalize();
+            if (allowExtractPrevFrame && (lfFile == null || !lfFile.startsWith(dir) || !Files.isRegularFile(lfFile))) {
+                String prevVidRel = LocalJson.getString(prevSceneMap, "videoRel", "");
+                Path prevVidFile = prevVidRel.isEmpty() ? null : dir.resolve(prevVidRel).normalize();
+                if (prevVidFile != null && prevVidFile.startsWith(dir) && Files.isRegularFile(prevVidFile)) {
+                    String prevSid = LocalJson.getString(prevSceneMap, "sceneId", "prev").replaceAll("[^a-zA-Z0-9_.-]", "_");
+                    Path extracted = dir.resolve("anim").resolve("frames").resolve(prevSid + "_last.jpg");
+                    if (extractLastFrameJpg(prevVidFile, extracted)) {
+                        lfRel = "anim/frames/" + prevSid + "_last.jpg";
+                        lfFile = extracted;
+                        String prevSceneId = LocalJson.getString(prevSceneMap, "sceneId", "");
+                        Map<String, Object> qFields = buildFrameQualityFields(extracted);
+                        synchronized (projectLock) {
+                            Map<String, Object> curAnim = loadAnimationRaw(dir);
+                            if (curAnim.get("scenes") instanceof List<?> sl) {
+                                for (Object o : sl) {
+                                    if (o instanceof Map<?, ?> m && prevSceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
+                                        ((Map<String, Object>) m).put("lastFrameRel", lfRel);
+                                        ((Map<String, Object>) m).putAll(qFields);
+                                        break;
+                                    }
+                                }
+                            }
+                            writeJsonFile(dir.resolve("anim").resolve("animation.json"), curAnim);
+                        }
+                    }
+                }
             }
+            if (lfFile != null && lfFile.startsWith(dir) && Files.isRegularFile(lfFile)) {
+                ComicRenderer.FrameQuality lfQ = ComicRenderer.assessFrameQuality(lfFile);
+                if (ComicRenderer.isSeverelyDegradedStartFrame(lfQ) && allowExtractPrevFrame) {
+                    String prevVidRel = LocalJson.getString(prevSceneMap, "videoRel", "");
+                    Path prevVidFile = prevVidRel.isEmpty() ? null : dir.resolve(prevVidRel).normalize();
+                    if (prevVidFile != null && prevVidFile.startsWith(dir) && Files.isRegularFile(prevVidFile)) {
+                        extractLastFrameJpg(prevVidFile, lfFile);
+                        lfQ = ComicRenderer.assessFrameQuality(lfFile);
+                    }
+                }
+                if (!ComicRenderer.isSeverelyDegradedStartFrame(lfQ)) {
+                    startFrameFile = lfFile;
+                    startFrameRel = lfRel;
+                }
+            }
+        }
+
+        boolean hasStartFrame = startFrameFile != null;
+        boolean usedTargetKeyframe = false;
+        List<String> refDataUrls = new ArrayList<>();
+        List<Map<String, Object>> refPlan = new ArrayList<>();
+        List<String> sheetNotes = new ArrayList<>();
+
+        // Thu tu uu tien 4 slot anh tham chieu:
+        // - Khong noi Start Frame: #1 = Keyframe panel (bo thoai/vien) + #2..#4 = Sheet (Nhan vat -> Boi canh -> Dao cu)
+        // - Noi Start Frame (match_cut): #1 = Start Frame cuoi + #2..#4 = Sheet sach (Nhan vat -> Dao cu -> Boi canh)
+        // - Noi Start Frame + kem Keyframe dich: #1 = Start Frame cuoi + #2 = Keyframe panel (chi bo cuc, bo thoai) + #3..#4 = Sheet
+        List<String> orderedRefKeys = new ArrayList<>();
+        Object rawRefsObj = targetScene.get("refs");
+        if (rawRefsObj instanceof List<?> rl) {
+            Set<String> dedup = new LinkedHashSet<>();
+            for (Object o : rl) {
+                String refKey = String.valueOf(o).trim();
+                if (!refKey.isEmpty() && haveAsset(dir, man, refKey)) dedup.add(refKey);
+            }
+            orderedRefKeys.addAll(dedup);
+            boolean preferLocFirst = !hasStartFrame;
+            orderedRefKeys.sort(Comparator.comparingInt(k -> refPriorityRank(comic, k, preferLocFirst)));
+        }
+
+        if (hasStartFrame) {
+            if (includeDataUrls) refDataUrls.add(toDataUrl(startFrameFile));
+            Map<String, Object> slot1 = new LinkedHashMap<>();
+            slot1.put("slot", 1);
+            slot1.put("role", "start_frame");
+            slot1.put("label", "Start Frame (Frame cuối cảnh trước)");
+            slot1.put("url", projectId.isEmpty() ? "" : ("/comic-media/" + projectId + "/" + startFrameRel));
+            refPlan.add(slot1);
+            if (wantTargetKf) {
+                usedTargetKeyframe = true;
+                if (includeDataUrls) refDataUrls.add(toDataUrl(kfFile));
+                Map<String, Object> slot2 = new LinkedHashMap<>();
+                slot2.put("slot", 2);
+                slot2.put("role", "target_keyframe");
+                slot2.put("label", "Target Keyframe Bước 3 (chỉ lấy bố cục/góc máy, bỏ bóng thoại)");
+                slot2.put("url", projectId.isEmpty() ? "" : ("/comic-media/" + projectId + "/" + kfRel));
+                refPlan.add(slot2);
+            }
+        } else {
+            if (includeDataUrls) refDataUrls.add(toDataUrl(kfFile));
+            Map<String, Object> slot1 = new LinkedHashMap<>();
+            slot1.put("slot", 1);
+            slot1.put("role", "keyframe");
+            slot1.put("label", "Keyframe Bước 3 (ảnh gốc cảnh này — bỏ bóng thoại/viền)");
+            slot1.put("url", projectId.isEmpty() ? "" : ("/comic-media/" + projectId + "/" + kfRel));
+            refPlan.add(slot1);
+        }
+
+        for (String refKey : orderedRefKeys) {
+            if (refPlan.size() >= 4) break;
+            Path assetFile = resolveAssetFile(dir, man, refKey);
+            if (assetFile == null || !Files.isRegularFile(assetFile)) continue;
+            if (includeDataUrls) refDataUrls.add(toDataUrl(assetFile));
+            int slotNo = refPlan.size() + 1;
+            String lbl = resolveRefLabel(comic, refKey);
+            sheetNotes.add("Reference #" + slotNo + " = " + lbl);
+            Map<String, Object> slot = new LinkedHashMap<>();
+            slot.put("slot", slotNo);
+            slot.put("role", "sheet");
+            slot.put("key", refKey);
+            slot.put("label", "Sheet: " + lbl);
+            slot.put("url", projectId.isEmpty() ? "" : buildMediaUrl(projectId, man, refKey));
+            refPlan.add(slot);
+        }
+        if (hasStartFrame && !usedTargetKeyframe && sheetNotes.isEmpty() && refPlan.size() < 4) {
+            usedTargetKeyframe = true;
+            if (includeDataUrls) refDataUrls.add(toDataUrl(kfFile));
+            Map<String, Object> slotFb = new LinkedHashMap<>();
+            slotFb.put("slot", refPlan.size() + 1);
+            slotFb.put("role", "target_keyframe");
+            slotFb.put("label", "Target Keyframe (fallback khi cảnh không có Sheet)");
+            slotFb.put("url", projectId.isEmpty() ? "" : ("/comic-media/" + projectId + "/" + kfRel));
+            refPlan.add(slotFb);
         }
 
         String motionPrompt = LocalJson.getString(targetScene, "motionPrompt", "").trim();
         if (motionPrompt.isEmpty()) {
             motionPrompt = "Smooth cinematic anime camera motion and natural character animation";
         }
-        int durationSec = getInt(targetScene, "durationSec", getInt(animSnapshot, "defaultDuration", 5)) >= 8 ? 10 : 5;
-        String aspect = LocalJson.getString(animSnapshot, "aspectRatio", LocalJson.getString(comic, "aspectRatio", "9:16"));
-        if (job != null && job.jobOptions.get("aspectRatio") != null) {
-            String optAsp = LocalJson.getString(job.jobOptions, "aspectRatio", "").trim();
-            if (!optAsp.isEmpty()) aspect = optAsp;
+        int durationSec = normalizeAnimDurationSec(getInt(targetScene, "durationSec", getInt(animSnapshot, "defaultDuration", 5)));
+        String aspect = (aspectOverride != null && !aspectOverride.isBlank())
+                ? aspectOverride.trim()
+                : LocalJson.getString(animSnapshot, "aspectRatio", LocalJson.getString(comic, "aspectRatio", "9:16"));
+
+        String lockBlock = buildSceneScopedLock(comic, LocalJson.getString(animSnapshot, "lockBlock", "").trim(), rawRefsObj);
+        String visualAnchor = LocalJson.getString(animSnapshot, "visualAnchor", "").trim();
+        String seedStr = LocalJson.getString(animSnapshot, "lockedSeed", "").trim();
+        String action = LocalJson.getString(targetScene, "action", "").trim();
+        if (action.isEmpty()) action = motionPrompt;
+        String camera = LocalJson.getString(targetScene, "camera", "").trim();
+
+        String introText = "";
+        String outroText = "";
+        if (prevSceneMap != null) {
+            String customIn = LocalJson.getString(targetScene, "transitionIn", "").trim();
+            if (!customIn.isEmpty()) {
+                introText = customIn;
+            } else {
+                String t = ScenePromptComposer.resolve(LocalJson.getString(prevSceneMap, "transition", "auto"), linkPrev, Math.max(0, selfIdx - 1));
+                introText = ScenePromptComposer.intro(t, LocalJson.getString(prevSceneMap, "transitionFocus", ""));
+            }
+        }
+        if (nextSceneMap != null) {
+            boolean nextLinks = seamless && Boolean.TRUE.equals(nextSceneMap.get("linkPrevFrame"));
+            String customOut = LocalJson.getString(targetScene, "transitionOut", "").trim();
+            if (!customOut.isEmpty() && (!nextLinks || !customOut.toLowerCase(Locale.ROOT).contains("motion blur"))) {
+                outroText = customOut;
+            } else {
+                String t = ScenePromptComposer.resolve(LocalJson.getString(targetScene, "transition", "auto"), nextLinks, Math.max(0, selfIdx));
+                outroText = ScenePromptComposer.outro(t, LocalJson.getString(targetScene, "transitionFocus", ""));
+            }
         }
 
         StringBuilder fullPrompt = new StringBuilder();
-        fullPrompt.append("Animate Reference Image #1 (exact scene keyframe) into fluid cinematic motion: ")
-                .append(motionPrompt);
-        if (!refNotes.isEmpty()) {
-            fullPrompt.append(" Keep character faces, hair, and costumes faithful to: ").append(String.join("; ", refNotes)).append(".");
+        if (hasStartFrame && usedTargetKeyframe) {
+            fullPrompt.append("[CONTINUITY START FRAME + TARGET COMPOSITION]: Reference Image #1 is the exact last frame of the preceding clip. Begin at frame 0 seamlessly from Reference #1's exact pose, wardrobe, and lighting, then transition smoothly into the target framing and subject layout of Reference Image #2. IMPORTANT: use Reference #2 strictly for composition/angle only—completely strip and ignore ALL speech bubbles, caption boxes, text, and comic panel borders from Reference #2. ");
+        } else if (hasStartFrame) {
+            fullPrompt.append("[CONTINUITY START FRAME]: Reference Image #1 is the exact last frame of the preceding clip. Begin at frame 0 seamlessly from this exact composition, pose, wardrobe, camera position, and lighting—continue natural motion with zero cut or scene reset. ");
+        } else {
+            fullPrompt.append("Animate Reference Image #1 (scene keyframe) into clean borderless textless cinematic animation—completely strip and ignore ALL speech bubbles, caption boxes, text labels, and comic panel borders from Reference #1, reconstructing the artwork cleanly. ");
         }
-        fullPrompt.append(" Continuous fluid animation, expressive motion, dynamic lighting, NO comic borders, NO gutters, NO speech bubbles, NO text overlays.");
+        fullPrompt.append(ScenePromptComposer.compose(lockBlock, action, camera, visualAnchor, introText, outroText, 2000));
+        if (!sheetNotes.isEmpty()) {
+            fullPrompt.append(" Keep character faces, hair, and costumes strictly faithful to: ").append(String.join("; ", sheetNotes)).append(".");
+        }
+        fullPrompt.append(" STRICTLY TEXTLESS VISUAL: continuous fluid animation, expressive motion, ZERO comic borders, ZERO gutters, ZERO speech bubbles, ZERO captions, ZERO subtitles, ZERO floating text overlays.");
+        String sceneDlg = LocalJson.getString(targetScene, "dialogue", "").trim();
+        String sceneAudioType = normalizeSceneAudioType(LocalJson.getString(targetScene, "audioType", ""), sceneDlg, action);
+        String ambientSfx = LocalJson.getString(targetScene, "ambientSfx", "").trim();
+        if ("ambient_only".equals(sceneAudioType)) {
+            String sfxDesc = ambientSfx.isEmpty() ? buildFallbackAmbientSfx(action) : ambientSfx;
+            fullPrompt.append(" AUDIO DIRECTION: natural environmental SFX only (").append(sfxDesc)
+                    .append(") — STRICTLY NO spoken dialogue, NO human voice, NO narration, NO voiceover.");
+        } else if (!ambientSfx.isEmpty()) {
+            fullPrompt.append(" Subtle background ambience: ").append(ambientSfx).append(".");
+        }
+        if (!seedStr.isEmpty()) {
+            fullPrompt.append(" [FIXED SEED IDENTIFIER: #").append(seedStr).append(" - keep identical faces, costumes, textures and light direction]");
+        }
 
-        routeCapability("video", accId, prxId);
-        byte[] mp4Bytes = callMuseVideoBytes(fullPrompt.toString(), aspect, durationSec, refDataUrls, job);
+        return new ComposedAnimPrompt(fullPrompt.toString(), refDataUrls, refPlan, hasStartFrame, usedTargetKeyframe, aspect, durationSec);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> previewAnimationScenePrompt(String projectId, Map<String, Object> body) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        String sceneId = body != null ? LocalJson.getString(body, "sceneId", "").trim() : "";
+        if (sceneId.isEmpty()) {
+            throw new IllegalArgumentException("Thiếu sceneId để xem trước prompt.");
+        }
+        Map<String, Object> comic = readJsonObject(comicFile);
+        Map<String, Object> man = loadManifest(dir);
+        Map<String, Object> anim = loadAnimationRaw(dir);
+        ComposedAnimPrompt composed = composeAnimationScenePrompt(
+                projectId, dir, comic, man, anim, sceneId, "", false, false);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("sceneId", sceneId);
+        out.put("prompt", composed.prompt());
+        out.put("promptLength", composed.prompt().length());
+        out.put("aspectRatio", composed.aspect());
+        out.put("durationSec", composed.durationSec());
+        out.put("hasStartFrame", composed.hasStartFrame());
+        out.put("usedTargetKeyframe", composed.usedTargetKeyframe());
+        out.put("refs", composed.refPlan());
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private AnimVideoResult renderSingleAnimationScene(
+            ComicJob job, Path dir, Map<String, Object> comic, Map<String, Object> man,
+            String sceneId, String accId, String prxId, long t0) throws Exception {
+        Map<String, Object> animSnapshot;
+        synchronized (projectLock) {
+            animSnapshot = loadAnimationRaw(dir);
+        }
+        String optAsp = (job != null && job.jobOptions.get("aspectRatio") != null)
+                ? LocalJson.getString(job.jobOptions, "aspectRatio", "").trim()
+                : "";
+        ComposedAnimPrompt composed = composeAnimationScenePrompt(
+                "", dir, comic, man, animSnapshot, sceneId, optAsp, true, true);
+
+        String videoProvider = GoogleFlowAccountService.normalizeProvider(
+                (job != null && job.jobOptions.get("videoProvider") != null)
+                        ? LocalJson.getString(job.jobOptions, "videoProvider", "")
+                        : LocalJson.getString(animSnapshot, "videoProvider", GoogleFlowAccountService.PROVIDER_MUSE));
+        String googleModel = GoogleVeoApiClient.normalizeModel(
+                (job != null && job.jobOptions.get("googleModel") != null)
+                        ? LocalJson.getString(job.jobOptions, "googleModel", "")
+                        : LocalJson.getString(animSnapshot, "googleModel", GoogleVeoApiClient.MODEL_VEO_31_FAST));
+        boolean fallbackToMuse = (job != null && job.jobOptions.containsKey("fallbackToMuse"))
+                ? !Boolean.FALSE.equals(job.jobOptions.get("fallbackToMuse"))
+                : !Boolean.FALSE.equals(animSnapshot.get("fallbackToMuse"));
+
+        AnimVideoResult vidRes;
+        if ((GoogleFlowAccountService.PROVIDER_FLOW.equals(videoProvider)
+                || GoogleFlowAccountService.PROVIDER_VEO.equals(videoProvider))
+                && googleVideoTasks != null) {
+            vidRes = renderAnimationSceneViaGoogle(
+                    videoProvider, googleModel, fallbackToMuse,
+                    dir, sceneId, composed, accId, prxId, job, t0);
+        } else {
+            routeCapability("video", accId, prxId);
+            vidRes = callMuseVideoWithTelemetry(
+                    composed.prompt(),
+                    composed.aspect(),
+                    composed.durationSec(),
+                    composed.refDataUrls(),
+                    accId,
+                    job,
+                    t0,
+                    telemetry -> {
+                        updateAnimationSceneFields(dir, sceneId, telemetry);
+                        notifyChanged();
+                    });
+        }
 
         String safeName = sceneId.replaceAll("[^a-zA-Z0-9_.-]", "_");
         String clipRel = "anim/clips/" + safeName + ".mp4";
         Path clipFile = dir.resolve(clipRel);
         Files.createDirectories(clipFile.getParent());
-        Files.write(clipFile, mp4Bytes);
+        Files.write(clipFile, vidRes.mp4Bytes());
 
+        boolean seamless = !Boolean.FALSE.equals(animSnapshot.get("seamless"));
+        String lastFrameRelOut = "";
+        Map<String, Object> qualityFields = Map.of();
+        if (seamless) {
+            try {
+                Path lf = dir.resolve("anim").resolve("frames").resolve(safeName + "_last.jpg");
+                if (extractLastFrameJpg(clipFile, lf)) {
+                    lastFrameRelOut = "anim/frames/" + safeName + "_last.jpg";
+                    qualityFields = buildFrameQualityFields(lf);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        long finalElapsedMs = System.currentTimeMillis() - t0;
+        Map<String, Object> doneFields = new LinkedHashMap<>();
+        doneFields.put("status", "done");
+        doneFields.put("renderStage", "completed");
+        doneFields.put("renderStageDetail", "");
+        doneFields.put("renderStartedAt", 0L);
+        doneFields.put("renderDurationMs", finalElapsedMs);
+        doneFields.put("renderAccountId", vidRes.accountId());
+        doneFields.put("renderAccountLabel", vidRes.accountLabel());
+        doneFields.put("chatDeleted", vidRes.chatDeleted());
+        doneFields.put("chatDeleteNote", vidRes.chatDeleteNote() != null ? vidRes.chatDeleteNote() : "");
+        doneFields.put("videoRel", clipRel);
+        doneFields.put("lastFrameRel", lastFrameRelOut);
+        doneFields.put("usedStartFrame", composed.hasStartFrame());
+        doneFields.put("usedTargetKeyframe", composed.usedTargetKeyframe());
+        doneFields.put("lastError", "");
+        doneFields.putAll(qualityFields);
+        updateAnimationSceneFields(dir, sceneId, doneFields);
+        return new AnimVideoResult(
+                vidRes.mp4Bytes(),
+                vidRes.accountId(),
+                vidRes.accountLabel(),
+                finalElapsedMs,
+                vidRes.chatDeleted(),
+                vidRes.chatDeleteNote());
+    }
+
+    private AnimVideoResult renderAnimationSceneViaGoogle(
+            String videoProvider,
+            String googleModel,
+            boolean fallbackToMuse,
+            Path dir,
+            String sceneId,
+            ComposedAnimPrompt composed,
+            String accId,
+            String prxId,
+            ComicJob job,
+            long t0) throws Exception {
+        String providerTitle = GoogleFlowAccountService.PROVIDER_FLOW.equals(videoProvider)
+                ? "Google Flow Web" : "Google Veo API";
+        Map<String, Object> startPatch = new LinkedHashMap<>();
+        startPatch.put("renderStage", "google_rendering");
+        startPatch.put("renderStageDetail", "Đang kết nối " + providerTitle + " (" + googleModel + ")...");
+        startPatch.put("renderAccountLabel", providerTitle + " (" + googleModel + ")");
+        updateAnimationSceneFields(dir, sceneId, startPatch);
+        notifyChanged();
+
+        java.util.concurrent.atomic.AtomicReference<AnimVideoResult> museFallbackCapture =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicLong lastTeleWriteMs = new java.util.concurrent.atomic.AtomicLong(0L);
+        java.util.concurrent.atomic.AtomicReference<String> lastStageCode = new java.util.concurrent.atomic.AtomicReference<>("");
+
+        GoogleVeoApiClient.ProgressCallback liveProgressCb = (pct, msg) -> {
+            String cleanMsg = msg != null ? msg.trim() : "";
+            if (cleanMsg.isEmpty()) return;
+            String low = cleanMsg.toLowerCase(java.util.Locale.ROOT);
+            String stageCode;
+            if (low.contains("nén")) stageCode = "compressing";
+            else if (low.contains("gắn ảnh") || low.contains("tải lại riêng")) stageCode = "attaching";
+            else if ((low.contains("batch upload") || low.contains("tải ") || low.contains("upload")) && pct < 32) stageCode = "uploading";
+            else if (low.contains("nhập prompt") || low.contains("gửi lệnh")) stageCode = "submitting";
+            else if (low.contains("xác nhận duyệt")) stageCode = "approved";
+            else if (low.contains("xóa đoạn chat")) stageCode = "cleaning_chat";
+            else if (low.contains("tải file mp4") || low.contains("tải mp4") || low.contains("lưu video")) stageCode = "downloading";
+            else if (low.contains("kết nối") || low.contains("chuẩn bị")) stageCode = "queued";
+            else stageCode = "rendering";
+
+            long now = System.currentTimeMillis();
+            boolean stageChanged = !stageCode.equals(lastStageCode.get());
+            if (!stageChanged && (now - lastTeleWriteMs.get()) < 700L) {
+                return;
+            }
+            lastStageCode.set(stageCode);
+            lastTeleWriteMs.set(now);
+
+            Map<String, Object> prog = new LinkedHashMap<>();
+            prog.put("status", "rendering");
+            prog.put("renderStage", stageCode);
+            prog.put("renderStageDetail", cleanMsg);
+            prog.put("renderDurationMs", Math.max(0L, now - t0));
+            updateAnimationSceneFields(dir, sceneId, prog);
+            notifyChanged();
+            if (job != null && stageChanged) {
+                job.log("[" + sceneId + "] " + cleanMsg);
+            }
+        };
+
+        GoogleVideoTaskService.MuseFallbackBlocking fallbackHandler = fallbackToMuse ? (reason -> {
+            if (job != null) {
+                job.log("⚠ " + providerTitle + " lỗi (" + reason + ") -> tự động chuyển sang Muse AI cho cảnh " + sceneId);
+            }
+            routeCapability("video", "", prxId);
+            AnimVideoResult mRes = callMuseVideoWithTelemetry(
+                    composed.prompt(),
+                    composed.aspect(),
+                    composed.durationSec(),
+                    composed.refDataUrls(),
+                    "",
+                    job,
+                    t0,
+                    telemetry -> {
+                        updateAnimationSceneFields(dir, sceneId, telemetry);
+                        notifyChanged();
+                    });
+            museFallbackCapture.set(mRes);
+            return new GoogleVideoTaskService.VideoGenResult(
+                    true, "", "", null, "muse", "muse-video", "fallback",
+                    mRes.accountId(), mRes.accountLabel() + " (Fallback)",
+                    mRes.elapsedMs(), "", false,
+                    mRes.chatDeleted(), mRes.chatDeleteNote());
+        }) : null;
+
+        GoogleVideoTaskService.VideoGenRequest gReq = new GoogleVideoTaskService.VideoGenRequest(
+                videoProvider,
+                composed.prompt(),
+                googleModel,
+                composed.aspect(),
+                composed.durationSec(),
+                "",
+                composed.refDataUrls(),
+                composed.hasStartFrame(),
+                accId,
+                "",
+                fallbackToMuse
+        );
+        GoogleVideoTaskService.VideoGenResult gRes = googleVideoTasks.generateVideoBlocking(gReq, fallbackHandler, liveProgressCb);
+        if (museFallbackCapture.get() != null) {
+            AnimVideoResult mr = museFallbackCapture.get();
+            return new AnimVideoResult(
+                    mr.mp4Bytes(),
+                    mr.accountId(),
+                    mr.accountLabel() + " (Fallback)",
+                    mr.elapsedMs(),
+                    mr.chatDeleted(),
+                    mr.chatDeleteNote());
+        }
+        if (!gRes.ok() || gRes.filePath() == null || !Files.isRegularFile(gRes.filePath())) {
+            throw new IllegalStateException(providerTitle + " lỗi: "
+                    + (gRes.error() != null && !gRes.error().isBlank() ? gRes.error() : "Không xuất được video MP4."));
+        }
+        byte[] bytes = Files.readAllBytes(gRes.filePath());
+        return new AnimVideoResult(
+                bytes,
+                gRes.accountId() != null ? gRes.accountId() : "",
+                (gRes.accountLabel() != null && !gRes.accountLabel().isBlank()) ? gRes.accountLabel() : providerTitle,
+                System.currentTimeMillis() - t0,
+                gRes.chatDeleted(),
+                gRes.chatDeleteNote());
+    }
+
+    static int normalizeAnimDurationSec(int raw) {
+        if (raw >= 9) return 10;
+        if (raw >= 7) return 8;
+        return 5;
+    }
+
+    @SuppressWarnings("unchecked")
+    private String buildSceneScopedLock(Map<String, Object> comic, String rawLock, Object rawRefsObj) {
+        if (rawLock == null || rawLock.isBlank()) return "";
+        if (!(rawRefsObj instanceof List<?> rl) || rl.isEmpty()) {
+            return ScenePromptComposer.truncateAtWordBoundary(rawLock, 750);
+        }
+        List<String> wantNames = new ArrayList<>();
+        for (Object o : rl) {
+            String key = String.valueOf(o).trim();
+            if (key.isEmpty()) continue;
+            String lbl = resolveRefLabel(comic, key).toLowerCase(Locale.ROOT);
+            int paren = lbl.indexOf(" (");
+            if (paren > 0) lbl = lbl.substring(0, paren).trim();
+            if (!lbl.isEmpty()) wantNames.add(lbl);
+        }
+        if (wantNames.isEmpty()) return ScenePromptComposer.truncateAtWordBoundary(rawLock, 800);
+        String[] segments = rawLock.split(";");
+        if (segments.length <= 1) return ScenePromptComposer.truncateAtWordBoundary(rawLock, 800);
+
+        List<String> matched = new ArrayList<>();
+        for (String seg : segments) {
+            String s = seg.trim();
+            if (s.isEmpty()) continue;
+            String low = s.toLowerCase(Locale.ROOT);
+            for (String w : wantNames) {
+                if (low.startsWith(w) || low.contains(w)) {
+                    matched.add(s);
+                    break;
+                }
+            }
+        }
+        if (matched.isEmpty()) return ScenePromptComposer.truncateAtWordBoundary(rawLock, 800);
+        String joined = String.join("; ", matched);
+        return ScenePromptComposer.truncateAtWordBoundary(joined, 820);
+    }
+
+    private boolean extractLastFrameJpg(Path mp4, Path outJpg) throws IOException, InterruptedException {
+        String ffmpeg = ComicRenderer.resolveFfmpegExecutable();
+        return ComicRenderer.extractCrispLastFrameJpg(ffmpeg, mp4, outJpg);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> extractSceneLastFrame(String projectId, String sceneId) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        if (!Files.isRegularFile(dir.resolve("comic.json"))) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        if (sceneId == null || sceneId.isBlank()) {
+            throw new IllegalArgumentException("Thiếu sceneId để trích Frame cuối.");
+        }
+        String videoRel = "";
         synchronized (projectLock) {
-            Map<String, Object> fresh = loadAnimationRaw(dir);
-            if (fresh.get("scenes") instanceof List<?> list) {
-                for (Object o : list) {
+            Map<String, Object> anim = loadAnimationRaw(dir);
+            if (anim.get("scenes") instanceof List<?> sl) {
+                for (Object o : sl) {
+                    if (o instanceof Map<?, ?> m && sceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
+                        videoRel = LocalJson.getString((Map<String, Object>) m, "videoRel", "");
+                        break;
+                    }
+                }
+            }
+        }
+        if (videoRel.isEmpty() || !Files.isRegularFile(dir.resolve(videoRel))) {
+            throw new IllegalStateException("Cảnh này chưa render clip MP4 hoặc file không tồn tại.");
+        }
+        String safeName = sceneId.replaceAll("[^a-zA-Z0-9_.-]", "_");
+        String lfRel = "anim/frames/" + safeName + "_last.jpg";
+        Path lfPath = dir.resolve(lfRel);
+        if (!extractLastFrameJpg(dir.resolve(videoRel), lfPath)) {
+            throw new IllegalStateException("ffmpeg không trích được Frame cuối từ clip này (kiểm tra ffmpeg trong .venv hoặc PATH).");
+        }
+        Map<String, Object> qFields = buildFrameQualityFields(lfPath);
+        synchronized (projectLock) {
+            Map<String, Object> anim = loadAnimationRaw(dir);
+            if (anim.get("scenes") instanceof List<?> sl) {
+                for (Object o : sl) {
                     if (o instanceof Map<?, ?> m && sceneId.equals(LocalJson.getString((Map<String, Object>) m, "sceneId", ""))) {
                         Map<String, Object> sc = (Map<String, Object>) m;
-                        sc.put("status", "done");
-                        sc.put("videoRel", clipRel);
-                        sc.remove("lastError");
-                        sc.put("lastError", "");
+                        sc.put("lastFrameRel", lfRel);
+                        sc.putAll(qFields);
                         sc.put("updatedAt", System.currentTimeMillis());
                         break;
                     }
                 }
             }
+            writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
+        }
+        notifyChanged();
+        return Map.of(
+                "ok", true,
+                "sceneId", sceneId,
+                "lastFrameUrl", "/comic-media/" + projectId + "/" + lfRel + "?t=" + System.currentTimeMillis(),
+                "frameQuality", resolveSceneFrameQuality(qFields, lfPath),
+                "animation", loadAnimationView(projectId, dir)
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> synthesizeContinuityDnaJson(
+            Map<String, Object> comic,
+            String lockIn,
+            String anchorIn,
+            String seed,
+            String preferredAcc,
+            String preferredProxy) throws Exception {
+        String sys = """
+                You are an AI Video Continuity & Prompt Engineering Director.
+                ELIMINATE ALL vague wording (like "a man", "a woman", "beautiful lighting", "nice background").
+                Synthesize a concrete, copy-paste-locked English visual continuity Bible split into Part 1 (lockBlock) and Part 4 (visualAnchor) from the comic project's characters/locations/style.
+                Return ONLY ONE valid JSON object (no markdown fences, no explanation):
+                {
+                  "lockBlock": "Concise dense English lock describing exact age, facial features, hair cut/color, outfit fabrics/colors/accessories, props, and recurring environment materials/props for every shot",
+                  "visualAnchor": "Concrete lens focal length, lighting angle/color temperature, weather/atmosphere, color grading palette (e.g. 35mm lens, cool moonlight teal & warm amber rim light)"
+                }
+                """;
+        String userPayload = LocalJson.stringify(Map.of(
+                "title", LocalJson.getString(comic, "title", ""),
+                "visualStyle", LocalJson.getString(comic, "visualStyle", ""),
+                "characters", comic.getOrDefault("characters", Map.of()),
+                "locations", comic.getOrDefault("locations", Map.of()),
+                "props", comic.getOrDefault("props", Map.of()),
+                "currentLockBlock", lockIn,
+                "currentVisualAnchor", anchorIn,
+                "lockedSeed", seed
+        ));
+        ChatJsonResult res = callScriptLlmJsonWithDualEngine(sys, userPayload, 0.3, preferredAcc, preferredProxy, null, "Khóa DNA Bước 5");
+        return res.json();
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> refineAnimContinuityDna(String projectId, Map<String, Object> body) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        Path comicFile = dir.resolve("comic.json");
+        if (!Files.isRegularFile(comicFile)) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
+        }
+        Map<String, Object> comic = readJsonObject(comicFile);
+        Map<String, Object> anim = loadAnimationRaw(dir);
+
+        String seed = body != null ? LocalJson.getString(body, "lockedSeed", "").trim() : "";
+        if (seed.isEmpty()) seed = LocalJson.getString(anim, "lockedSeed", "").trim();
+        if (seed.isEmpty()) seed = String.valueOf(100000 + new java.util.Random().nextInt(899999));
+
+        String lockIn = body != null ? LocalJson.getString(body, "lockBlock", "").trim() : "";
+        if (lockIn.isEmpty()) lockIn = LocalJson.getString(anim, "lockBlock", "").trim();
+        if (lockIn.isEmpty()) lockIn = buildDefaultLockBlock(comic);
+
+        String anchorIn = body != null ? LocalJson.getString(body, "visualAnchor", "").trim() : "";
+        if (anchorIn.isEmpty()) anchorIn = LocalJson.getString(anim, "visualAnchor", "").trim();
+        if (anchorIn.isEmpty()) anchorIn = LocalJson.getString(comic, "visualStyle", "3D donghua anime");
+
+        String accId = body != null ? LocalJson.getString(body, "account_id", "").trim() : "";
+        String prxId = body != null ? LocalJson.getString(body, "proxy_id", "").trim() : "";
+        Map<String, Object> parsed = synthesizeContinuityDnaJson(comic, lockIn, anchorIn, seed, accId, prxId);
+        String newLock = LocalJson.getString(parsed, "lockBlock", lockIn).trim();
+        String newAnchor = LocalJson.getString(parsed, "visualAnchor", anchorIn).trim();
+
+        synchronized (projectLock) {
+            Map<String, Object> fresh = loadAnimationRaw(dir);
+            fresh.put("lockBlock", newLock);
+            fresh.put("visualAnchor", newAnchor);
+            fresh.put("lockedSeed", seed);
+            fresh.put("dnaAutoRefined", true);
             fresh.put("updatedAt", System.currentTimeMillis());
             writeJsonFile(dir.resolve("anim").resolve("animation.json"), fresh);
         }
+        notifyChanged();
+        return Map.of(
+                "ok", true,
+                "lockBlock", newLock,
+                "visualAnchor", newAnchor,
+                "lockedSeed", seed,
+                "animation", loadAnimationView(projectId, dir)
+        );
     }
 
-    private byte[] callMuseVideoBytes(
-            String prompt, String aspect, int durationSec, List<String> refDataUrls, ComicJob jobOrNull)
+    @SuppressWarnings("unchecked")
+    private static void populateSceneTransitions(List<Map<String, Object>> scenes, boolean seamless, boolean forceRebuild) {
+        if (scenes == null) return;
+        for (int i = 0; i < scenes.size(); i++) {
+            Map<String, Object> cur = scenes.get(i);
+            boolean samePartNext = (i + 1 < scenes.size())
+                    && getInt(cur, "part", 1) == getInt(scenes.get(i + 1), "part", 1);
+            if (!samePartNext) {
+                if (forceRebuild || LocalJson.getString(cur, "transitionOut", "").isBlank()) cur.put("transitionOut", "");
+                if (i == 0 || getInt(cur, "part", 1) != getInt(scenes.get(i - 1), "part", 1)) cur.put("transitionIn", "");
+                continue;
+            }
+            Map<String, Object> nxt = scenes.get(i + 1);
+            boolean nextLinks = seamless && Boolean.TRUE.equals(nxt.get("linkPrevFrame"));
+            String resolved = ScenePromptComposer.resolve(LocalJson.getString(cur, "transition", "auto"), nextLinks, i);
+            String focus = LocalJson.getString(cur, "transitionFocus", "");
+            if (forceRebuild || LocalJson.getString(cur, "transitionOut", "").isBlank()) {
+                cur.put("transitionOut", ScenePromptComposer.outro(resolved, focus));
+            }
+            if (forceRebuild || LocalJson.getString(nxt, "transitionIn", "").isBlank()) {
+                nxt.put("transitionIn", ScenePromptComposer.intro(resolved, focus));
+            }
+        }
+        if (!scenes.isEmpty() && (forceRebuild || LocalJson.getString(scenes.get(0), "transitionIn", "").isBlank())) {
+            scenes.get(0).put("transitionIn", "");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String buildDefaultLockBlock(Map<String, Object> comic) {
+        StringBuilder sb = new StringBuilder();
+        if (comic.get("characters") instanceof Map<?, ?> gm) {
+            for (Object v : gm.values()) {
+                if (!(v instanceof Map<?, ?> raw)) continue;
+                Map<String, Object> m = (Map<String, Object>) raw;
+                String name = LocalJson.getString(m, "name", "").trim();
+                String app = LocalJson.getString(m, "appearance", "").trim();
+                if (app.isEmpty()) app = LocalJson.getString(m, "description", "").trim();
+                String lookStr = "";
+                if (m.get("looks") instanceof Map<?, ?> lm && !lm.isEmpty()) {
+                    Object firstLook = lm.values().iterator().next();
+                    lookStr = String.valueOf(firstLook == null ? "" : firstLook).trim();
+                } else {
+                    lookStr = LocalJson.getString(m, "outfit", "").trim();
+                }
+                String combined = (app + (app.isEmpty() || lookStr.isEmpty() ? "" : ", ") + lookStr).trim();
+                if (name.isEmpty() && combined.isEmpty()) continue;
+                combined = ScenePromptComposer.truncateAtWordBoundary(combined, 260);
+                if (sb.length() > 1650) break;
+                sb.append(name).append(combined.isEmpty() ? "" : " (" + combined + ")").append("; ");
+            }
+        }
+        for (String group : new String[]{"locations", "props"}) {
+            if (!(comic.get(group) instanceof Map<?, ?> gm)) continue;
+            for (Object v : gm.values()) {
+                if (!(v instanceof Map<?, ?> raw)) continue;
+                Map<String, Object> m = (Map<String, Object>) raw;
+                String name = LocalJson.getString(m, "name", "").trim();
+                String desc = LocalJson.getString(m, "description", LocalJson.getString(m, "desc", "")).trim();
+                if (name.isEmpty() && desc.isEmpty()) continue;
+                desc = ScenePromptComposer.truncateAtWordBoundary(desc, 200);
+                if (sb.length() > 1850) break;
+                sb.append(name).append(desc.isEmpty() ? "" : " - " + desc).append("; ");
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private record AnimVideoResult(
+            byte[] mp4Bytes,
+            String accountId,
+            String accountLabel,
+            long elapsedMs,
+            Boolean chatDeleted,
+            String chatDeleteNote
+    ) {
+        AnimVideoResult(byte[] mp4Bytes, String accountId, String accountLabel, long elapsedMs) {
+            this(mp4Bytes, accountId, accountLabel, elapsedMs, null, "");
+        }
+    }
+
+    private static final class AnimRenderFailedException extends RuntimeException {
+        final String accountId;
+        final String accountLabel;
+        final long elapsedMs;
+        final Boolean chatDeleted;
+        final String chatDeleteNote;
+
+        AnimRenderFailedException(String message, String accountId, String accountLabel, long elapsedMs, Throwable cause) {
+            this(message, accountId, accountLabel, elapsedMs, null, "", cause);
+        }
+
+        AnimRenderFailedException(
+                String message,
+                String accountId,
+                String accountLabel,
+                long elapsedMs,
+                Boolean chatDeleted,
+                String chatDeleteNote,
+                Throwable cause) {
+            super(message, cause);
+            this.accountId = accountId != null ? accountId : "";
+            this.accountLabel = accountLabel != null ? accountLabel : "";
+            this.elapsedMs = elapsedMs;
+            this.chatDeleted = chatDeleted;
+            this.chatDeleteNote = chatDeleteNote != null ? chatDeleteNote : "";
+        }
+    }
+
+    private AnimVideoResult callMuseVideoWithTelemetry(
+            String prompt,
+            String aspect,
+            int durationSec,
+            List<String> refDataUrls,
+            String preferredAccountId,
+            ComicJob jobOrNull,
+            long startedAtMs,
+            Consumer<Map<String, Object>> onProgress)
             throws IOException, InterruptedException {
-        Map<String, Object> reqBody = new LinkedHashMap<>();
-        reqBody.put("model", "muse-video");
-        reqBody.put("prompt", prompt);
-        reqBody.put("aspect_ratio", (aspect == null || aspect.isBlank()) ? "9:16" : aspect);
-        reqBody.put("duration", durationSec >= 8 ? 10 : 5);
-        if (refDataUrls != null && !refDataUrls.isEmpty()) {
-            reqBody.put("images", refDataUrls);
-        }
-
-        HttpRequest.Builder reqB = HttpRequest.newBuilder()
-                .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos"))
-                .timeout(Duration.ofSeconds(60))
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(reqBody)));
-        String key = apiKeySupplier.get();
-        if (key != null && !key.isBlank()) reqB.header("Authorization", "Bearer " + key);
-
-        HttpResponse<String> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofString());
-        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-            throw new IllegalStateException("Muse AI tạo video lỗi (HTTP " + resp.statusCode() + "): " + resp.body());
-        }
-        Map<String, Object> created = LocalJson.parseObject(resp.body());
-        String videoUrl = LocalJson.getString(created, "url", "");
-        String taskId = LocalJson.getString(created, "id", LocalJson.getString(created, "task_id", ""));
-
-        if (videoUrl.isEmpty()) {
-            if (taskId.isEmpty()) {
-                throw new IllegalStateException("Muse AI không trả về mã tác vụ video hợp lệ.");
+        long t0 = startedAtMs > 0 ? startedAtMs : System.currentTimeMillis();
+        String lastAccId = preferredAccountId != null ? preferredAccountId.trim() : "";
+        String lastAccLabel = lastAccId.isEmpty() ? "" : resolveAccountLabelById(lastAccId);
+        Boolean lastChatDeleted = null;
+        String lastChatDeleteNote = "";
+        try {
+            Map<String, Object> reqBody = new LinkedHashMap<>();
+            reqBody.put("model", "muse-video");
+            reqBody.put("prompt", prompt);
+            reqBody.put("aspect_ratio", (aspect == null || aspect.isBlank()) ? "9:16" : aspect);
+            reqBody.put("duration", normalizeAnimDurationSec(durationSec));
+            if (googleAccounts != null) {
+                reqBody.put("auto_delete_chat", googleAccounts.isAutoDeleteVideoChat());
             }
-            for (int poll = 0; poll < 140; poll++) {
-                if (jobOrNull != null && jobOrNull.cancelled.get()) {
-                    throw new InterruptedException("Tác vụ đã bị hủy bởi người dùng.");
+            if (!lastAccId.isEmpty()) {
+                reqBody.put("account_id", lastAccId);
+            }
+            if (refDataUrls != null && !refDataUrls.isEmpty()) {
+                reqBody.put("images", refDataUrls);
+            }
+
+            HttpRequest.Builder reqB = HttpRequest.newBuilder()
+                    .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos"))
+                    .timeout(Duration.ofSeconds(90))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(reqBody)));
+            String key = apiKeySupplier.get();
+            if (key != null && !key.isBlank()) reqB.header("Authorization", "Bearer " + key);
+
+            HttpResponse<String> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+                throw new IllegalStateException("Muse AI tạo video lỗi (HTTP " + resp.statusCode() + "): " + resp.body());
+            }
+            Map<String, Object> created = LocalJson.parseObject(resp.body());
+            String videoUrl = LocalJson.getString(created, "url", "");
+            String taskId = LocalJson.getString(created, "id", LocalJson.getString(created, "task_id", ""));
+            String lastReportedStage = "";
+            String lastReportedAcc = lastAccId;
+
+            if (videoUrl.isEmpty()) {
+                if (taskId.isEmpty()) {
+                    throw new IllegalStateException("Muse AI không trả về mã tác vụ video hợp lệ.");
                 }
-                Thread.sleep(2500);
-                HttpRequest.Builder gb = HttpRequest.newBuilder()
-                        .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/" + taskId))
-                        .timeout(Duration.ofSeconds(15))
-                        .GET();
-                if (key != null && !key.isBlank()) gb.header("Authorization", "Bearer " + key);
-                HttpResponse<String> gResp = httpClient.send(gb.build(), HttpResponse.BodyHandlers.ofString());
-                if (gResp.statusCode() >= 200 && gResp.statusCode() < 300) {
-                    Map<String, Object> st = LocalJson.parseObject(gResp.body());
-                    String status = LocalJson.getString(st, "status", "");
-                    if ("completed".equalsIgnoreCase(status) || "succeeded".equalsIgnoreCase(status)) {
-                        videoUrl = LocalJson.getString(st, "url", "");
-                        break;
+                for (int poll = 0; poll < 180; poll++) {
+                    if (jobOrNull != null && (jobOrNull.cancelled.get() || jobOrNull.abortOnError.get())) {
+                        throw new InterruptedException(jobOrNull.abortOnError.get()
+                                ? "Đã dừng do có cảnh khác bị lỗi."
+                                : "Tác vụ đã bị hủy bởi người dùng.");
                     }
-                    if ("failed".equalsIgnoreCase(status) || "error".equalsIgnoreCase(status)) {
-                        String err = LocalJson.getString(st, "error", "Muse Video thất bại");
-                        throw new IllegalStateException(err);
+                    Thread.sleep(2500);
+                    if (jobOrNull != null && (jobOrNull.cancelled.get() || jobOrNull.abortOnError.get())) {
+                        throw new InterruptedException(jobOrNull.abortOnError.get()
+                                ? "Đã dừng do có cảnh khác bị lỗi."
+                                : "Tác vụ đã bị hủy bởi người dùng.");
+                    }
+                    HttpRequest.Builder gb = HttpRequest.newBuilder()
+                            .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/" + taskId))
+                            .timeout(Duration.ofSeconds(45))
+                            .GET();
+                    if (key != null && !key.isBlank()) gb.header("Authorization", "Bearer " + key);
+                    HttpResponse<String> gResp = httpClient.send(gb.build(), HttpResponse.BodyHandlers.ofString());
+                    if (gResp.statusCode() >= 200 && gResp.statusCode() < 300) {
+                        Map<String, Object> st = LocalJson.parseObject(gResp.body());
+                        String status = LocalJson.getString(st, "status", "");
+                        String pollAccId = LocalJson.getString(st, "account_id", "").trim();
+                        String pollAccLabel = LocalJson.getString(st, "account_label", "").trim();
+                        if (!pollAccId.isEmpty()) lastAccId = pollAccId;
+                        if (!pollAccLabel.isEmpty()) lastAccLabel = pollAccLabel;
+                        else if (!lastAccId.isEmpty() && lastAccLabel.isEmpty()) lastAccLabel = resolveAccountLabelById(lastAccId);
+                        if (st.get("chat_deleted") instanceof Boolean b) lastChatDeleted = b;
+                        String pollDelNote = LocalJson.getString(st, "chat_delete_note", "").trim();
+                        if (!pollDelNote.isEmpty()) lastChatDeleteNote = pollDelNote;
+
+                        if (onProgress != null && (!status.equals(lastReportedStage) || !lastAccId.equals(lastReportedAcc) || poll % 2 == 0)) {
+                            lastReportedStage = status;
+                            lastReportedAcc = lastAccId;
+                            Map<String, Object> prog = new LinkedHashMap<>();
+                            prog.put("status", "rendering");
+                            prog.put("renderStage", status.isEmpty() ? "running" : status);
+                            prog.put("renderDurationMs", System.currentTimeMillis() - t0);
+                            if (!lastAccId.isEmpty()) prog.put("renderAccountId", lastAccId);
+                            if (!lastAccLabel.isEmpty()) prog.put("renderAccountLabel", lastAccLabel);
+                            onProgress.accept(prog);
+                        }
+
+                        if ("completed".equalsIgnoreCase(status) || "succeeded".equalsIgnoreCase(status)) {
+                            videoUrl = LocalJson.getString(st, "url", "");
+                            break;
+                        }
+                        if ("failed".equalsIgnoreCase(status) || "error".equalsIgnoreCase(status)) {
+                            String err = LocalJson.getString(st, "error", "Muse Video thất bại");
+                            throw new IllegalStateException(err);
+                        }
                     }
                 }
             }
+            if (videoUrl.isEmpty()) {
+                throw new IllegalStateException("Muse Video quá thời gian chờ hoặc không trả URL MP4.");
+            }
+            if (onProgress != null) {
+                Map<String, Object> dlProg = new LinkedHashMap<>();
+                dlProg.put("status", "rendering");
+                dlProg.put("renderStage", "downloading");
+                dlProg.put("renderDurationMs", System.currentTimeMillis() - t0);
+                if (!lastAccId.isEmpty()) dlProg.put("renderAccountId", lastAccId);
+                if (!lastAccLabel.isEmpty()) dlProg.put("renderAccountLabel", lastAccLabel);
+                onProgress.accept(dlProg);
+            }
+            HttpRequest.Builder dlB = HttpRequest.newBuilder().uri(URI.create(videoUrl)).timeout(Duration.ofSeconds(120)).GET();
+            if (key != null && !key.isBlank()) dlB.header("Authorization", "Bearer " + key);
+            HttpResponse<byte[]> dlResp = httpClient.send(dlB.build(), HttpResponse.BodyHandlers.ofByteArray());
+            if (dlResp.statusCode() < 200 || dlResp.statusCode() >= 300 || dlResp.body().length < 256) {
+                throw new IllegalStateException("Tải file MP4 từ Muse AI thất bại (HTTP " + dlResp.statusCode() + ").");
+            }
+            return new AnimVideoResult(
+                    dlResp.body(), lastAccId, lastAccLabel, System.currentTimeMillis() - t0,
+                    lastChatDeleted, lastChatDeleteNote);
+        } catch (InterruptedException ie) {
+            throw ie;
+        } catch (Exception ex) {
+            String msg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : ex.getClass().getSimpleName();
+            throw new AnimRenderFailedException(
+                    msg, lastAccId, lastAccLabel, System.currentTimeMillis() - t0,
+                    lastChatDeleted, lastChatDeleteNote, ex);
         }
-        if (videoUrl.isEmpty()) {
-            throw new IllegalStateException("Muse Video quá thời gian chờ hoặc không trả URL MP4.");
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> uploadAnimationBgm(String projectId, Map<String, Object> body) throws Exception {
+        Path dir = resolveProjectDir(projectId);
+        if (!Files.isRegularFile(dir.resolve("comic.json"))) {
+            throw new IllegalArgumentException("Không tìm thấy dự án: " + projectId);
         }
-        HttpRequest.Builder dlB = HttpRequest.newBuilder().uri(URI.create(videoUrl)).timeout(Duration.ofSeconds(90)).GET();
-        if (key != null && !key.isBlank()) dlB.header("Authorization", "Bearer " + key);
-        HttpResponse<byte[]> dlResp = httpClient.send(dlB.build(), HttpResponse.BodyHandlers.ofByteArray());
-        if (dlResp.statusCode() < 200 || dlResp.statusCode() >= 300 || dlResp.body().length < 256) {
-            throw new IllegalStateException("Tải file MP4 từ Muse AI thất bại (HTTP " + dlResp.statusCode() + ").");
+        String dataUrl = body != null ? LocalJson.getString(body, "dataUrl", "").trim() : "";
+        String fileName = body != null ? LocalJson.getString(body, "filename", "bgm.mp3").trim() : "bgm.mp3";
+        if (dataUrl.isEmpty()) {
+            throw new IllegalArgumentException("Thiếu dữ liệu file nhạc nền BGM.");
         }
-        return dlResp.body();
+        int comma = dataUrl.indexOf(',');
+        String b64 = comma >= 0 ? dataUrl.substring(comma + 1).trim() : dataUrl;
+        byte[] raw = Base64.getDecoder().decode(b64);
+        if (raw.length < 256 || raw.length > 35_000_000) {
+            throw new IllegalArgumentException("File nhạc nền BGM không hợp lệ (hỗ trợ tối đa 35MB).");
+        }
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        String ext = lower.endsWith(".wav") ? ".wav"
+                : (lower.endsWith(".m4a") ? ".m4a"
+                : (lower.endsWith(".ogg") ? ".ogg" : ".mp3"));
+        String baseSlug = slugKey(fileName.replaceFirst("\\.[^.]+$", ""), "custom_bgm");
+        Path bgmDir = Files.createDirectories(dir.resolve("anim").resolve("bgm"));
+        String rel = "anim/bgm/" + baseSlug + "_" + (System.currentTimeMillis() % 100000) + ext;
+        Files.write(dir.resolve(rel), raw);
+
+        String bgmSource = "project:" + rel;
+        synchronized (projectLock) {
+            Map<String, Object> anim = loadAnimationRaw(dir);
+            anim.put("bgmSource", bgmSource);
+            anim.put("bgmName", fileName);
+            anim.put("updatedAt", System.currentTimeMillis());
+            writeJsonFile(dir.resolve("anim").resolve("animation.json"), anim);
+        }
+        notifyChanged();
+        return Map.of(
+                "ok", true,
+                "bgmSource", bgmSource,
+                "bgmName", fileName,
+                "bgmUrl", "/comic-media/" + projectId + "/" + rel,
+                "animation", loadAnimationView(projectId, dir)
+        );
+    }
+
+    @SuppressWarnings("unchecked")
+    static String resolveSceneVoiceId(Map<String, Object> anim, Map<String, Object> scene, String defaultVoice) {
+        String ov = scene != null ? LocalJson.getString(scene, "voiceOverride", "").trim() : "";
+        if (!ov.isEmpty()) return ov;
+        Map<?, ?> cast = (anim != null && anim.get("voiceCast") instanceof Map<?, ?> vc) ? vc : Map.of();
+        String speaker = scene != null ? LocalJson.getString(scene, "speaker", "").trim() : "";
+        if (!speaker.isEmpty()) {
+            Object v = cast.get(speaker);
+            if (v != null && !String.valueOf(v).trim().isEmpty()) return String.valueOf(v).trim();
+        }
+        Object narr = cast.get("narrator");
+        if (narr != null && !String.valueOf(narr).trim().isEmpty()) return String.valueOf(narr).trim();
+        return defaultVoice != null ? defaultVoice.trim() : "";
+    }
+
+    private static String sha256Hex16(String input) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((input == null ? "" : input).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) sb.append(String.format("%02x", digest[i] & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString((input == null ? "" : input).hashCode());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Path resolveBgmAudioFile(Path dir, String bgmSource) {
+        if (bgmSource == null || bgmSource.isBlank()) return null;
+        String src = bgmSource.trim();
+        if (src.startsWith("project:")) {
+            String rel = src.substring("project:".length()).trim();
+            if (rel.isEmpty()) return null;
+            Path p = dir.resolve(rel).normalize();
+            return (p.startsWith(dir) && Files.isRegularFile(p)) ? p : null;
+        }
+        if (src.startsWith("affiliate:")) {
+            String id = src.substring("affiliate:".length()).trim();
+            if (id.isEmpty()) return null;
+            try {
+                Path affDir = comicsRoot.getParent() != null ? comicsRoot.getParent().resolve("affiliate") : Paths.get("data", "affiliate");
+                Path musicJson = affDir.resolve("music.json");
+                if (Files.isRegularFile(musicJson)) {
+                    Map<String, Object> root = readJsonObject(musicJson);
+                    if (root.get("tracks") instanceof List<?> tracks) {
+                        for (Object o : tracks) {
+                            if (!(o instanceof Map<?, ?> tm)) continue;
+                            Map<String, Object> t = (Map<String, Object>) tm;
+                            if (id.equals(LocalJson.getString(t, "id", ""))) {
+                                String fn = LocalJson.getString(t, "filename", LocalJson.getString(t, "file", "")).trim();
+                                if (!fn.isEmpty()) {
+                                    Path f = affDir.resolve("music").resolve(fn).normalize();
+                                    if (f.startsWith(affDir.resolve("music").normalize()) && Files.isRegularFile(f)) return f;
+                                }
+                                String fp = LocalJson.getString(t, "filePath", LocalJson.getString(t, "path", "")).trim();
+                                if (!fp.isEmpty()) {
+                                    Path f = Paths.get(fp).normalize();
+                                    if (Files.isRegularFile(f)) return f;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -3669,6 +6823,24 @@ public final class ComicStudioService {
         String audioMode = body != null ? LocalJson.getString(body, "audioMode", LocalJson.getString(anim, "audioMode", "tts")) : "tts";
         String voiceId = body != null ? LocalJson.getString(body, "voice", LocalJson.getString(anim, "voice", "")).trim() : "";
         boolean burnSubtitles = body == null ? !Boolean.FALSE.equals(anim.get("burnSubtitles")) : !Boolean.FALSE.equals(body.get("burnSubtitles"));
+        boolean mixNativeSfx = body != null && body.containsKey("mixNativeSfx")
+                ? !Boolean.FALSE.equals(body.get("mixNativeSfx"))
+                : !Boolean.FALSE.equals(anim.get("mixNativeSfx"));
+        double nativeSfxDb = body != null && body.get("nativeSfxDb") instanceof Number n1
+                ? n1.doubleValue()
+                : (anim.get("nativeSfxDb") instanceof Number n2 ? n2.doubleValue() : -14.0);
+        String bgmSource = body != null && body.containsKey("bgmSource")
+                ? LocalJson.getString(body, "bgmSource", "").trim()
+                : LocalJson.getString(anim, "bgmSource", "").trim();
+        double bgmVolumeDb = body != null && body.get("bgmVolumeDb") instanceof Number b1
+                ? b1.doubleValue()
+                : (anim.get("bgmVolumeDb") instanceof Number b2 ? b2.doubleValue() : -16.0);
+        boolean crossfadeSceneCut = body != null && body.containsKey("crossfadeSceneCut")
+                ? !Boolean.FALSE.equals(body.get("crossfadeSceneCut"))
+                : !Boolean.FALSE.equals(anim.get("crossfadeSceneCut"));
+        if (body != null && body.get("voiceCast") instanceof Map<?, ?> vcIn) {
+            anim.put("voiceCast", vcIn);
+        }
         String aspect = body != null ? LocalJson.getString(body, "aspectRatio", LocalJson.getString(anim, "aspectRatio", "9:16")).trim()
                 : LocalJson.getString(anim, "aspectRatio", "9:16");
         if (aspect.isEmpty()) aspect = LocalJson.getString(comic, "aspectRatio", "9:16");
@@ -3700,38 +6872,82 @@ public final class ComicStudioService {
             throw new IllegalStateException("Chưa có cảnh MP4 nào được render xong để ghép phim.");
         }
 
+        Path ttsCacheDir = Files.createDirectories(dir.resolve("anim").resolve("tts"));
         Path workDir = Files.createTempDirectory("comic-anim-");
         try {
             List<Path> normClips = new ArrayList<>();
-            StringBuilder srt = new StringBuilder();
-            double cursorSec = 0.0;
-            int srtIdx = 1;
+            List<Double> normDurs = new ArrayList<>();
+            List<Boolean> crossfadeBefore = new ArrayList<>();
+            List<String> dialogues = new ArrayList<>();
             boolean keepVideoAudio = "native".equalsIgnoreCase(audioMode);
+            boolean mixSfxOnTts = "tts".equalsIgnoreCase(audioMode) && mixNativeSfx;
+            int ttsCacheHits = 0;
 
             for (int i = 0; i < readyScenes.size(); i++) {
                 Map<String, Object> sc = readyScenes.get(i);
                 Path rawClip = dir.resolve(LocalJson.getString(sc, "videoRel", ""));
                 String dialogue = LocalJson.getString(sc, "dialogue", "").trim();
+                String sceneAudioType = normalizeSceneAudioType(LocalJson.getString(sc, "audioType", ""), dialogue, "");
+                boolean isAmbientOnly = "ambient_only".equals(sceneAudioType);
                 double sceneDur = Math.max(3.0, getInt(sc, "durationSec", 5));
 
                 Path ttsFile = null;
-                if ("tts".equalsIgnoreCase(audioMode) && !dialogue.isEmpty() && !voiceId.isEmpty()) {
-                    Path candidateTts = workDir.resolve("tts_" + i + ".mp3");
-                    if (generateComicSpeech(dialogue, voiceId, candidateTts)) {
-                        ttsFile = candidateTts;
+                if (shouldGenerateTtsForScene(audioMode, sc)) {
+                    String sceneVoice = resolveSceneVoiceId(anim, sc, voiceId);
+                    if (!sceneVoice.isEmpty()) {
+                        String hash = sha256Hex16(sceneVoice + "|" + dialogue);
+                        Path cachedTts = ttsCacheDir.resolve("tts_" + hash + ".mp3");
+                        if (Files.isRegularFile(cachedTts) && Files.size(cachedTts) > 100) {
+                            ttsFile = cachedTts;
+                            ttsCacheHits++;
+                        } else if (generateComicSpeech(dialogue, sceneVoice, cachedTts)) {
+                            ttsFile = cachedTts;
+                        }
                     }
                 }
                 Path normClip = workDir.resolve(String.format("norm_%03d.mp4", i));
+                boolean isLinkedJoin = !Boolean.FALSE.equals(anim.get("seamless"))
+                        && Boolean.TRUE.equals(sc.get("linkPrevFrame")) && Boolean.TRUE.equals(sc.get("usedStartFrame")) && i > 0;
+                boolean sceneKeepFullAudio = shouldKeepFullNativeAudioForScene(audioMode, mixNativeSfx, sc, ttsFile != null);
                 double segDur = ComicRenderer.normalizeAnimatedSceneClip(
-                        ffmpeg, rawClip, ttsFile, keepVideoAudio, normClip, w, h, sceneDur);
+                        ffmpeg, rawClip, ttsFile, sceneKeepFullAudio, mixSfxOnTts, nativeSfxDb,
+                        normClip, w, h, sceneDur, isLinkedJoin ? 0.08 : 0.0);
                 normClips.add(normClip);
+                normDurs.add(segDur);
+                dialogues.add(isAmbientOnly ? "" : dialogue);
+                boolean doXfade = i > 0 && crossfadeSceneCut && !Boolean.TRUE.equals(sc.get("linkPrevFrame"));
+                crossfadeBefore.add(doXfade);
+            }
 
-                if (!dialogue.isEmpty()) {
-                    srt.append(srtIdx++).append("\n")
-                            .append(formatSrtTime(cursorSec)).append(" --> ").append(formatSrtTime(cursorSec + segDur)).append("\n")
-                            .append(dialogue).append("\n\n");
+            Path rawConcat = workDir.resolve("raw_concat.mp4");
+            ComicRenderer.ConcatTimelineResult timeline = ComicRenderer.concatAnimatedClipsWithTransitions(
+                    ffmpeg, workDir, normClips, normDurs, crossfadeBefore, crossfadeSceneCut ? 0.30 : 0.0, rawConcat);
+
+            StringBuilder srt = new StringBuilder();
+            int srtIdx = 1;
+            for (int i = 0; i < readyScenes.size(); i++) {
+                String dlg = dialogues.get(i);
+                if (dlg.isEmpty()) continue;
+                double stSec = timeline.clipStartSec().get(i);
+                double endSec = stSec + normDurs.get(i);
+                if (i + 1 < readyScenes.size()) {
+                    double nextStart = timeline.clipStartSec().get(i + 1);
+                    if (endSec > nextStart - 0.04) endSec = Math.max(stSec + 0.3, nextStart - 0.04);
                 }
-                cursorSec += segDur;
+                srt.append(srtIdx++).append("\n")
+                        .append(formatSrtTime(stSec)).append(" --> ").append(formatSrtTime(endSec)).append("\n")
+                        .append(dlg).append("\n\n");
+            }
+
+            Path audioMaster = rawConcat;
+            Path bgmFile = resolveBgmAudioFile(dir, bgmSource);
+            if (bgmFile != null) {
+                Path bgmMixed = workDir.resolve("bgm_mixed.mp4");
+                try {
+                    ComicRenderer.mixBgmWithDucking(ffmpeg, rawConcat, bgmFile, bgmVolumeDb, bgmMixed);
+                    audioMaster = bgmMixed;
+                } catch (Exception ignored) {
+                }
             }
 
             String safeTitle = slugKey(LocalJson.getString(comic, "title", "comic"), "comic");
@@ -3740,25 +6956,22 @@ public final class ComicStudioService {
             Path srtOut = outDir.resolve(safeTitle + suffix + ".srt");
             Files.writeString(srtOut, srt.toString(), StandardCharsets.UTF_8);
 
-            Path rawConcat = workDir.resolve("raw_concat.mp4");
-            ComicRenderer.concatVideoClips(ffmpeg, workDir, normClips, rawConcat);
-
             Path finalMp4 = outDir.resolve(safeTitle + suffix + ".mp4");
             if (burnSubtitles && srt.length() > 0) {
                 Files.writeString(workDir.resolve("subs.srt"), srt.toString(), StandardCharsets.UTF_8);
                 try {
-                    ComicRenderer.burnSubtitlesOnMp4(ffmpeg, workDir, rawConcat, "subs.srt", finalMp4);
+                    ComicRenderer.burnSubtitlesOnMp4(ffmpeg, workDir, audioMaster, "subs.srt", finalMp4);
                 } catch (Exception ignored) {
-                    Files.copy(rawConcat, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    Files.copy(audioMaster, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                 }
             } else {
-                Files.copy(rawConcat, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                Files.copy(audioMaster, finalMp4, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             }
 
             long ts = System.currentTimeMillis();
             String vidRel = "out/" + finalMp4.getFileName();
             String srtRel = "out/" + srtOut.getFileName();
-            double totalDur = Math.round(cursorSec * 10.0) / 10.0;
+            double totalDur = Math.round(timeline.totalDurationSec() * 10.0) / 10.0;
 
             synchronized (projectLock) {
                 Map<String, Object> fresh = loadAnimationRaw(dir);
@@ -3766,6 +6979,11 @@ public final class ComicStudioService {
                 fresh.put("voice", voiceId);
                 fresh.put("burnSubtitles", burnSubtitles);
                 fresh.put("aspectRatio", aspect);
+                fresh.put("mixNativeSfx", mixNativeSfx);
+                fresh.put("nativeSfxDb", nativeSfxDb);
+                fresh.put("bgmSource", bgmSource);
+                fresh.put("bgmVolumeDb", bgmVolumeDb);
+                fresh.put("crossfadeSceneCut", crossfadeSceneCut);
                 Map<String, Object> eps = fresh.get("episodes") instanceof Map<?, ?> em
                         ? new LinkedHashMap<>((Map<String, Object>) em)
                         : new LinkedHashMap<>();
@@ -3776,6 +6994,8 @@ public final class ComicStudioService {
                 epMeta.put("filename", finalMp4.getFileName().toString());
                 epMeta.put("durationSec", totalDur);
                 epMeta.put("segmentCount", normClips.size());
+                epMeta.put("ttsCacheHits", ttsCacheHits);
+                epMeta.put("bgmApplied", bgmFile != null);
                 epMeta.put("updatedAt", ts);
                 eps.put(String.valueOf(partFilter), epMeta);
                 fresh.put("episodes", eps);
@@ -3784,16 +7004,18 @@ public final class ComicStudioService {
             }
             notifyChanged();
 
-            return Map.of(
-                    "ok", true,
-                    "part", partFilter,
-                    "videoUrl", "/comic-media/" + projectId + "/" + vidRel + "?t=" + ts,
-                    "srtUrl", "/comic-media/" + projectId + "/" + srtRel + "?t=" + ts,
-                    "filename", finalMp4.getFileName().toString(),
-                    "durationSec", totalDur,
-                    "segmentCount", normClips.size(),
-                    "animation", loadAnimationView(projectId, dir)
-            );
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("part", partFilter);
+            resp.put("videoUrl", "/comic-media/" + projectId + "/" + vidRel + "?t=" + ts);
+            resp.put("srtUrl", "/comic-media/" + projectId + "/" + srtRel + "?t=" + ts);
+            resp.put("filename", finalMp4.getFileName().toString());
+            resp.put("durationSec", totalDur);
+            resp.put("segmentCount", normClips.size());
+            resp.put("ttsCacheHits", ttsCacheHits);
+            resp.put("bgmApplied", bgmFile != null);
+            resp.put("animation", loadAnimationView(projectId, dir));
+            return resp;
         } finally {
             try (var s = Files.walk(workDir)) {
                 s.sorted(Comparator.reverseOrder()).forEach(p -> { try { Files.deleteIfExists(p); } catch (Exception ignored) {} });
@@ -3874,6 +7096,8 @@ public final class ComicStudioService {
         if (r != null) {
             try {
                 r.route(cap, accId != null ? accId : "", prxId != null ? prxId : "");
+            } catch (ProxyShieldService.ShieldBlockedException e) {
+                throw e;
             } catch (Exception ignored) {
             }
         }
@@ -4040,6 +7264,16 @@ public final class ComicStudioService {
         out.put("aspectRatio", LocalJson.getString(in, "aspectRatio", LocalJson.getString(existing, "aspectRatio", "9:16")));
         out.put("visualStyle", LocalJson.getString(in, "visualStyle", LocalJson.getString(existing, "visualStyle", "")));
         out.put("storyInput", LocalJson.getString(in, "storyInput", LocalJson.getString(existing, "storyInput", "")));
+        out.put("fidelity", LocalJson.getString(in, "fidelity", LocalJson.getString(existing, "fidelity", "")));
+        boolean textless = in.containsKey("textlessPages")
+                ? Boolean.TRUE.equals(in.get("textlessPages"))
+                : Boolean.TRUE.equals(existing.get("textlessPages"));
+        out.put("textlessPages", textless);
+        if (in.get("scriptPlan") instanceof Map<?, ?> sp) {
+            out.put("scriptPlan", sp);
+        } else if (existing.get("scriptPlan") instanceof Map<?, ?> esp) {
+            out.put("scriptPlan", esp);
+        }
         out.put("beats", in.get("beats") instanceof List<?> bl ? bl : existing.getOrDefault("beats", List.of()));
         out.put("characters", in.get("characters") instanceof Map<?, ?> cm ? cm : existing.getOrDefault("characters", Map.of()));
         out.put("locations", in.get("locations") instanceof Map<?, ?> lm ? lm : existing.getOrDefault("locations", Map.of()));
@@ -4108,6 +7342,119 @@ public final class ComicStudioService {
         return out;
     }
 
+    private static final Pattern NON_SPOKEN_PREFIX_PATTERN = Pattern.compile(
+            "(?:sound\\s*effects?|sfx|onomatopoeia|ambient(?:\\s+sound)?|environment(?:al)?|layout|sign(?:board)?|label|banner|title\\s+lettering|âm\\s*thanh|tiếng\\s*động|tiếng\\s*môi\\s*trường|môi\\s*trường|bố\\s*cục|biển\\s*hiệu|nhãn)\\s*[:\\-–]?\\s*$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern PURE_SFX_OR_LABEL_PATTERN = Pattern.compile(
+            "^(?:[.\\-–—!?~…\\s]+|(?:két|rầm|bốp|vù|xoẹt|bùm|cộp|lộc\\s*cộc|vo\\s*ve|xào\\s*xạc|tách|cạch|phập|ầm|vút|crack|snap|boom|whoosh|bam|thud|creak|buzz|drip|hiss|splash|clang|shing|rustle)[!?….~\\s]*|(?:bối\\s*cảnh|địa\\s*điểm|thời\\s*gian|bố\\s*cục|cảnh\\s+\\d+|scene\\s+\\d+|location|setting)\\s*[:\\-–].*)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    static boolean isNonSpokenSfxOrLayoutText(String quotedText) {
+        if (quotedText == null || quotedText.isBlank()) return true;
+        String t = quotedText.trim();
+        if (PURE_SFX_OR_LABEL_PATTERN.matcher(t).matches()) return true;
+        // All-caps 1-2 short exclamation words like "BOOM!" / "KÉT!" / "CRACK!"
+        String lettersOnly = t.replaceAll("[^\\p{L}\\s]", "").trim();
+        if (!lettersOnly.isEmpty() && lettersOnly.length() <= 14
+                && lettersOnly.equals(lettersOnly.toUpperCase(Locale.ROOT))
+                && !lettersOnly.equals(lettersOnly.toLowerCase(Locale.ROOT))
+                && lettersOnly.split("\\s+").length <= 2
+                && (t.endsWith("!") || t.endsWith("...") || t.endsWith("…"))) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Trich chi loi thoai / doc thoai / dan truyen (BO QUA Sound effect, SFX, nhan bo cuc/moi truong).
+     */
+    static List<String> extractSpokenDialogueQuotes(String panelDesc) {
+        List<String> out = new ArrayList<>();
+        if (panelDesc == null || panelDesc.isBlank()) return out;
+        Matcher m = QUOTE_PATTERN.matcher(panelDesc);
+        while (m.find()) {
+            String q = m.group(1) != null ? m.group(1) : m.group(2);
+            if (q == null || q.isBlank()) continue;
+            String trimmed = q.trim();
+            int prefixStart = Math.max(0, m.start() - 42);
+            String before = panelDesc.substring(prefixStart, m.start());
+            if (NON_SPOKEN_PREFIX_PATTERN.matcher(before).find()) continue;
+            if (isNonSpokenSfxOrLayoutText(trimmed)) continue;
+            out.add(trimmed);
+        }
+        return out;
+    }
+
+    static String normalizeSceneAudioType(String raw, String dialogue, String visualDesc) {
+        String s = raw != null ? raw.trim().toLowerCase(Locale.ROOT) : "";
+        if ("ambient_only".equals(s) || "ambient".equals(s) || "silent".equals(s) || "sfx".equals(s) || "sfx_only".equals(s) || "environment".equals(s)) {
+            return "ambient_only";
+        }
+        if ("narration".equals(s) || "narrator".equals(s) || "voiceover".equals(s)) {
+            return (dialogue == null || dialogue.isBlank()) ? "ambient_only" : "narration";
+        }
+        if ("dialogue".equals(s) || "speech".equals(s) || "spoken".equals(s)) {
+            return (dialogue == null || dialogue.isBlank()) ? "ambient_only" : "dialogue";
+        }
+        if (dialogue == null || dialogue.isBlank()) {
+            return "ambient_only";
+        }
+        String vd = visualDesc != null ? visualDesc.toLowerCase(Locale.ROOT) : "";
+        if ((vd.contains("caption box") || vd.contains("narration") || vd.contains("narrator"))
+                && !vd.contains("speech bubble") && !vd.contains("thought bubble")) {
+            return "narration";
+        }
+        return "dialogue";
+    }
+
+    static String buildFallbackAmbientSfx(String visualDesc) {
+        String low = visualDesc != null ? visualDesc.toLowerCase(Locale.ROOT) : "";
+        List<String> cues = new ArrayList<>();
+        if (low.contains("candle") || low.contains("flame") || low.contains("fire") || low.contains("nến")) {
+            cues.add("soft crackling candle flame");
+        }
+        if (low.contains("rain") || low.contains("storm") || low.contains("mưa")) {
+            cues.add("gentle rainfall and distant thunder");
+        }
+        if (low.contains("wind") || low.contains("mountain") || low.contains("mist") || low.contains("cloud") || low.contains("gió")) {
+            cues.add("soft wind rustling robes and foliage");
+        }
+        if (low.contains("night") || low.contains("cicada") || low.contains("mosquito") || low.contains("đêm") || low.contains("muỗi")) {
+            cues.add("distant summer night cicadas and quiet room tone");
+        }
+        if (low.contains("sword") || low.contains("energy") || low.contains("rune") || low.contains("aura") || low.contains("hologram") || low.contains("magic") || low.contains("linh khí")) {
+            cues.add("subtle mystical energy hum and airy shimmer");
+        }
+        if (low.contains("wood") || low.contains("desk") || low.contains("room") || low.contains("cobweb") || low.contains("door") || low.contains("phòng")) {
+            cues.add("quiet wooden interior ambience and faint creak");
+        }
+        if (low.contains("city") || low.contains("street") || low.contains("neon") || low.contains("hospital")) {
+            cues.add("soft distant urban ambient hum");
+        }
+        if (cues.isEmpty()) {
+            cues.add("subtle natural environmental ambience and gentle cloth movement");
+        }
+        return String.join(", ", cues.subList(0, Math.min(2, cues.size())));
+    }
+
+    static boolean shouldGenerateTtsForScene(String globalAudioMode, Map<String, Object> scene) {
+        if (!"tts".equalsIgnoreCase(globalAudioMode) || scene == null) return false;
+        String dlg = LocalJson.getString(scene, "dialogue", "").trim();
+        String aType = normalizeSceneAudioType(LocalJson.getString(scene, "audioType", ""), dlg, "");
+        return !"ambient_only".equals(aType) && !dlg.isEmpty();
+    }
+
+    static boolean shouldKeepFullNativeAudioForScene(String globalAudioMode, boolean mixNativeSfx, Map<String, Object> scene, boolean hasTts) {
+        if ("native".equalsIgnoreCase(globalAudioMode)) return true;
+        if (hasTts) return false;
+        String dlg = scene != null ? LocalJson.getString(scene, "dialogue", "").trim() : "";
+        String aType = normalizeSceneAudioType(scene != null ? LocalJson.getString(scene, "audioType", "") : "", dlg, "");
+        return "ambient_only".equals(aType) || mixNativeSfx;
+    }
+
     @SuppressWarnings("unchecked")
     private String resolveRefLabel(Map<String, Object> comic, String ref) {
         if (ref.contains("@")) {
@@ -4127,12 +7474,7 @@ public final class ComicStudioService {
     }
 
     private String toDataUrl(Path file) throws IOException {
-        byte[] bytes = Files.readAllBytes(file);
-        String name = file.getFileName().toString().toLowerCase();
-        String fallback = name.endsWith(".jpg") || name.endsWith(".jpeg") ? "image/jpeg"
-                : name.endsWith(".webp") ? "image/webp" : "image/png";
-        String mime = ComicRenderer.detectImageMime(bytes, fallback);
-        return "data:" + mime + ";base64," + Base64.getEncoder().encodeToString(bytes);
+        return ComicRenderer.encodeCompactRefDataUrl(file, 1280, 260_000L);
     }
 
     private Path resolveProjectDir(String projectId) {

@@ -137,6 +137,7 @@ class VideoGenReq(BaseModel):
     image_url: Any = None
     reference_image: str | None = None
     account_id: str | None = None
+    auto_delete_chat: bool | None = None
 
 
 class SpeechReq(BaseModel):
@@ -331,7 +332,8 @@ def _safe_fail_task(db: Any, task_id: str, error_message: str, latency_ms: int) 
 
 def _run_async_media(db, pool, task_id: str, prompt: str, expect_kind: str,
                      refs: list[tuple[bytes, str]] | None, timeout: float,
-                     preferred_account_id: str | None = None) -> None:
+                     preferred_account_id: str | None = None,
+                     auto_delete_chat: bool | None = None) -> None:
     t0 = time.time()
     try:
         gen_kwargs: dict[str, Any] = {
@@ -344,15 +346,24 @@ def _run_async_media(db, pool, task_id: str, prompt: str, expect_kind: str,
         }
         if preferred_account_id:
             gen_kwargs["preferred_account_id"] = preferred_account_id
+        if expect_kind == "video":
+            if auto_delete_chat is not None:
+                gen_kwargs["auto_delete_chat"] = auto_delete_chat
+            gen_kwargs["on_chat_cleanup"] = lambda deleted, note: db.update_task(
+                task_id, chat_deleted=deleted, chat_delete_note=note or ""
+            )
         res = pool.generate_media(prompt, **gen_kwargs)
-        db.update_task(
-            task_id,
-            status="completed",
-            account_id=res["account_id"],
-            session_id=res["session_id"],
-            media_filename=res["filename"],
-            latency_ms=int((time.time() - t0) * 1000),
-        )
+        upd: dict[str, Any] = {
+            "status": "completed",
+            "account_id": res["account_id"],
+            "session_id": res["session_id"],
+            "media_filename": res["filename"],
+            "latency_ms": int((time.time() - t0) * 1000),
+        }
+        if expect_kind == "video":
+            upd["chat_deleted"] = res.get("chat_deleted")
+            upd["chat_delete_note"] = res.get("chat_delete_note") or ""
+        db.update_task(task_id, **upd)
     except Exception as exc:
         _safe_fail_task(db, task_id, str(exc), int((time.time() - t0) * 1000))
 
@@ -627,7 +638,7 @@ async def images_edits(request: Request):
     extra = None
     response_format = "url"
     async_flag = False
-    timeout = 300.0
+    timeout = 330.0
     img_tuples: list[tuple[bytes, str]] = []
     uploaded_files_meta: list[dict[str, Any]] = []
     raw_refs: list[Any] = []
@@ -787,7 +798,7 @@ def create_image_task(
     raw_ratio = (body.aspect_ratio or "").strip() or (body.size or "").strip() or "16:9"
     ratio, _ = _normalize_aspect_ratio(raw_ratio)
     prompt = _build_media_prompt("image", body.prompt, ratio, extra=body.extra, has_refs=bool(refs))
-    timeout = float(body.timeout or 300)
+    timeout = float(body.timeout or 330)
 
     task_id = f"img_{secrets.token_hex(6)}"
     db.create_task(
@@ -838,7 +849,7 @@ def create_video_task(body: VideoGenReq, request: Request):
     prompt = _build_media_prompt(
         "video", body.prompt, ratio, duration=body.duration, resolution=body.resolution, extra=body.extra, has_refs=bool(refs)
     )
-    timeout = float(body.timeout or 360)
+    timeout = float(body.timeout or 420)
     task_id = f"vid_{secrets.token_hex(6)}"
     db.create_task(
         task_id,
@@ -849,8 +860,11 @@ def create_video_task(body: VideoGenReq, request: Request):
         input_request=body.model_dump(exclude_none=True),
     )
     pref_acc = (body.account_id or "").strip() or None
+    thread_kwargs: dict[str, Any] = {}
+    if body.auto_delete_chat is not None:
+        thread_kwargs["auto_delete_chat"] = body.auto_delete_chat
     thread_args = (db, pool, task_id, prompt, "video", refs, timeout, pref_acc) if pref_acc else (db, pool, task_id, prompt, "video", refs, timeout)
-    threading.Thread(target=_run_async_media, args=thread_args, daemon=True).start()
+    threading.Thread(target=_run_async_media, args=thread_args, kwargs=thread_kwargs, daemon=True).start()
     return {"id": task_id, "status": "queued", "progress": 10}
 
 
@@ -858,12 +872,32 @@ def create_video_task(body: VideoGenReq, request: Request):
 @router.get("/videos/generations/{task_id}", dependencies=[Depends(require_v1_api_key)])
 def get_video_task(task_id: str, request: Request):
     cfg = request.app.state.cfg
-    t = request.app.state.db.get_task(task_id)
+    db = request.app.state.db
+    t = db.get_task(task_id)
     if not t or t["type"] != "video":
         raise HTTPException(status_code=404, detail={"error": {"message": "Task not found"}})
     base = str(request.base_url).rstrip("/")
-    progress = 100 if t["status"] == "completed" else (50 if t["status"] == "running" else 10)
-    out: dict[str, Any] = {"id": t["id"], "status": t["status"], "progress": progress, "error": t["error_message"] or None}
+    st = t["status"]
+    progress = 100 if st == "completed" else (0 if st == "failed" else (55 if st == "running" else 15))
+    acc_id = t.get("account_id") or ""
+    acc_label = ""
+    if acc_id:
+        acc = db.get_account(acc_id)
+        if acc:
+            acc_label = acc.get("label") or acc_id
+    raw_cd = t.get("chat_deleted")
+    out: dict[str, Any] = {
+        "id": t["id"],
+        "status": st,
+        "progress": progress,
+        "error": t["error_message"] or None,
+        "account_id": acc_id,
+        "account_label": acc_label,
+        "session_id": t.get("session_id") or "",
+        "latency_ms": t.get("latency_ms") or 0,
+        "chat_deleted": None if raw_cd is None else bool(raw_cd),
+        "chat_delete_note": t.get("chat_delete_note") or "",
+    }
     if t["media_filename"]:
         out["url"] = f"{base}/v1/media/{t['media_filename']}"
         out.update(_media_file_meta(cfg, t["media_filename"], "video"))

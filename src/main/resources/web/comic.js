@@ -72,6 +72,12 @@
   let activeStep4Part = 0;
   let activeStep5Part = 0;
   let currentAnimation = null;
+  let cachedAnimVoices = [];
+  let cachedAnimBgmTracks = [];
+  let animStatusFilter = "all";
+  const notifiedFinishedJobs = new Set();
+  let animTimerTick = null;
+  let dismissedStopAlertJobId = "";
   let sheetFilterCat = "all";
   let sheetFilterPart = "all";
   let sheetSearchQuery = "";
@@ -81,6 +87,719 @@
   let editSheetContext = null;
   let redoPageContext = null;
   let lightboxContext = null;
+  let detectedChapters = [];
+  let selectedChapterIndices = new Set();
+  let fidelityTouchedByUser = false;
+  let uploadedStoryFileName = "";
+  let lastScriptDoneCount = -1;
+  let activeBibleTab = "characters";
+  let biblePanelExpanded = true;
+  let activeStep1WsTab = "pages";
+  let autoSwitchedBibleKey = "";
+  let redoChunkContext = null;
+  let rewritePageContext = null;
+  const pageUndoSnapshots = new Map();
+
+  function renderLayoutWireframeSvg(layoutKey) {
+    const stroke = "rgba(125,211,252,0.72)";
+    const fill = "rgba(56,189,248,0.14)";
+    const r = (x, y, w, h) =>
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.2" fill="${fill}" stroke="${stroke}" stroke-width="1"/>`;
+    const cells = (() => {
+      switch (String(layoutKey || "1-2")) {
+        case "splash": return [r(1, 1, 18, 26)];
+        case "1-1-1": return [r(1, 1, 18, 7.5), r(1, 10.2, 18, 7.5), r(1, 19.5, 18, 7.5)];
+        case "2-1": return [r(1, 1, 8.2, 13), r(10.8, 1, 8.2, 13), r(1, 15.8, 18, 11.2)];
+        case "big-2": return [r(1, 1, 18, 15), r(1, 17.8, 8.2, 9.2), r(10.8, 17.8, 8.2, 9.2)];
+        case "2-big": return [r(1, 1, 8.2, 9.2), r(10.8, 1, 8.2, 9.2), r(1, 12, 18, 15)];
+        case "1-big-1": return [r(1, 1, 18, 5.5), r(1, 8.2, 18, 11.6), r(1, 21.5, 18, 5.5)];
+        case "tall+2": return [r(1, 1, 8.5, 26), r(11, 1, 8, 12.2), r(11, 14.8, 8, 12.2)];
+        case "2x2": return [r(1, 1, 8.2, 12.2), r(10.8, 1, 8.2, 12.2), r(1, 14.8, 8.2, 12.2), r(10.8, 14.8, 8.2, 12.2)];
+        case "1-2-big": return [r(1, 1, 18, 5.2), r(1, 7.8, 8.2, 7.5), r(10.8, 7.8, 8.2, 7.5), r(1, 17, 18, 10)];
+        case "1-2":
+        default: return [r(1, 1, 18, 10.5), r(1, 13.2, 8.2, 13.8), r(10.8, 13.2, 8.2, 13.8)];
+      }
+    })();
+    return `<span class="cm-layout-wireframe" title="Bố cục ${escHtml(layoutKey || "1-2")}"><svg viewBox="0 0 20 28" aria-hidden="true">${cells.join("")}</svg></span>`;
+  }
+
+  function renderPanelBubbleChipsHtml(panelText) {
+    const s = String(panelText || "");
+    const re = /"([^"]+)"|“([^”]+)”/g;
+    const chips = [];
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const q = (m[1] || m[2] || "").trim();
+      if (!q) continue;
+      const wc = countStoryWords(q);
+      const isLong = wc > 12;
+      const cls = isLong ? "warn" : "ok";
+      const ico = isLong ? "⚠" : "💬";
+      chips.push(
+        `<span class="cm-bubble-chip ${cls}" title="${escHtml(q)} (${wc} từ${isLong ? " — nên tách ≤ 12 từ cho dễ đọc trên điện thoại" : ""})">`
+        + `<span>${ico}</span>`
+        + `<span class="cm-bubble-chip-quote">"${escHtml(q)}"</span>`
+        + `<span class="cm-bubble-chip-cnt">${wc}t</span>`
+        + `</span>`
+      );
+    }
+    return chips.join("");
+  }
+
+  function setStep1WorkspaceTab(tabName) {
+    const valid = ["pages", "bible", "chunks"].includes(tabName) ? tabName : "pages";
+    activeStep1WsTab = valid;
+    document.querySelectorAll("#cmStep1WsTabs [data-ws-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.wsTab === valid);
+    });
+    $("cmWsPanePages")?.classList.toggle("hidden", valid !== "pages");
+    $("cmWsPaneBible")?.classList.toggle("hidden", valid !== "bible");
+    $("cmWsPaneChunks")?.classList.toggle("hidden", valid !== "chunks");
+    if (valid === "bible") {
+      biblePanelExpanded = true;
+      renderStep1BiblePanel();
+    }
+  }
+
+  function syncFidelitySegUi() {
+    const cur = $("cmFidelityMode")?.value || "faithful";
+    document.querySelectorAll("#cmFidelitySeg [data-fidelity]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fidelity === cur);
+    });
+  }
+
+  function updateStep1CtaAndAdvSummary() {
+    const ctaEl = $("cmCtaSummary");
+    if (ctaEl) {
+      const fid = ($("cmFidelityMode")?.value || "faithful") === "faithful" ? "Bám sát 100%" : "Sáng tạo";
+      const pagesRaw = $("cmPagesPerPart")?.value || "auto";
+      const words = countStoryWords($("cmStoryInput")?.value || "");
+      let scopeLabel = pagesRaw === "auto"
+        ? `Tự động (~${estimateStoryPages(words)} tr)`
+        : `${pagesRaw} tr/phần`;
+      if (detectedChapters.length > 0 && selectedChapterIndices.size > 0) {
+        const splitMode = $("cmChapterSplitMode")?.value === "merge_one" ? "gom 1 Phần" : "mỗi chương 1 Phần";
+        scopeLabel = `${selectedChapterIndices.size} chương (${splitMode})`;
+      }
+      const biblePause = $("cmPauseAfterBible")?.checked ? "Dừng duyệt Bible" : "Chạy liền A→Z";
+      ctaEl.textContent = `${fid} · ${scopeLabel} · ${biblePause}`;
+    }
+    const advEl = $("cmAdvSummaryBadge");
+    if (advEl) {
+      const langSel = $("cmLanguage");
+      const langTxt = langSel?.options?.[langSel.selectedIndex]?.text || "Tiếng Việt";
+      const parts = [langTxt];
+      if (selectedVaultTags.size > 0) parts.push(`${selectedVaultTags.size} NV kho`);
+      if ($("cmAccountSelect")?.value) parts.push("TK riêng");
+      advEl.textContent = parts.join(" · ");
+    }
+  }
+
+  function isScriptJobAction(job) {
+    const act = String(job?.action || "");
+    return act === "script" || act === "script_resume" || act === "script_redo_chunk";
+  }
+
+  function countStoryWords(text) {
+    const s = String(text || "").trim();
+    if (!s) return 0;
+    return s.split(/\s+/).filter(Boolean).length;
+  }
+
+  function estimateStoryPages(words) {
+    if (!words || words <= 0) return 4;
+    return Math.max(4, Math.min(40, Math.round(words / 175)));
+  }
+
+  function updateStoryInputStats() {
+    const ta = $("cmStoryInput");
+    const statsEl = $("cmStoryStats");
+    const fidelitySel = $("cmFidelityMode");
+    const hintEl = $("cmFidelityAutoHint");
+    const text = ta ? ta.value : "";
+    const chars = text.length;
+    const words = countStoryWords(text);
+    const estPages = estimateStoryPages(words);
+
+    if (!fidelityTouchedByUser && fidelitySel) {
+      if (chars > 600) {
+        fidelitySel.value = "faithful";
+        if (hintEl) {
+          hintEl.textContent = "🎯 Tự bật Bám sát (> 600 ký tự)";
+          hintEl.className = "badge badge-ok";
+        }
+      } else if (chars > 0) {
+        fidelitySel.value = "idea";
+        if (hintEl) {
+          hintEl.textContent = "✨ Ý tưởng ngắn (< 600 ký tự)";
+          hintEl.className = "badge badge-ghost";
+        }
+      } else {
+        fidelitySel.value = "faithful";
+        if (hintEl) {
+          hintEl.textContent = "Tự bật Bám sát khi > 600 ký tự";
+          hintEl.className = "badge badge-ghost";
+        }
+      }
+    }
+
+    if (statsEl) {
+      if (detectedChapters.length > 0 && selectedChapterIndices.size > 0) {
+        let selWords = 0;
+        let selPages = 0;
+        detectedChapters.forEach((ch, idx) => {
+          if (selectedChapterIndices.has(idx)) {
+            const w = Number(ch.wordCount || countStoryWords(ch.content));
+            selWords += w;
+            selPages += Number(ch.estimatedPages || estimateStoryPages(w));
+          }
+        });
+        statsEl.textContent = `Đang chọn ${selectedChapterIndices.size}/${detectedChapters.length} chương · ${selWords.toLocaleString("vi-VN")} từ · ước tính ~${selPages} trang`;
+      } else if (chars === 0) {
+        statsEl.textContent = "0 từ · 0 ký tự · ước tính ~8 trang";
+      } else {
+        const chunks = Math.max(1, Math.ceil(estPages / 6));
+        statsEl.textContent = `${words.toLocaleString("vi-VN")} từ · ${chars.toLocaleString("vi-VN")} ký tự · ước tính ~${estPages} trang (${chunks} lô ≤ 6 trang)`;
+      }
+    }
+    syncFidelitySegUi();
+    updateStep1CtaAndAdvSummary();
+  }
+
+  function renderChapterPicker() {
+    const box = $("cmChapterPickerBox");
+    const listEl = $("cmChapterList");
+    const titleEl = $("cmChapterPickerTitle");
+    const subEl = $("cmChapterPickerSub");
+    if (!box || !listEl) return;
+    if (!detectedChapters.length) {
+      box.classList.add("hidden");
+      listEl.innerHTML = "";
+      updateStoryInputStats();
+      return;
+    }
+    box.classList.remove("hidden");
+    let selPages = 0;
+    detectedChapters.forEach((ch, idx) => {
+      if (selectedChapterIndices.has(idx)) {
+        selPages += Number(ch.estimatedPages || estimateStoryPages(countStoryWords(ch.content)));
+      }
+    });
+    if (titleEl) titleEl.textContent = `📚 Phát hiện ${detectedChapters.length} chương truyện`;
+    if (subEl) {
+      const splitMode = $("cmChapterSplitMode")?.value || "per_part";
+      const modeDesc = splitMode === "merge_one"
+        ? "gom thành 1 Phần lớn"
+        : `${selectedChapterIndices.size} Phần riêng`;
+      subEl.textContent = `Đã chọn ${selectedChapterIndices.size}/${detectedChapters.length} chương (${modeDesc} · ~${selPages} trang)`;
+    }
+    listEl.innerHTML = detectedChapters.map((ch, idx) => {
+      const checked = selectedChapterIndices.has(idx);
+      const w = Number(ch.wordCount || countStoryWords(ch.content));
+      const p = Number(ch.estimatedPages || estimateStoryPages(w));
+      return `
+        <label class="cm-chapter-item ${checked ? "checked" : ""}">
+          <span class="cm-chapter-item-left">
+            <input type="checkbox" ${checked ? "checked" : ""} onchange="window.__cmToggleDetectedChapter(${idx}, this.checked)" />
+            <span class="cm-chapter-item-title" title="${escHtml(ch.title || `Chương ${idx + 1}`)}">${escHtml(ch.title || `Chương ${idx + 1}`)}</span>
+          </span>
+          <span class="cm-chapter-item-meta">${w.toLocaleString("vi-VN")} từ · ~${p} tr</span>
+        </label>`;
+    }).join("");
+    updateStoryInputStats();
+  }
+
+  window.__cmToggleDetectedChapter = (idx, isChecked) => {
+    if (isChecked) selectedChapterIndices.add(idx);
+    else selectedChapterIndices.delete(idx);
+    renderChapterPicker();
+  };
+
+  async function detectChaptersFromText(text, notifyIfSingle = false) {
+    const clean = String(text || "").trim();
+    if (!clean) {
+      detectedChapters = [];
+      selectedChapterIndices.clear();
+      renderChapterPicker();
+      if (notifyIfSingle) toast("Hãy dán nội dung truyện trước khi tách chương.", "err");
+      return null;
+    }
+    const res = await apiJson("/api/comic/parse-story-file", {
+      method: "POST",
+      body: JSON.stringify({
+        text: clean,
+        title: $("cmTitle")?.value.trim() || ""
+      })
+    });
+    if (res.hasChapterMarkers && Array.isArray(res.chapters) && res.chapters.length > 0) {
+      detectedChapters = res.chapters;
+      selectedChapterIndices = new Set(res.chapters.map((_, i) => i));
+      renderChapterPicker();
+      if (notifyIfSingle) toast(`Đã tách được ${res.chapters.length} chương (~${res.estimatedPages || 8} trang)!`, "ok");
+    } else {
+      detectedChapters = [];
+      selectedChapterIndices.clear();
+      renderChapterPicker();
+      if (notifyIfSingle) {
+        toast(`Không thấy dấu đầu chương (Chương N / Chapter N / Hồi N) — sẽ chuyển thể toàn bộ (~${res.estimatedPages || 8} trang).`, "info");
+      }
+    }
+    return res;
+  }
+
+  async function uploadStoryFileToTarget(file, target = "main") {
+    if (!file) return;
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Không đọc được file từ máy."));
+      reader.readAsDataURL(file);
+    });
+    const res = await apiJson("/api/comic/parse-story-file", {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: file.name,
+        fileBase64: dataUrl
+      })
+    });
+    const extracted = String(res.text || "");
+    if (!extracted.trim()) {
+      throw new Error("File không có nội dung văn bản.");
+    }
+    if (target === "continue") {
+      if ($("cmContStoryInput")) $("cmContStoryInput").value = extracted;
+      if ($("cmContPartTitle") && !$("cmContPartTitle").value.trim()) {
+        const firstCh = Array.isArray(res.chapters) && res.chapters.length ? res.chapters[0].title : "";
+        const baseName = file.name.replace(/\.[^.]+$/, "");
+        $("cmContPartTitle").value = firstCh || baseName;
+      }
+      if ($("cmContStoryStats")) {
+        $("cmContStoryStats").textContent = `📄 ${file.name} · ${(res.wordCount || 0).toLocaleString("vi-VN")} từ · ước tính ~${res.estimatedPages || 8} trang`;
+      }
+      toast(`Đã nạp file "${file.name}" (${res.wordCount || 0} từ, ~${res.estimatedPages || 8} trang)!`, "ok");
+      return;
+    }
+    if ($("cmStoryInput")) $("cmStoryInput").value = extracted;
+    if ($("cmTitle") && !$("cmTitle").value.trim()) {
+      $("cmTitle").value = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
+    }
+    uploadedStoryFileName = file.name;
+    if ($("cmUploadedFileBadge")) {
+      $("cmUploadedFileBadge").textContent = `📄 ${file.name}`;
+      $("cmUploadedFileBadge").classList.remove("hidden");
+    }
+    fidelityTouchedByUser = false;
+    if (res.hasChapterMarkers && Array.isArray(res.chapters) && res.chapters.length > 0) {
+      detectedChapters = res.chapters;
+      selectedChapterIndices = new Set(res.chapters.map((_, i) => i));
+    } else {
+      detectedChapters = [];
+      selectedChapterIndices.clear();
+    }
+    renderChapterPicker();
+    updateStoryInputStats();
+    toast(
+      res.hasChapterMarkers
+        ? `Đã đọc "${file.name}" · phát hiện ${res.chapters.length} chương (${res.wordCount || 0} từ)!`
+        : `Đã đọc "${file.name}" (${res.wordCount || 0} từ · ước tính ~${res.estimatedPages || 8} trang)!`,
+      "ok"
+    );
+  }
+
+  function renderStep1ScriptJobBanner() {
+    const box = $("cmScriptJobBox");
+    if (box) {
+      const plan = currentComic?.scriptPlan || null;
+      const isScriptJob = isScriptJobAction(activeJob);
+      const isRunning = isScriptJob && ["queued", "running"].includes(activeJob.status);
+      const chunks = Array.isArray(plan?.chunks) ? plan.chunks : [];
+      const bibleDone = !!plan?.bibleDone;
+      const awaitingBible = !!plan && plan.status === "awaiting_bible" && !isRunning;
+      const doneChunks = chunks.filter((c) => c?.status === "done").length;
+      const failedChunks = chunks.filter((c) => c?.status === "failed").length;
+      const pendingChunks = chunks.length - doneChunks;
+      const hasIncomplete = !!plan && (!bibleDone || pendingChunks > 0 || plan.status === "partial" || awaitingBible);
+      const hasAnyChunks = chunks.length > 0;
+
+      if (!isRunning && !hasIncomplete && !hasAnyChunks && !(isScriptJob && activeJob?.status === "completed")) {
+        box.classList.add("hidden");
+      } else {
+        box.classList.remove("hidden");
+        box.classList.toggle("is-partial", !isRunning && hasIncomplete);
+        box.classList.toggle("is-done", !isRunning && !hasIncomplete);
+        if (awaitingBible) biblePanelExpanded = true;
+
+        const totalSteps = (chunks.length || 0) + 1; // +1 Bible
+        const doneSteps = (bibleDone ? 1 : 0) + doneChunks;
+        const pct = isRunning
+          ? Number(activeJob.progress || Math.round((doneSteps * 100) / Math.max(1, totalSteps)))
+          : Math.round((doneSteps * 100) / Math.max(1, totalSteps));
+
+        if ($("cmScriptJobPct")) $("cmScriptJobPct").textContent = `${pct}%`;
+        if ($("cmScriptJobFill")) $("cmScriptJobFill").style.width = `${Math.max(0, Math.min(100, pct))}%`;
+        if ($("btnCmCancelScriptJob")) $("btnCmCancelScriptJob").classList.toggle("hidden", !isRunning);
+        if ($("btnCmResumeScript")) {
+          $("btnCmResumeScript").classList.toggle("hidden", isRunning || !hasIncomplete);
+          $("btnCmResumeScript").textContent = awaitingBible
+            ? "▶ Xác nhận Bible & Viết tiếp lô trang"
+            : "↻ Viết tiếp các lô còn thiếu";
+        }
+
+        const titleEl = $("cmScriptJobTitle");
+        const subEl = $("cmScriptJobSub");
+        if (isRunning) {
+          if (titleEl) titleEl.textContent = `✍️ Đang viết kịch bản chia lô: ${activeJob.currentKey || "Đang khởi tạo..."}`;
+          if (subEl) {
+            const fidLabel = plan?.fidelity === "idea" ? "Sáng tạo" : "Bám sát 100% nguyên tác";
+            subEl.textContent = `${fidLabel} · Đã xong ${doneChunks}/${chunks.length} lô · Dual-Engine Gemini → Muse`;
+          }
+        } else if (awaitingBible) {
+          if (titleEl) titleEl.textContent = `⏸ Đã lập xong Story Bible — mời duyệt/sửa trước khi viết ${chunks.length} lô trang`;
+          if (subEl) {
+            const eng = plan?.bibleEngineUsed ? `Engine: ${plan.bibleEngineUsed} · ` : "";
+            subEl.textContent = `${eng}Kiểm tra & chỉnh Nhân vật, Trang phục, Bối cảnh, Đạo cụ ở khung Story Bible bên dưới rồi bấm Xác nhận.`;
+          }
+        } else if (hasIncomplete) {
+          if (titleEl) {
+            titleEl.textContent = failedChunks > 0
+              ? `⚠️ Tạm dừng ở lô lỗi (${doneChunks}/${chunks.length} lô đã lưu an toàn)`
+              : `⏸ Kịch bản chưa hoàn tất (${doneChunks}/${chunks.length} lô đã lưu)`;
+          }
+          if (subEl) {
+            subEl.textContent = (isScriptJob && (activeJob?.stopReason || activeJob?.lastError))
+              || "Các trang đã viết xong vẫn được giữ nguyên. Bấm '↻ Viết tiếp các lô còn thiếu' để chạy tiếp ngay từ chỗ dừng.";
+          }
+        } else {
+          const pagesNow = (currentComic?.pages || []).filter((p) => p?.id !== "cover").length;
+          if (titleEl) titleEl.textContent = `✅ Hoàn tất kịch bản chia lô (${pagesNow} trang truyện)`;
+          if (subEl) {
+            const fidLabel = plan?.fidelity === "idea" ? "Chế độ Sáng tạo" : "Chế độ Bám sát 100% nguyên tác";
+            const eng = plan?.bibleEngineUsed ? ` · Bible: ${plan.bibleEngineUsed}` : "";
+            subEl.textContent = `${fidLabel} · Đủ ${chunks.length}/${chunks.length} lô${eng}`;
+          }
+        }
+
+        const pillsEl = $("cmScriptChunkPills");
+        if (pillsEl) {
+          const pills = [];
+          const bibleCls = bibleDone ? "done" : (isRunning && !bibleDone ? "running" : "pending");
+          const bibleIco = bibleDone ? "✓" : (isRunning && !bibleDone ? "⏳" : "○");
+          const bibleEngTip = plan?.bibleEngineUsed ? ` · ${plan.bibleEngineUsed}` : "";
+          pills.push(`<span class="cm-chunk-pill clickable ${bibleCls}" onclick="window.__cmFocusBiblePanel()" title="Tầng 1: Story Bible${escHtml(bibleEngTip)} (Bấm để mở khung sửa Bible)">${bibleIco} Bible</span>`);
+          chunks.forEach((c) => {
+            const st = String(c.status || "pending");
+            const ico = st === "done" ? "✓" : (st === "running" ? "⏳" : (st === "failed" ? "✗" : "○"));
+            const pNum = c.part || 1;
+            const sPg = String(c.startPage || 1).padStart(2, "0");
+            const ePg = String(c.endPage || 1).padStart(2, "0");
+            const cid = String(c.chunkId || "");
+            const engShort = c.accountUsed
+              ? (String(c.accountUsed).startsWith("Gemini") ? " · G" : " · M")
+              : "";
+            const tipParts = [`Phần ${pNum} · Lô ${c.chunkIndexInPart || 1}/${c.chunksInPart || 1} (${pNum}-${sPg}..${pNum}-${ePg})`];
+            if (c.accountUsed) tipParts.push(`Engine: ${c.accountUsed}`);
+            if (c.error) tipParts.push(`Lỗi: ${c.error}`);
+            tipParts.push("Bấm để xem nguyên tác & viết lại riêng lô này");
+            pills.push(`<button type="button" class="cm-chunk-pill clickable ${escHtml(st)}" onclick="window.__cmOpenRedoChunkModal('${escHtml(cid)}')" title="${escHtml(tipParts.join(" · "))}">${ico} P${pNum}·${sPg}-${ePg}${escHtml(engShort)}</button>`);
+          });
+          pillsEl.innerHTML = pills.join("");
+        }
+
+        const logEl = $("cmScriptJobLog");
+        if (logEl) {
+          const logs = isScriptJob && Array.isArray(activeJob?.logs) ? activeJob.logs.slice(-4) : [];
+          if (logs.length) {
+            logEl.textContent = logs.join("\n");
+            logEl.classList.remove("hidden");
+          } else {
+            logEl.textContent = "";
+            logEl.classList.add("hidden");
+          }
+        }
+      }
+
+      // Sync top compact live progress strip + 3-tab badges
+      const strip = $("cmStep1LiveStrip");
+      if (strip) {
+        const showStrip = isRunning || awaitingBible || hasIncomplete;
+        strip.classList.toggle("hidden", !showStrip);
+        strip.classList.toggle("is-awaiting", awaitingBible);
+        strip.classList.toggle("is-failed", !isRunning && !awaitingBible && failedChunks > 0);
+        if (showStrip) {
+          const totalS = (chunks.length || 0) + 1;
+          const doneS = (bibleDone ? 1 : 0) + doneChunks;
+          const pctStrip = isRunning
+            ? Number(activeJob.progress || Math.round((doneS * 100) / Math.max(1, totalS)))
+            : Math.round((doneS * 100) / Math.max(1, totalS));
+          if ($("cmLiveStripPct")) $("cmLiveStripPct").textContent = `${pctStrip}%`;
+          if ($("cmLiveStripFill")) $("cmLiveStripFill").style.width = `${Math.max(0, Math.min(100, pctStrip))}%`;
+          if ($("cmLiveStripTitle")) {
+            $("cmLiveStripTitle").textContent = isRunning
+              ? `✍️ Đang chạy: ${activeJob.currentKey || "Đang khởi tạo..."}`
+              : (awaitingBible
+                ? `⏸ Đã lập xong Story Bible — duyệt/sửa rồi bấm Xác nhận`
+                : `⚠️ Dừng giữa chừng (${doneChunks}/${chunks.length} lô đã lưu)`);
+          }
+          if ($("btnCmLiveStripResume")) {
+            $("btnCmLiveStripResume").classList.toggle("hidden", isRunning || !hasIncomplete);
+            $("btnCmLiveStripResume").textContent = awaitingBible ? "▶ Xác nhận Bible" : "↻ Viết tiếp";
+          }
+          if ($("btnCmLiveStripCancel")) $("btnCmLiveStripCancel").classList.toggle("hidden", !isRunning);
+        }
+      }
+
+      if ($("cmWsChunksCount")) $("cmWsChunksCount").textContent = String(chunks.length || 0);
+      if ($("cmWsBibleDot")) $("cmWsBibleDot").classList.toggle("hidden", !awaitingBible);
+      const hasAlertsOrFail = failedChunks > 0 || (!!$("cmScriptAlerts") && !$("cmScriptAlerts").classList.contains("hidden"));
+      if ($("cmWsAlertsDot")) $("cmWsAlertsDot").classList.toggle("hidden", !hasAlertsOrFail);
+      const hasChunksTabContent = !box.classList.contains("hidden")
+        || (!!$("cmBeatsBox") && !$("cmBeatsBox").classList.contains("hidden"))
+        || (!!$("cmScriptAlerts") && !$("cmScriptAlerts").classList.contains("hidden"));
+      if ($("cmWsChunksEmpty")) $("cmWsChunksEmpty").classList.toggle("hidden", hasChunksTabContent);
+
+      if (awaitingBible && currentProjectId) {
+        const key = `${currentProjectId}:awaiting`;
+        if (autoSwitchedBibleKey !== key) {
+          autoSwitchedBibleKey = key;
+          setStep1WorkspaceTab("bible");
+        }
+      }
+    }
+    renderStep1BiblePanel();
+  }
+
+  window.__cmFocusBiblePanel = () => {
+    setStep1WorkspaceTab("bible");
+    $("cmBiblePanel")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  function renderStep1BiblePanel() {
+    const panel = $("cmBiblePanel");
+    if (!panel) return;
+    const chars = currentComic?.characters || {};
+    const locs = currentComic?.locations || {};
+    const props = currentComic?.props || {};
+    const cCount = Object.keys(chars).length;
+    const lCount = Object.keys(locs).length;
+    const pCount = Object.keys(props).length;
+    const totalBible = cCount + lCount + pCount;
+    const plan = currentComic?.scriptPlan || null;
+    const isRunning = isScriptJobAction(activeJob) && ["queued", "running"].includes(activeJob.status);
+    const awaitingBible = !!plan && plan.status === "awaiting_bible" && !isRunning;
+
+    if ($("cmWsBibleCount")) $("cmWsBibleCount").textContent = String(totalBible);
+    if ($("cmBibleCounts")) $("cmBibleCounts").textContent = `${cCount} NV · ${lCount} Cảnh · ${pCount} Vật`;
+    if ($("cmBibleAwaitingChip")) $("cmBibleAwaitingChip").classList.toggle("hidden", !awaitingBible);
+    if ($("btnCmApproveBible")) $("btnCmApproveBible").classList.toggle("hidden", !awaitingBible);
+    panel.classList.remove("hidden");
+    panel.classList.toggle("awaiting", awaitingBible);
+    if ($("cmBibleBody")) $("cmBibleBody").classList.remove("hidden");
+
+    const listEl = $("cmBibleItemsList");
+    if (!listEl) return;
+
+    document.querySelectorAll("#cmBibleTabs [data-bible-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.bibleTab === activeBibleTab);
+    });
+    if ($("btnCmAddBibleItem")) {
+      $("btnCmAddBibleItem").textContent = activeBibleTab === "characters"
+        ? "+ Thêm Nhân vật"
+        : (activeBibleTab === "locations" ? "+ Thêm Bối cảnh" : "+ Thêm Đạo cụ");
+    }
+
+    if (!currentComic || (!totalBible && !plan?.bibleDone)) {
+      listEl.innerHTML = `<div class="empty-state" style="padding:22px 12px;">Chưa có Story Bible — chạy Bước 1 để AI tự trích xuất Nhân vật, Trang phục, Bối cảnh &amp; Đạo cụ vào đây để bạn duyệt trước khi viết lô trang.</div>`;
+      return;
+    }
+
+    if (activeBibleTab === "characters") {
+      const entries = Object.entries(chars);
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="muted" style="font-size:12px;padding:8px;">Chưa có nhân vật nào — bấm "+ Thêm Nhân vật" để tạo.</div>`;
+        return;
+      }
+      listEl.innerHTML = entries.map(([ck, ch]) => {
+        const looks = ch?.looks && typeof ch.looks === "object" ? ch.looks : { default: "" };
+        const looksHtml = Object.entries(looks).map(([lk, desc]) => `
+          <div class="cm-bible-look-row">
+            <span class="badge badge-ghost" style="font-size:11px;min-width:64px;text-align:center;">@${escHtml(lk)}</span>
+            <input type="text" style="flex:1;font-size:12px;padding:4px 7px;" value="${escHtml(String(desc || ""))}"
+              placeholder="OUTFIT: mô tả trang phục tiếng Anh..."
+              oninput="window.__cmBibleUpdateLook('${escHtml(ck)}', '${escHtml(lk)}', this.value)" />
+            <button type="button" class="btn btn-ghost btn-xs" title="Xóa Look này" onclick="window.__cmBibleDeleteLook('${escHtml(ck)}', '${escHtml(lk)}')">✕</button>
+          </div>
+        `).join("");
+        return `
+          <div class="cm-bible-card">
+            <div class="cm-bible-card-head">
+              <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
+                <code style="font-size:11px;">${escHtml(ck)}</code>
+                <input type="text" style="flex:1;font-size:12px;padding:4px 7px;font-weight:600;" value="${escHtml(ch?.name || ck)}"
+                  placeholder="Tên nhân vật"
+                  oninput="window.__cmBibleField('characters', '${escHtml(ck)}', 'name', this.value)" />
+              </div>
+              <div style="display:flex;gap:4px;">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="window.__cmBibleAddLook('${escHtml(ck)}')">+ Look</button>
+                <button type="button" class="btn btn-ghost btn-xs" title="Xóa nhân vật" onclick="window.__cmBibleDeleteItem('characters', '${escHtml(ck)}')">🗑️</button>
+              </div>
+            </div>
+            <div>
+              <label class="muted" style="font-size:11px;">Ngoại hình khóa mặt (appearance · tiếng Anh, không ghi quần áo)</label>
+              <textarea rows="2" style="font-size:12px;" oninput="window.__cmBibleField('characters', '${escHtml(ck)}', 'appearance', this.value)">${escHtml(ch?.appearance || "")}</textarea>
+            </div>
+            <div class="cm-bible-looks-box">
+              <div class="muted" style="font-size:11px;">Trang phục theo cảnh (Looks · key dùng làm <code>${escHtml(ck)}@look</code>)</div>
+              ${looksHtml}
+            </div>
+          </div>`;
+      }).join("");
+    } else {
+      const targetMap = activeBibleTab === "locations" ? locs : props;
+      const entries = Object.entries(targetMap);
+      const labelDesc = activeBibleTab === "locations"
+        ? "Mô tả kiến trúc / ánh sáng / không gian (tiếng Anh)"
+        : "Mô tả đạo cụ / vật phẩm (tiếng Anh)";
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="muted" style="font-size:12px;padding:8px;">Chưa có mục nào — bấm nút "+ Thêm" ở trên.</div>`;
+        return;
+      }
+      listEl.innerHTML = entries.map(([key, item]) => `
+        <div class="cm-bible-card">
+          <div class="cm-bible-card-head">
+            <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0;">
+              <code style="font-size:11px;">${escHtml(key)}</code>
+              <input type="text" style="flex:1;font-size:12px;padding:4px 7px;font-weight:600;" value="${escHtml(item?.name || key)}"
+                placeholder="Tên hiển thị"
+                oninput="window.__cmBibleField('${activeBibleTab}', '${escHtml(key)}', 'name', this.value)" />
+            </div>
+            <button type="button" class="btn btn-ghost btn-xs" title="Xóa mục này" onclick="window.__cmBibleDeleteItem('${activeBibleTab}', '${escHtml(key)}')">🗑️</button>
+          </div>
+          <div>
+            <label class="muted" style="font-size:11px;">${labelDesc}</label>
+            <textarea rows="2" style="font-size:12px;" oninput="window.__cmBibleField('${activeBibleTab}', '${escHtml(key)}', 'description', this.value)">${escHtml(item?.description || "")}</textarea>
+          </div>
+        </div>
+      `).join("");
+    }
+  }
+
+  window.__cmBibleField = (bucket, key, field, val) => {
+    if (!currentComic?.[bucket]?.[key]) return;
+    currentComic[bucket][key][field] = val;
+  };
+  window.__cmBibleUpdateLook = (charKey, lookKey, val) => {
+    const ch = currentComic?.characters?.[charKey];
+    if (!ch) return;
+    ch.looks = ch.looks || {};
+    ch.looks[lookKey] = val;
+  };
+  window.__cmBibleAddLook = (charKey) => {
+    const ch = currentComic?.characters?.[charKey];
+    if (!ch) return;
+    const raw = prompt("Nhập mã Look mới (chữ thường không dấu, vd: night, battle, formal):", "night");
+    if (!raw || !raw.trim()) return;
+    const lk = foldViSlug(raw) || "look2";
+    ch.looks = ch.looks || {};
+    if (ch.looks[lk] !== undefined) return toast(`Look @${lk} đã tồn tại.`, "info");
+    ch.looks[lk] = "OUTFIT: ";
+    renderStep1BiblePanel();
+  };
+  window.__cmBibleDeleteLook = (charKey, lookKey) => {
+    const ch = currentComic?.characters?.[charKey];
+    if (!ch?.looks) return;
+    if (Object.keys(ch.looks).length <= 1) return toast("Mỗi nhân vật cần giữ lại ít nhất 1 Look.", "info");
+    delete ch.looks[lookKey];
+    renderStep1BiblePanel();
+  };
+  window.__cmBibleDeleteItem = (bucket, key) => {
+    if (!currentComic?.[bucket]?.[key]) return;
+    if (!confirm(`Xóa "${key}" khỏi Story Bible?`)) return;
+    delete currentComic[bucket][key];
+    renderStep1BiblePanel();
+  };
+
+  async function saveStoryBibleToServer(silent = false) {
+    if (!currentProjectId || !currentComic) return false;
+    const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/bible`, {
+      method: "POST",
+      body: JSON.stringify({
+        title: $("cmTitle")?.value.trim() || currentComic.title || "",
+        visualStyle: $("cmVisualStyle")?.value.trim() || currentComic.visualStyle || "",
+        characters: currentComic.characters || {},
+        locations: currentComic.locations || {},
+        props: currentComic.props || {}
+      })
+    });
+    if (res.project) {
+      currentComic = res.project.comic || currentComic;
+      currentAssets = res.project.assets || currentAssets;
+      currentEstimate = res.project.estimate || currentEstimate;
+    }
+    renderEstimateBadge();
+    renderStep1BiblePanel();
+    renderPagesEditor();
+    if (!silent) toast("💾 Đã lưu Story Bible khóa cứng!", "ok");
+    return true;
+  }
+
+  // --- Redo Single Chunk Modal ---
+  function closeRedoChunkModal() {
+    $("cmRedoChunkModal")?.classList.add("hidden");
+    redoChunkContext = null;
+  }
+  window.__cmOpenRedoChunkModal = (chunkId) => {
+    const chunks = currentComic?.scriptPlan?.chunks || [];
+    const chunk = chunks.find((c) => String(c.chunkId || "") === String(chunkId || ""));
+    if (!chunk) return toast("Không tìm thấy dữ liệu lô kịch bản này.", "err");
+    redoChunkContext = { chunkId: chunk.chunkId, chunk };
+    const pNum = chunk.part || 1;
+    const sPg = String(chunk.startPage || 1).padStart(2, "0");
+    const ePg = String(chunk.endPage || 1).padStart(2, "0");
+    if ($("cmRedoChunkTitle")) {
+      $("cmRedoChunkTitle").textContent = `↻ Viết lại Phần ${pNum} · Lô ${chunk.chunkIndexInPart || 1}/${chunk.chunksInPart || 1} (${pNum}-${sPg}..${pNum}-${ePg})`;
+    }
+    if ($("cmRedoChunkMeta")) {
+      const parts = [`Trạng thái: ${chunk.status || "pending"}`, `${chunk.pageCount || 0} trang`];
+      if (chunk.accountUsed) parts.push(`Engine: ${chunk.accountUsed}`);
+      if (chunk.error) parts.push(`Lỗi gần nhất: ${chunk.error}`);
+      $("cmRedoChunkMeta").textContent = parts.join(" · ");
+    }
+    if ($("cmRedoChunkSource")) {
+      $("cmRedoChunkSource").textContent = chunk.sourceSlice || "(Không có đoạn nguyên tác lưu kèm)";
+    }
+    if ($("cmRedoChunkNote")) $("cmRedoChunkNote").value = chunk.redoNote || "";
+    $("cmRedoChunkModal")?.classList.remove("hidden");
+  };
+
+  // --- AI Rewrite Single Page Modal & 1-Step Undo ---
+  function closeRewritePageModal() {
+    $("cmRewritePageModal")?.classList.add("hidden");
+    rewritePageContext = null;
+  }
+  window.__cmOpenRewritePageModal = (pageId) => {
+    if (!currentComic || !pageId) return;
+    const pg = (currentComic.pages || []).find((p) => p.id === pageId);
+    if (!pg) return toast("Không tìm thấy trang " + pageId, "err");
+    rewritePageContext = { pageId };
+    if ($("cmRewritePageTitle")) {
+      $("cmRewritePageTitle").textContent = pageId === "cover"
+        ? "✨ AI sửa Trang Bìa (cover)"
+        : `✨ AI sửa Trang ${pageId} (${pg.layout || "1-2"})`;
+    }
+    if ($("cmRewritePageNote")) $("cmRewritePageNote").value = "";
+    $("cmRewritePageModal")?.classList.remove("hidden");
+  };
+  window.__cmUndoRewritePage = async (pageId) => {
+    const snap = pageUndoSnapshots.get(pageId);
+    if (!snap || !currentComic?.pages) return;
+    const idx = currentComic.pages.findIndex((p) => p.id === pageId);
+    if (idx < 0) return;
+    currentComic.pages[idx] = JSON.parse(JSON.stringify(snap));
+    pageUndoSnapshots.delete(pageId);
+    renderPagesEditor();
+    try { await saveCurrentComic(true); } catch { /* ignore */ }
+    toast(`↩ Đã hoàn tác Trang ${pageId} về bản trước khi AI sửa!`, "info");
+  };
 
   function renderPartPills(container, allParts, activePart, onSelectFnName) {
     if (!container) return;
@@ -180,7 +899,7 @@
     if (n === 2) renderSheetsGrid();
     if (n === 3) renderPagesGallery();
     if (n === 4) { renderProofList(); renderWebtoonReader(); }
-    if (n === 5) { renderAnimationStudio(); loadAnimVoices(); }
+    if (n === 5) { renderAnimationStudio(); loadAnimVoices(); loadAnimBgmTracks(); }
   }
   window.__cmSetStep = setStep;
 
@@ -254,13 +973,71 @@
     });
   }
 
-  // --- Selectors: Accounts, Proxies, Vault Characters ---
+  // --- Selectors: Accounts, Proxies, Vault Characters, Google Flow/Veo ---
+  let cachedMuseVideoAccs = [];
+  let cachedGoogleAccs = { flow_profiles: [], gemini_keys: [] };
+
+  function refreshAnimAccountSelector() {
+    const provider = $("cmAnimVideoProvider")?.value || "muse";
+    const isGoogle = provider === "google_flow" || provider === "google_veo";
+    $("cmAnimGoogleModelWrap")?.classList.toggle("hidden", !isGoogle);
+    $("cmAnimFallbackMuseWrap")?.classList.toggle("hidden", !isGoogle);
+    $("cmAnimProxyWrap")?.classList.toggle("hidden", isGoogle);
+    const lbl = $("cmAnimAccountLabel");
+    if (lbl) {
+      lbl.textContent = provider === "google_flow"
+        ? "Profile Google Flow"
+        : (provider === "google_veo" ? "Gemini Veo API Key" : "Tài khoản Video Muse");
+    }
+    const animAccSel = $("cmAnimAccountSelect");
+    if (!animAccSel) return;
+    const prev = animAccSel.value;
+    if (provider === "google_flow") {
+      const list = (cachedGoogleAccs.flow_profiles || []).filter((p) => p.enabled !== false);
+      const ports = list.map((p) => p.cdp_port || 9322).join(", ");
+      const autoLbl = list.length
+        ? `Tự động (${list.length} Profile Flow · Port ${ports} · Không proxy)`
+        : "⚠ Chưa có Google Flow Profile (vào Tài khoản & Proxy)";
+      animAccSel.innerHTML = `<option value="">${escHtml(autoLbl)}</option>` +
+        list.map((p) => `<option value="${escHtml(p.id)}">${escHtml(p.label || p.id)} · Port ${escHtml(String(p.cdp_port || 9322))} · Không proxy (${escHtml(p.status || "idle")})</option>`).join("");
+    } else if (provider === "google_veo") {
+      const list = (cachedGoogleAccs.gemini_keys || []).filter((k) => k.enabled !== false);
+      const autoLbl = list.length
+        ? `Tự động (${list.length} Gemini Key rảnh song song)`
+        : "⚠ Chưa có Gemini API Key (vào Tài khoản & Proxy)";
+      animAccSel.innerHTML = `<option value="">${escHtml(autoLbl)}</option>` +
+        list.map((k) => `<option value="${escHtml(k.id)}">${escHtml(k.label || k.id)} (${escHtml(k.status || "idle")})</option>`).join("");
+    } else {
+      const vidAccs = cachedMuseVideoAccs;
+      const autoLbl = vidAccs.length
+        ? `Tự động (${vidAccs.length} TK Video rảnh song song)`
+        : "⚠ Chưa có TK bật Video (vào Tài khoản & Proxy)";
+      animAccSel.innerHTML = `<option value="">${escHtml(autoLbl)}</option>` +
+        vidAccs.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.label || a.id)} (${escHtml(a.status || "unknown")})</option>`).join("");
+    }
+    if ([...animAccSel.options].some((o) => o.value === prev)) animAccSel.value = prev;
+  }
+
   async function loadAccountAndProxySelectors() {
     try {
-      const [accData, prxData] = await Promise.all([
+      const [accData, prxData, googleData] = await Promise.all([
         apiJson("/api/admin/accounts").catch(() => ({ accounts: [] })),
-        apiJson("/api/admin/proxies").catch(() => ({ proxies: [] }))
+        apiJson("/api/admin/proxies").catch(() => ({ proxies: [] })),
+        apiJson("/api/google/accounts").catch(() => ({ flow_profiles: [], gemini_keys: [] }))
       ]);
+      cachedGoogleAccs = googleData || { flow_profiles: [], gemini_keys: [] };
+      const dualBadge = $("cmDualEngineBadge");
+      if (dualBadge) {
+        const activeGKeys = (cachedGoogleAccs.gemini_keys || []).filter((k) => k.enabled !== false).length;
+        if (activeGKeys > 0) {
+          dualBadge.textContent = `⚡ Gemini (${activeGKeys}) → Muse`;
+          dualBadge.className = "badge badge-ok";
+        } else {
+          dualBadge.textContent = "🧠 Muse Chat";
+          dualBadge.title = "Thêm Gemini Key ở Tài khoản & Proxy để kích hoạt Dual-Engine Gemini → Muse";
+          dualBadge.className = "badge badge-ghost";
+        }
+      }
       const accSel = $("cmAccountSelect");
       const accs = (accData.accounts || []).filter((a) => a.enabled);
       if (accSel) {
@@ -269,18 +1046,9 @@
           accs.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.label || a.id)} (${escHtml(a.status || "unknown")})</option>`).join("");
         if ([...accSel.options].some((o) => o.value === prev)) accSel.value = prev;
       }
-      const animAccSel = $("cmAnimAccountSelect");
-      if (animAccSel) {
-        const prev = animAccSel.value;
-        const vidAccs = accs.filter((a) => !Array.isArray(a.supported_models) || !a.supported_models.length
-          || a.supported_models.some((m) => String(m).toLowerCase() === "video"));
-        const autoLbl = vidAccs.length
-          ? `Tự động (${vidAccs.length} TK Video rảnh song song)`
-          : "⚠ Chưa có TK bật Video (vào Tài khoản & Proxy)";
-        animAccSel.innerHTML = `<option value="">${escHtml(autoLbl)}</option>` +
-          vidAccs.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.label || a.id)} (${escHtml(a.status || "unknown")})</option>`).join("");
-        if ([...animAccSel.options].some((o) => o.value === prev)) animAccSel.value = prev;
-      }
+      cachedMuseVideoAccs = accs.filter((a) => !Array.isArray(a.supported_models) || !a.supported_models.length
+        || a.supported_models.some((m) => String(m).toLowerCase() === "video"));
+      refreshAnimAccountSelector();
       const list = (prxData.proxies || []).slice().sort((a, b) => (a.latency_ms || 99999) - (b.latency_ms || 99999));
       const prxHtml = `<option value="">Tự động (rảnh + nhanh nhất)</option>` +
         list.map((p) => {
@@ -324,6 +1092,7 @@
     if (selectedVaultTags.has(tag)) selectedVaultTags.delete(tag);
     else selectedVaultTags.add(tag);
     loadVaultPicker();
+    updateStep1CtaAndAdvSummary();
   };
 
   // --- Project List & Active Project Sync ---
@@ -375,6 +1144,9 @@
       currentProof = data.proof || null;
       currentAnimation = data.animation || null;
       activeJob = data.activeJob || null;
+      if (prevPid !== currentProjectId && activeJob?.id && !["queued", "running"].includes(activeJob.status)) {
+        notifiedFinishedJobs.add(activeJob.id);
+      }
 
       if ($("cmProjectSelect")) {
         $("cmProjectSelect").value = currentProjectId;
@@ -416,19 +1188,41 @@
     activeStep3Part = 0;
     activeStep4Part = 0;
     activeStep5Part = 0;
-      if ($("btnCmDeleteProject")) $("btnCmDeleteProject").classList.add("hidden");
+    detectedChapters = [];
+    selectedChapterIndices.clear();
+    fidelityTouchedByUser = false;
+    uploadedStoryFileName = "";
+    lastScriptDoneCount = -1;
+    biblePanelExpanded = true;
+    autoSwitchedBibleKey = "";
+    pageUndoSnapshots.clear();
+    setStep1WorkspaceTab("pages");
+    if ($("btnCmDeleteProject")) $("btnCmDeleteProject").classList.add("hidden");
     if ($("btnCmContinuePart")) $("btnCmContinuePart").classList.add("hidden");
     if ($("btnCmGoStep2")) $("btnCmGoStep2").classList.add("hidden");
     if ($("btnCmAddBlankPage")) $("btnCmAddBlankPage").classList.add("hidden");
     if ($("cmStep1PartBar")) $("cmStep1PartBar").classList.add("hidden");
+    if ($("cmStep1LiveStrip")) $("cmStep1LiveStrip").classList.add("hidden");
     if ($("cmScriptAlerts")) { $("cmScriptAlerts").innerHTML = ""; $("cmScriptAlerts").classList.add("hidden"); }
     if ($("cmTitle")) $("cmTitle").value = "";
     if ($("cmStoryInput")) $("cmStoryInput").value = "";
+    if ($("cmFidelityMode")) $("cmFidelityMode").value = "faithful";
+    if ($("cmTextlessPages")) $("cmTextlessPages").checked = false;
+    if ($("cmUploadedFileBadge")) { $("cmUploadedFileBadge").textContent = ""; $("cmUploadedFileBadge").classList.add("hidden"); }
+    if ($("cmChapterPickerBox")) $("cmChapterPickerBox").classList.add("hidden");
+    if ($("cmChapterList")) $("cmChapterList").innerHTML = "";
+    if ($("cmScriptJobBox")) $("cmScriptJobBox").classList.add("hidden");
+    if ($("cmWsPagesCount")) $("cmWsPagesCount").textContent = "0";
+    if ($("cmWsBibleCount")) $("cmWsBibleCount").textContent = "0";
+    if ($("cmWsChunksCount")) $("cmWsChunksCount").textContent = "0";
+    if ($("cmWsBibleDot")) $("cmWsBibleDot").classList.add("hidden");
+    if ($("cmWsAlertsDot")) $("cmWsAlertsDot").classList.add("hidden");
     if ($("cmBeatsBox")) { $("cmBeatsBox").innerHTML = ""; $("cmBeatsBox").classList.add("hidden"); }
     if ($("cmScriptSummary")) $("cmScriptSummary").textContent = "Chưa có kịch bản — nhập ý tưởng bên trái để AI chia trang & bóng thoại";
     if ($("cmPagesEditor")) {
       $("cmPagesEditor").innerHTML = `<div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung thoại ≤ 12 chữ đọc rõ trên điện thoại, tự chọn layout (<code>1-2</code>, <code>2x2</code>, <code>1-2-big</code>, <code>splash</code>...) sẽ hiện ở đây để bạn duyệt và sửa trực tiếp.</div>`;
     }
+    updateStoryInputStats();
     renderEstimateBadge();
     renderSheetsGrid();
     renderPagesGallery();
@@ -449,7 +1243,19 @@
     }
     if ($("cmAspectRatio") && currentComic.aspectRatio) $("cmAspectRatio").value = currentComic.aspectRatio;
     if ($("cmLanguage") && currentComic.language) $("cmLanguage").value = currentComic.language;
+    if ($("cmTextlessPages")) $("cmTextlessPages").checked = !!currentComic.textlessPages;
     if ($("cmStoryInput") && currentComic.storyInput) $("cmStoryInput").value = currentComic.storyInput;
+    if ($("cmFidelityMode") && currentComic.fidelity) {
+      $("cmFidelityMode").value = currentComic.fidelity;
+      fidelityTouchedByUser = true;
+    } else {
+      fidelityTouchedByUser = false;
+    }
+    detectedChapters = [];
+    selectedChapterIndices.clear();
+    if ($("cmChapterPickerBox")) $("cmChapterPickerBox").classList.add("hidden");
+    updateStoryInputStats();
+    renderStep1ScriptJobBanner();
   }
 
   function renderEstimateBadge() {
@@ -587,9 +1393,13 @@
     if (!alerts.length) {
       box.innerHTML = "";
       box.classList.add("hidden");
+      const failedChunks = (currentComic?.scriptPlan?.chunks || []).filter((c) => c?.status === "failed").length;
+      if ($("cmWsAlertsDot")) $("cmWsAlertsDot").classList.toggle("hidden", failedChunks === 0);
       return alerts;
     }
     box.classList.remove("hidden");
+    if ($("cmWsAlertsDot")) $("cmWsAlertsDot").classList.remove("hidden");
+    if ($("cmWsChunksEmpty")) $("cmWsChunksEmpty").classList.add("hidden");
     const visible = alerts.slice(0, 10);
     box.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -656,7 +1466,7 @@
     });
   }
 
-  // --- Step 1 Actions: Generate Script & Inline Edit ---
+  // --- Step 1 Actions: Generate Script (Async 2-Stage Chunked Job) & Inline Edit ---
   async function triggerGenerateScript(mode, overrideStoryInput = "") {
     const title = $("cmTitle")?.value.trim() || "Truyện tranh mới";
     let storyInput = overrideStoryInput || $("cmStoryInput")?.value.trim() || "";
@@ -665,16 +1475,26 @@
       if (!nextHint || !nextHint.trim()) return false;
       storyInput = nextHint.trim();
     }
-    if (!storyInput) {
-      toast("Vui lòng nhập ý tưởng hoặc nội dung truyện trước.", "err");
+    const chosenChapters = (mode !== "continue_part" && detectedChapters.length > 0 && selectedChapterIndices.size > 0)
+      ? detectedChapters
+          .filter((_, idx) => selectedChapterIndices.has(idx))
+          .map((ch) => ({ title: ch.title || "", content: ch.content || "" }))
+      : [];
+    if (!storyInput && !chosenChapters.length) {
+      toast("Vui lòng nhập ý tưởng, dán chương truyện hoặc tải file .txt/.md/.docx trước.", "err");
+      return false;
+    }
+    if (mode !== "continue_part" && detectedChapters.length > 0 && selectedChapterIndices.size === 0) {
+      toast("Bạn đã bỏ chọn hết chương — hãy tick ít nhất 1 chương hoặc đóng bảng tách chương.", "err");
       return false;
     }
     const btn = mode === "continue_part" ? $("btnCmContinuePart") : $("btnCmGenerateScript");
     const prevTxt = btn ? btn.textContent : "";
-    if (btn) { btn.disabled = true; btn.textContent = "⏳ Muse AI đang viết kịch bản..."; }
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Đang khởi chạy kịch bản..."; }
     try {
       const presetKey = $("cmStylePreset")?.value || "";
       const styleSituations = STYLE_META[presetKey]?.situations || [];
+      const pagesRaw = $("cmPagesPerPart")?.value || "auto";
       const payload = {
         mode,
         projectId: mode === "continue_part" ? currentProjectId : "",
@@ -685,17 +1505,31 @@
         language: $("cmLanguage")?.value || "Vietnamese",
         aspectRatio: $("cmAspectRatio")?.value || "9:16",
         partCount: Number($("cmPartCount")?.value || 1),
-        pagesPerPart: Number($("cmPagesPerPart")?.value || 8),
+        pagesPerPart: pagesRaw === "auto" ? "auto" : Number(pagesRaw || 8),
+        fidelity: $("cmFidelityMode")?.value || "faithful",
+        pauseAfterBible: mode === "continue_part" ? false : !!$("cmPauseAfterBible")?.checked,
+        chapterMode: $("cmChapterSplitMode")?.value || "per_part",
+        selectedChapters: chosenChapters,
         selectedVaultTags: [...selectedVaultTags],
         account_id: $("cmAccountSelect")?.value || "",
         proxy_id: $("cmProxySelect")?.value || ""
       };
-      const res = await apiJson("/api/comic/script", {
+      const res = await apiJson("/api/comic/script-job", {
         method: "POST",
         body: JSON.stringify(payload)
       });
-      toast(mode === "continue_part" ? "Đã viết tiếp phần mới thành công!" : "Đã lên kịch bản comic.json chuẩn comic-skill!", "ok");
-      await loadComicProjects(res.projectId || res.comic?.id || "");
+      const pid = res.projectId || "";
+      lastScriptDoneCount = -1;
+      toast("🚀 Đã khởi chạy sinh kịch bản chia lô (Bible → từng lô ≤ 6 trang)!", "ok");
+      if (pid) {
+        await loadComicProjects(pid);
+        if (res.job) {
+          activeJob = res.job;
+          renderJobStatus();
+          renderStep1ScriptJobBanner();
+          if (["queued", "running"].includes(activeJob.status)) startJobWatcher();
+        }
+      }
       return true;
     } catch (err) {
       toast("Lỗi lên kịch bản: " + err.message, "err");
@@ -703,6 +1537,401 @@
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = prevTxt; }
     }
+  }
+
+  // Step 1 Long-Story File Upload, Drag-Drop, Segmented Fidelity, 3-Tab Workspace & Live Stats
+  if ($("cmFidelitySeg") && $("cmFidelityMode")) {
+    $("cmFidelitySeg").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-fidelity]");
+      if (!btn) return;
+      const val = btn.dataset.fidelity || "faithful";
+      $("cmFidelityMode").value = val;
+      $("cmFidelityMode").dispatchEvent(new Event("change"));
+    });
+  }
+  if ($("cmFidelityMode")) {
+    $("cmFidelityMode").addEventListener("change", () => {
+      fidelityTouchedByUser = true;
+      syncFidelitySegUi();
+      updateStep1CtaAndAdvSummary();
+      const hintEl = $("cmFidelityAutoHint");
+      if (hintEl) {
+        hintEl.textContent = $("cmFidelityMode").value === "faithful"
+          ? "🎯 Đã chọn: Bám sát 100%"
+          : "✨ Đã chọn: Sáng tạo";
+        hintEl.className = $("cmFidelityMode").value === "faithful" ? "badge badge-ok" : "badge badge-ghost";
+      }
+    });
+  }
+  if ($("cmStep1WsTabs")) {
+    $("cmStep1WsTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ws-tab]");
+      if (!btn) return;
+      setStep1WorkspaceTab(btn.dataset.wsTab || "pages");
+    });
+  }
+  if ($("btnCmLiveStripOpenChunks")) {
+    $("btnCmLiveStripOpenChunks").addEventListener("click", () => setStep1WorkspaceTab("chunks"));
+  }
+  if ($("btnCmLiveStripResume")) {
+    $("btnCmLiveStripResume").addEventListener("click", () => $("btnCmResumeScript")?.click());
+  }
+  if ($("btnCmLiveStripCancel")) {
+    $("btnCmLiveStripCancel").addEventListener("click", () => $("btnCmCancelScriptJob")?.click());
+  }
+  ["cmPagesPerPart", "cmPartCount", "cmPauseAfterBible", "cmLanguage", "cmAccountSelect", "cmProxySelect", "cmChapterSplitMode"].forEach((id) => {
+    $(id)?.addEventListener("change", () => updateStep1CtaAndAdvSummary());
+  });
+  if ($("cmStoryDropzone")) {
+    const dz = $("cmStoryDropzone");
+    const stopEv = (e) => { e.preventDefault(); e.stopPropagation(); };
+    ["dragenter", "dragover"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        stopEv(e);
+        dz.classList.add("is-dragover");
+      });
+    });
+    ["dragleave", "dragend"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        stopEv(e);
+        if (!dz.contains(e.relatedTarget)) dz.classList.remove("is-dragover");
+      });
+    });
+    dz.addEventListener("drop", async (e) => {
+      stopEv(e);
+      dz.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (!file) return;
+      try {
+        await uploadStoryFileToTarget(file, "main");
+      } catch (err) {
+        toast("Lỗi đọc file kéo-thả: " + err.message, "err");
+      }
+    });
+  }
+  let storyInputChapterDebounce = null;
+  if ($("cmStoryInput")) {
+    $("cmStoryInput").addEventListener("input", () => {
+      updateStoryInputStats();
+      const val = $("cmStoryInput").value || "";
+      if (storyInputChapterDebounce) clearTimeout(storyInputChapterDebounce);
+      if (/(?:^|\n)\s*(?:#{1,3}\s*)?(?:chương|chuong|chapter|hồi|hoi|phần|phan|tập|tap|quyển|quyen)\s*\d+/i.test(val)) {
+        storyInputChapterDebounce = setTimeout(() => {
+          detectChaptersFromText(val, false).catch(() => {});
+        }, 650);
+      } else if (detectedChapters.length > 0 && !val.trim()) {
+        detectedChapters = [];
+        selectedChapterIndices.clear();
+        renderChapterPicker();
+      }
+    });
+    updateStoryInputStats();
+  }
+  if ($("btnCmUploadStoryFile") && $("cmStoryFileInput")) {
+    $("btnCmUploadStoryFile").addEventListener("click", () => $("cmStoryFileInput").click());
+    $("cmStoryFileInput").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const btn = $("btnCmUploadStoryFile");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang đọc file...";
+      try {
+        await uploadStoryFileToTarget(file, "main");
+      } catch (err) {
+        toast("Lỗi đọc file truyện: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+        e.target.value = "";
+      }
+    });
+  }
+  if ($("btnCmDetectChapters")) {
+    $("btnCmDetectChapters").addEventListener("click", async () => {
+      const btn = $("btnCmDetectChapters");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tách...";
+      try {
+        await detectChaptersFromText($("cmStoryInput")?.value || "", true);
+      } catch (err) {
+        toast("Lỗi tách chương: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("cmChapterSplitMode")) {
+    $("cmChapterSplitMode").addEventListener("change", () => renderChapterPicker());
+  }
+  if ($("btnCmChSelectAll")) {
+    $("btnCmChSelectAll").addEventListener("click", () => {
+      selectedChapterIndices = new Set(detectedChapters.map((_, i) => i));
+      renderChapterPicker();
+    });
+  }
+  if ($("btnCmChClearAll")) {
+    $("btnCmChClearAll").addEventListener("click", () => {
+      selectedChapterIndices.clear();
+      renderChapterPicker();
+    });
+  }
+  if ($("btnCmChDismiss")) {
+    $("btnCmChDismiss").addEventListener("click", () => {
+      detectedChapters = [];
+      selectedChapterIndices.clear();
+      renderChapterPicker();
+    });
+  }
+  if ($("btnCmResumeScript")) {
+    $("btnCmResumeScript").addEventListener("click", async () => {
+      if (!currentProjectId) return;
+      const btn = $("btnCmResumeScript");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang nối tiếp...";
+      try {
+        if (currentComic?.scriptPlan?.status === "awaiting_bible") {
+          await saveStoryBibleToServer(true);
+        }
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/script-resume`, {
+          method: "POST",
+          body: JSON.stringify({
+            approveBible: true,
+            account_id: $("cmAccountSelect")?.value || "",
+            proxy_id: $("cmProxySelect")?.value || ""
+          })
+        });
+        if (res.alreadyComplete) {
+          toast("Toàn bộ các lô kịch bản đã hoàn tất rồi!", "ok");
+          await openComicProject(currentProjectId);
+        } else if (res.job) {
+          activeJob = res.job;
+          lastScriptDoneCount = -1;
+          renderJobStatus();
+          renderStep1ScriptJobBanner();
+          startJobWatcher();
+          toast("▶ Đã chạy tiếp các lô kịch bản!", "ok");
+        }
+      } catch (err) {
+        toast("Lỗi viết tiếp kịch bản: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("btnCmToggleBible")) {
+    $("btnCmToggleBible").addEventListener("click", () => {
+      biblePanelExpanded = !biblePanelExpanded;
+      renderStep1BiblePanel();
+    });
+  }
+  if ($("cmBibleTabs")) {
+    $("cmBibleTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-bible-tab]");
+      if (!btn) return;
+      activeBibleTab = btn.dataset.bibleTab || "characters";
+      renderStep1BiblePanel();
+    });
+  }
+  if ($("btnCmAddBibleItem")) {
+    $("btnCmAddBibleItem").addEventListener("click", () => {
+      if (!currentComic) return;
+      const label = activeBibleTab === "characters" ? "nhân vật" : (activeBibleTab === "locations" ? "bối cảnh" : "đạo cụ");
+      const name = prompt(`Nhập tên ${label} mới:`);
+      if (!name || !name.trim()) return;
+      const slug = foldViSlug(name) || `${activeBibleTab.slice(0, 3)}_${Date.now().toString().slice(-3)}`;
+      currentComic[activeBibleTab] = currentComic[activeBibleTab] || {};
+      if (currentComic[activeBibleTab][slug]) return toast(`Mã "${slug}" đã tồn tại.`, "info");
+      if (activeBibleTab === "characters") {
+        currentComic.characters[slug] = {
+          name: name.trim(),
+          appearance: "",
+          looks: { day: "OUTFIT: " }
+        };
+      } else {
+        currentComic[activeBibleTab][slug] = {
+          name: name.trim(),
+          description: ""
+        };
+      }
+      biblePanelExpanded = true;
+      renderStep1BiblePanel();
+    });
+  }
+  if ($("btnCmSaveBible")) {
+    $("btnCmSaveBible").addEventListener("click", async () => {
+      const btn = $("btnCmSaveBible");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang lưu...";
+      try {
+        await saveStoryBibleToServer(false);
+      } catch (err) {
+        toast("Lỗi lưu Story Bible: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("btnCmApproveBible")) {
+    $("btnCmApproveBible").addEventListener("click", async () => {
+      if (!currentProjectId) return;
+      const btn = $("btnCmApproveBible");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang xác nhận...";
+      try {
+        await saveStoryBibleToServer(true);
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/script-resume`, {
+          method: "POST",
+          body: JSON.stringify({
+            approveBible: true,
+            account_id: $("cmAccountSelect")?.value || "",
+            proxy_id: $("cmProxySelect")?.value || ""
+          })
+        });
+        if (res.job) {
+          activeJob = res.job;
+          lastScriptDoneCount = -1;
+          renderJobStatus();
+          renderStep1ScriptJobBanner();
+          startJobWatcher();
+          toast("▶ Đã khóa Story Bible và bắt đầu viết toàn bộ các lô trang!", "ok");
+        } else if (res.alreadyComplete) {
+          await openComicProject(currentProjectId);
+        }
+      } catch (err) {
+        toast("Lỗi xác nhận Bible: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+
+  // Redo Chunk Modal Listeners
+  if ($("closeCmRedoChunk")) $("closeCmRedoChunk").addEventListener("click", closeRedoChunkModal);
+  if ($("cancelCmRedoChunk")) $("cancelCmRedoChunk").addEventListener("click", closeRedoChunkModal);
+  if ($("cmRedoChunkModal")) {
+    $("cmRedoChunkModal").addEventListener("click", (e) => {
+      if (e.target === $("cmRedoChunkModal")) closeRedoChunkModal();
+    });
+  }
+  if ($("cmRedoChunkChips")) {
+    $("cmRedoChunkChips").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-chip]");
+      if (!btn || !$("cmRedoChunkNote")) return;
+      const cur = $("cmRedoChunkNote").value.trim();
+      const add = btn.dataset.chip || "";
+      $("cmRedoChunkNote").value = cur ? `${cur}\n- ${add}` : add;
+    });
+  }
+  if ($("btnCmRedoChunkSubmit")) {
+    $("btnCmRedoChunkSubmit").addEventListener("click", async () => {
+      if (!currentProjectId || !redoChunkContext?.chunkId) return;
+      const btn = $("btnCmRedoChunkSubmit");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang chạy lại lô...";
+      try {
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/script-redo-chunk`, {
+          method: "POST",
+          body: JSON.stringify({
+            chunkId: redoChunkContext.chunkId,
+            note: $("cmRedoChunkNote")?.value.trim() || "",
+            account_id: $("cmAccountSelect")?.value || "",
+            proxy_id: $("cmProxySelect")?.value || ""
+          })
+        });
+        closeRedoChunkModal();
+        if (res.job) {
+          activeJob = res.job;
+          lastScriptDoneCount = -1;
+          renderJobStatus();
+          renderStep1ScriptJobBanner();
+          startJobWatcher();
+          toast("↻ Đang viết lại lô kịch bản đã chọn (không ảnh hưởng các lô khác)!", "ok");
+        }
+      } catch (err) {
+        toast("Lỗi viết lại lô: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+
+  // AI Rewrite Single Page Modal Listeners
+  if ($("closeCmRewritePage")) $("closeCmRewritePage").addEventListener("click", closeRewritePageModal);
+  if ($("cancelCmRewritePage")) $("cancelCmRewritePage").addEventListener("click", closeRewritePageModal);
+  if ($("cmRewritePageModal")) {
+    $("cmRewritePageModal").addEventListener("click", (e) => {
+      if (e.target === $("cmRewritePageModal")) closeRewritePageModal();
+    });
+  }
+  if ($("cmRewritePageChips")) {
+    $("cmRewritePageChips").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-chip]");
+      if (!btn || !$("cmRewritePageNote")) return;
+      const cur = $("cmRewritePageNote").value.trim();
+      const add = btn.dataset.chip || "";
+      $("cmRewritePageNote").value = cur ? `${cur}\n- ${add}` : add;
+    });
+  }
+  if ($("btnCmRewritePageSubmit")) {
+    $("btnCmRewritePageSubmit").addEventListener("click", async () => {
+      if (!currentProjectId || !rewritePageContext?.pageId) return;
+      const pageId = rewritePageContext.pageId;
+      const btn = $("btnCmRewritePageSubmit");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ AI đang viết lại trang...";
+      try {
+        await saveCurrentComic(true);
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/script-rewrite-page`, {
+          method: "POST",
+          body: JSON.stringify({
+            pageId,
+            instruction: $("cmRewritePageNote")?.value.trim() || "",
+            account_id: $("cmAccountSelect")?.value || "",
+            proxy_id: $("cmProxySelect")?.value || ""
+          })
+        });
+        if (res.previousPage) pageUndoSnapshots.set(pageId, res.previousPage);
+        if (res.project) {
+          currentComic = res.project.comic || currentComic;
+          currentEstimate = res.project.estimate || currentEstimate;
+        }
+        closeRewritePageModal();
+        renderEstimateBadge();
+        renderPagesEditor();
+        toast(`✨ Đã AI sửa xong Trang ${pageId} (${res.engineUsed || "AI"})! Bấm '↩ Hoàn tác' nếu muốn quay lại.`, "ok");
+      } catch (err) {
+        toast("Lỗi AI sửa trang: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("btnCmCancelScriptJob")) {
+    $("btnCmCancelScriptJob").addEventListener("click", async () => {
+      if (!activeJob?.id) return;
+      try {
+        const res = await apiJson(`/api/comic/jobs/${encodeURIComponent(activeJob.id)}/cancel`, { method: "POST" });
+        activeJob = res.job;
+        renderJobStatus();
+        renderStep1ScriptJobBanner();
+        toast("Đã yêu cầu dừng viết kịch bản — các lô đã xong vẫn được giữ nguyên.", "info");
+      } catch (err) {
+        toast("Lỗi dừng tác vụ: " + err.message, "err");
+      }
+    });
   }
 
   if ($("btnCmSuggestIdea")) {
@@ -729,6 +1958,8 @@
         }
         if ($("cmStoryInput") && res.suggestedStory) {
           $("cmStoryInput").value = res.suggestedStory;
+          fidelityTouchedByUser = false;
+          updateStoryInputStats();
         }
         toast("Đã gợi ý ý tưởng truyện mới!", "ok");
       } catch (err) {
@@ -787,6 +2018,8 @@
     if ($("cmVisualStyle")) currentComic.visualStyle = $("cmVisualStyle").value.trim();
     if ($("cmLanguage")) currentComic.language = $("cmLanguage").value;
     if ($("cmAspectRatio")) currentComic.aspectRatio = $("cmAspectRatio").value;
+    if ($("cmFidelityMode")) currentComic.fidelity = $("cmFidelityMode").value;
+    if ($("cmTextlessPages")) currentComic.textlessPages = !!$("cmTextlessPages").checked;
     if ($("cmStoryInput")) currentComic.storyInput = $("cmStoryInput").value;
   }
 
@@ -867,10 +2100,22 @@
     const partBar = $("cmStep1PartBar");
     if (!box) return;
     if (!currentComic || !Array.isArray(currentComic.pages) || !currentComic.pages.length) {
+      if ($("cmWsPagesCount")) $("cmWsPagesCount").textContent = "0";
       if (beatsBox) { beatsBox.innerHTML = ""; beatsBox.classList.add("hidden"); }
       if (partBar) partBar.classList.add("hidden");
+      if ($("cmScriptAlerts")) { $("cmScriptAlerts").innerHTML = ""; $("cmScriptAlerts").classList.add("hidden"); }
+      const isWriting = isScriptJobAction(activeJob) && ["queued", "running"].includes(activeJob.status);
+      if (summaryEl) {
+        summaryEl.textContent = isWriting
+          ? "⏳ Dual-Engine đang lập Story Bible và viết lô trang đầu tiên..."
+          : "Chưa có trang kịch bản nào — dán truyện hoặc kéo-thả file bên trái để bắt đầu";
+      }
+      box.innerHTML = isWriting
+        ? `<div class="empty-state">✍️ Đang chạy Tầng 1 (Khóa Story Bible) → Tầng 2 (từng lô ≤ 6 trang). Các trang truyện sẽ hiện tự động ngay khi từng lô hoàn tất!</div>`
+        : `<div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung tự hiện sơ đồ bố cục mini, chip đếm từ bóng thoại tiếng Việt và nút <strong>✨ AI sửa</strong> cục bộ từng trang.</div>`;
       return;
     }
+    if ($("cmWsPagesCount")) $("cmWsPagesCount").textContent = String(currentComic.pages.length);
 
     const allParts = collectAllComicParts(currentComic);
     if (!allParts.length) allParts.push(1);
@@ -911,6 +2156,12 @@
         beatsBox.classList.add("hidden");
       }
     }
+    if ($("cmWsChunksEmpty")) {
+      const hasChunksOrBeats = (!!$("cmScriptJobBox") && !$("cmScriptJobBox").classList.contains("hidden"))
+        || (!!beatsBox && !beatsBox.classList.contains("hidden"))
+        || (!!$("cmScriptAlerts") && !$("cmScriptAlerts").classList.contains("hidden"));
+      $("cmWsChunksEmpty").classList.toggle("hidden", hasChunksOrBeats);
+    }
 
     const parts = currentComic.parts || {};
     const est = currentEstimate || {};
@@ -941,11 +2192,18 @@
           }).join("")}
         </div>` : "";
       if (isCover) {
+        const hasUndoCover = pageUndoSnapshots.has("cover");
         return `
           <div class="comic-page-row" data-page-idx="${origIdx}">
             <div class="comic-page-row-head">
-              <strong>📘 Trang Bìa (cover)</strong>
-              <span class="badge badge-java">Cover 9:16</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>📘 Trang Bìa (cover)</strong>
+                <span class="badge badge-java">Cover ${escHtml(currentComic.aspectRatio || "9:16")}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-xs" title="AI viết lại mô tả trang bìa theo Story Bible" onclick="window.__cmOpenRewritePageModal('cover')">✨ AI sửa</button>
+                ${hasUndoCover ? `<button type="button" class="btn btn-ghost btn-xs" title="Khôi phục bản trước khi AI sửa" onclick="window.__cmUndoRewritePage('cover')">↩ Hoàn tác</button>` : ""}
+              </div>
             </div>
             <div class="form-group" style="margin-bottom:6px;">
               <label style="font-size:12px;">Nhân vật / Bối cảnh tham chiếu (refs)</label>
@@ -961,6 +2219,7 @@
 
       const layout = pg.layout || "1-2";
       const panels = Array.isArray(pg.panels) ? pg.panels : [];
+      const hasUndo = pageUndoSnapshots.has(pid);
       const layoutOpts = LAYOUT_OPTIONS.map(([k, lbl]) =>
         `<option value="${k}" ${layout === k ? "selected" : ""}>${escHtml(lbl)}</option>`
       ).join("");
@@ -968,12 +2227,19 @@
       return `
         <div class="comic-page-row" data-page-idx="${origIdx}">
           <div class="comic-page-row-head">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <strong>📄 Trang ${escHtml(pid)}</strong>
-              <span class="muted" style="font-size:12px;">Phần ${pg.part || 1}</span>
-              ${isAnchor ? `<span class="badge badge-ok">⭐ Trang Neo</span>` : ""}
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              ${renderLayoutWireframeSvg(layout)}
+              <div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>Trang ${escHtml(pid)}</strong>
+                  <span class="muted" style="font-size:11.5px;">Phần ${pg.part || 1} · ${panels.length} khung</span>
+                  ${isAnchor ? `<span class="badge badge-ok" style="font-size:10.5px;">⭐ Neo</span>` : ""}
+                </div>
+              </div>
             </div>
             <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-xs" title="AI viết lại riêng trang này kèm Story Bible & nguyên tác" onclick="window.__cmOpenRewritePageModal('${escHtml(pid)}')">✨ AI sửa</button>
+              ${hasUndo ? `<button type="button" class="btn btn-ghost btn-xs" title="Khôi phục bản trước khi AI sửa" onclick="window.__cmUndoRewritePage('${escHtml(pid)}')">↩ Hoàn tác</button>` : ""}
               <select style="width:auto;padding:4px 8px;font-size:12px;" onchange="window.__cmUpdatePageLayout(${origIdx}, this.value)">
                 ${layoutOpts}
               </select>
@@ -983,15 +2249,19 @@
             </div>
           </div>
           <div class="form-group" style="margin-bottom:8px;">
-            <label style="font-size:12px;">Refs trang này (cách nhau dấu phẩy hoặc bấm tag)</label>
-            <input type="text" id="cmPageRefs_${origIdx}" value="${escHtml(refsStr)}" oninput="window.__cmUpdatePageRefs(${origIdx}, this.value)" />
+            <label class="cm-s1-label" style="margin-bottom:4px;">Refs tham chiếu</label>
+            <input type="text" id="cmPageRefs_${origIdx}" value="${escHtml(refsStr)}" oninput="window.__cmUpdatePageRefs(${origIdx}, this.value)" style="font-size:12px;padding:5px 8px;" />
             ${refsChipsHtml}
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;flex-direction:column;gap:7px;">
             ${panels.map((txt, pIdx) => `
-              <div>
-                <label style="font-size:11px;" class="muted">Khung ${pIdx + 1} (chữ thoại tiếng Việt giữ trong ngoặc kép "...")</label>
+              <div class="cm-panel-block">
+                <div class="cm-panel-block-head">
+                  <label style="font-size:11px;font-weight:600;" class="muted">Khung ${pIdx + 1}</label>
+                  <span class="muted" style="font-size:10.5px;">giữ chữ thoại tiếng Việt trong dấu "..."</span>
+                </div>
                 <textarea rows="2" style="font-size:12px;" oninput="window.__cmUpdatePanelText(${origIdx}, ${pIdx}, this.value)">${escHtml(txt)}</textarea>
+                <div class="cm-bubble-chips" id="cmPanelBubbles_${origIdx}_${pIdx}">${renderPanelBubbleChipsHtml(txt)}</div>
               </div>`).join("")}
           </div>
         </div>`;
@@ -1067,6 +2337,8 @@
   window.__cmUpdatePanelText = (idx, pIdx, val) => {
     if (!currentComic?.pages?.[idx]?.panels) return;
     currentComic.pages[idx].panels[pIdx] = val;
+    const chipBox = $(`cmPanelBubbles_${idx}_${pIdx}`);
+    if (chipBox) chipBox.innerHTML = renderPanelBubbleChipsHtml(val);
     validateCurrentComicScript();
   };
 
@@ -1716,6 +2988,9 @@
         })
       });
       activeJob = res.job || null;
+      if (activeJob?.id && String(action || "").startsWith("anim")) {
+        dismissedStopAlertJobId = "";
+      }
       if (activeJob && (!Array.isArray(activeJob.activeKeys) || !activeJob.activeKeys.length) && Array.isArray(keys) && keys.length) {
         activeJob.activeKeys = [...keys];
       }
@@ -1763,8 +3038,41 @@
     }
   };
 
+  function notifyComicJobCompletion(job) {
+    if (!job?.id || ["queued", "running"].includes(job.status)) return;
+    if (notifiedFinishedJobs.has(job.id)) return;
+    notifiedFinishedJobs.add(job.id);
+    const act = String(job.action || "");
+    if (act === "script" || act === "script_resume" || act === "script_redo_chunk") {
+      if (job.status === "completed") {
+        if (currentComic?.scriptPlan?.status === "awaiting_bible") {
+          toast("⏸ Đã lập xong Story Bible — kiểm tra/sửa rồi bấm '▶ Xác nhận Bible & Viết tiếp lô trang'!", "info");
+        } else if (act === "script_redo_chunk") {
+          toast("✅ Đã viết lại lô kịch bản thành công!", "ok");
+        } else {
+          toast("✅ Đã hoàn tất viết toàn bộ kịch bản chia lô!", "ok");
+        }
+      } else if (job.status === "failed") {
+        toast("❌ Viết kịch bản dừng ở lô lỗi — các lô xong đã được lưu, bấm 'Viết tiếp các lô còn thiếu' để chạy tiếp.", "err");
+      }
+      return;
+    }
+    if (!act.startsWith("anim")) return;
+    if (job.status === "failed" || job.abortedOnError || Number(job.failed || 0) > 0) {
+      dismissedStopAlertJobId = "";
+      const reason = job.stopReason || job.lastError || "Xem chi tiết lỗi ở từng cảnh.";
+      toast(
+        (act === "anim_auto" ? "🛑 Dừng Tự Động A-Z Bước 5 do render cảnh bị lỗi: " : "❌ Render cảnh Bước 5 bị lỗi: ") + reason,
+        "err"
+      );
+    } else if (job.status === "completed" && act === "anim_auto") {
+      toast("✅ Đã hoàn tất Chạy Tự Động A-Z Bước 5!", "ok");
+    }
+  }
+
   function renderJobStatus() {
     const box = $("cmJobBox");
+    renderStep1ScriptJobBanner();
     if (!box) return;
     if (!activeJob) {
       box.classList.add("hidden");
@@ -1776,15 +3084,26 @@
     if ($("cmJobPct")) $("cmJobPct").textContent = `${activeJob.progress || 0}%`;
     if ($("cmJobFill")) $("cmJobFill").style.width = `${activeJob.progress || 0}%`;
     if ($("cmJobText")) {
-      const isAnimJob = String(activeJob.action || "").startsWith("anim");
-      const verb = isAnimJob ? "🎬 Đang dựng hoạt hình" : "Đang vẽ";
+      const act = String(activeJob.action || "");
+      const isAnimJob = act.startsWith("anim");
+      const isScriptJob = act === "script" || act === "script_resume" || act === "script_redo_chunk";
+      const verb = isScriptJob ? "✍️ Đang viết kịch bản" : (isAnimJob ? "🎬 Đang dựng hoạt hình" : "Đang vẽ");
+      let donePrefix = "✅ Hoàn tất";
+      if (activeJob.status === "cancelled") {
+        donePrefix = "⏹ Đã dừng";
+      } else if (activeJob.status === "failed") {
+        donePrefix = act === "anim_auto" ? "🛑 Dừng A-Z do lỗi cảnh" : "❌ Kết thúc (lỗi)";
+      }
       $("cmJobText").textContent = isRunning
         ? `${verb} (${activeJob.done || 0}/${activeJob.total || 0}): ${activeJob.currentKey || "..."}`
-        : `${activeJob.status === "completed" ? "✅ Hoàn tất" : activeJob.status === "cancelled" ? "⏹ Đã dừng" : "❌ Kết thúc"} (${activeJob.done || 0}/${activeJob.total || 0}${activeJob.failed ? `, lỗi ${activeJob.failed}` : ""})`;
+        : `${donePrefix} (${activeJob.done || 0}/${activeJob.total || 0}${activeJob.failed ? `, lỗi ${activeJob.failed}` : ""})`;
     }
     if ($("cmJobLog")) {
       const logs = Array.isArray(activeJob.logs) ? activeJob.logs.slice(-4) : [];
-      $("cmJobLog").textContent = logs.join("\n");
+      const errTail = activeJob.status === "failed" && (activeJob.stopReason || activeJob.lastError)
+        ? [`⚠️ ${activeJob.stopReason || activeJob.lastError}`]
+        : [];
+      $("cmJobLog").textContent = [...logs, ...errTail.filter((x) => !logs.includes(x))].slice(-5).join("\n");
     }
   }
 
@@ -1792,6 +3111,7 @@
     if (jobWatchTimer) clearInterval(jobWatchTimer);
     jobWatchTimer = setInterval(async () => {
       if (!activeJob?.id || !["queued", "running"].includes(activeJob.status)) {
+        if (activeJob?.id) notifyComicJobCompletion(activeJob);
         clearInterval(jobWatchTimer);
         jobWatchTimer = null;
         return;
@@ -1799,11 +3119,23 @@
       try {
         const res = await apiJson(`/api/comic/jobs/${encodeURIComponent(activeJob.id)}`);
         activeJob = res.job;
+        const isScript = isScriptJobAction(activeJob);
+        if (isScript && currentProjectId && Number(activeJob.done || 0) !== lastScriptDoneCount) {
+          lastScriptDoneCount = Number(activeJob.done || 0);
+          try {
+            const proj = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}`);
+            if (proj.comic) currentComic = proj.comic;
+            if (proj.estimate) currentEstimate = proj.estimate;
+            renderEstimateBadge();
+            renderPagesEditor();
+          } catch { /* ignore transient poll read error */ }
+        }
         renderJobStatus();
         if (currentStep === 2) renderSheetsGrid();
         if (currentStep === 3) renderPagesGallery();
         if (currentStep === 5) renderAnimationStudio();
         if (!["queued", "running"].includes(activeJob.status)) {
+          notifyComicJobCompletion(activeJob);
           clearInterval(jobWatchTimer);
           jobWatchTimer = null;
           if (currentProjectId) await openComicProject(currentProjectId);
@@ -1864,12 +3196,35 @@
       runComicJob("redo", failedKeys);
     });
   }
+  if ($("cmTextlessPages")) {
+    $("cmTextlessPages").addEventListener("change", async () => {
+      if (!currentComic) return;
+      currentComic.textlessPages = !!$("cmTextlessPages").checked;
+      try {
+        await saveCurrentComic(true);
+        toast(
+          currentComic.textlessPages
+            ? "🖼️ Đã bật chế độ Vẽ ảnh sạch không chữ (Textless) — ảnh Bước 3 sẽ không có bóng chữ để tối ưu Bước 5 Hoạt Hình!"
+            : "💬 Đã tắt Textless — Bước 3 sẽ vẽ đầy đủ bóng thoại truyện tranh.",
+          "info"
+        );
+      } catch (err) {
+        toast("Không lưu được cài đặt Textless: " + err.message, "err");
+      }
+    });
+  }
+
   if ($("btnCmRenderAllPages")) $("btnCmRenderAllPages").addEventListener("click", () => runComicJob("pages"));
   if ($("btnCmAutoAll")) {
     $("btnCmAutoAll").addEventListener("click", async () => {
+      if (activeJob && isScriptJobAction(activeJob) && ["queued", "running"].includes(activeJob.status)) {
+        return toast("Đang chạy sinh kịch bản chia lô — hãy đợi kịch bản xong rồi bấm Chạy Tự Động A-Z nhé.", "info");
+      }
       if (!currentProjectId && $("cmStoryInput")?.value.trim()) {
         const ok = await triggerGenerateScript("idea");
         if (!ok) return;
+        toast("Đã khởi chạy sinh kịch bản chia lô — sau khi hoàn tất Bước 1, bấm lại Chạy Tự Động A-Z để vẽ Sheet + Trang!", "info");
+        return;
       }
       await runComicJob("auto");
     });
@@ -2394,14 +3749,48 @@
         ${lastPg ? `<div class="muted" style="margin-top:3px;">Kết trang <code>${escHtml(lastPg.id)}</code>: ${escHtml(lastPanels.slice(0, 220))}${lastPanels.length > 220 ? "..." : ""}</div>` : ""}`;
     }
     if ($("cmContPagesCount") && $("cmPagesPerPart")) {
-      $("cmContPagesCount").value = $("cmPagesPerPart").value || "8";
+      $("cmContPagesCount").value = $("cmPagesPerPart").value || "auto";
     }
     if ($("cmContPartTitle")) $("cmContPartTitle").value = "";
     if ($("cmContStoryInput")) $("cmContStoryInput").value = "";
+    if ($("cmContStoryStats")) $("cmContStoryStats").textContent = "0 từ · 0 ký tự";
     if ($("cmContBlankSummary")) $("cmContBlankSummary").value = "";
     if ($("cmContModeAi")) $("cmContModeAi").checked = true;
     syncContModeUi();
     $("cmContinuePartModal")?.classList.remove("hidden");
+  }
+
+  if ($("cmContStoryInput")) {
+    $("cmContStoryInput").addEventListener("input", () => {
+      const txt = $("cmContStoryInput").value || "";
+      const w = countStoryWords(txt);
+      const p = estimateStoryPages(w);
+      if ($("cmContStoryStats")) {
+        $("cmContStoryStats").textContent = txt.trim()
+          ? `${w.toLocaleString("vi-VN")} từ · ${txt.length.toLocaleString("vi-VN")} ký tự · ước tính ~${p} trang`
+          : "0 từ · 0 ký tự";
+      }
+    });
+  }
+  if ($("btnCmContUploadFile") && $("cmContFileInput")) {
+    $("btnCmContUploadFile").addEventListener("click", () => $("cmContFileInput").click());
+    $("cmContFileInput").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const btn = $("btnCmContUploadFile");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang đọc...";
+      try {
+        await uploadStoryFileToTarget(file, "continue");
+      } catch (err) {
+        toast("Lỗi đọc file chương: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+        e.target.value = "";
+      }
+    });
   }
 
   if ($("closeCmContModal")) $("closeCmContModal").addEventListener("click", closeContinuePartModal);
@@ -2451,7 +3840,8 @@
       if (!currentProjectId || !currentComic) return;
       const isBlank = !!$("cmContModeBlank")?.checked;
       const partTitle = $("cmContPartTitle")?.value.trim() || "";
-      const pagesPerPart = Number($("cmContPagesCount")?.value || 8);
+      const pagesRaw = $("cmContPagesCount")?.value || "auto";
+      const pagesPerPart = pagesRaw === "auto" ? "auto" : Number(pagesRaw || 8);
       const btn = $("btnCmContSubmit");
       const prevTxt = btn.textContent;
       btn.disabled = true;
@@ -2463,7 +3853,7 @@
             method: "POST",
             body: JSON.stringify({
               partTitle,
-              pagesPerPart,
+              pagesPerPart: typeof pagesPerPart === "number" ? pagesPerPart : 8,
               summary: $("cmContBlankSummary")?.value.trim() || ""
             })
           });
@@ -2471,14 +3861,14 @@
         } else {
           const storyInput = $("cmContStoryInput")?.value.trim() || "";
           if (!storyInput) {
-            toast("Vui lòng nhập diễn biến hoặc bấm 'AI gợi ý tiếp mạch' trước.", "err");
+            toast("Vui lòng nhập diễn biến, tải file chương hoặc bấm 'AI gợi ý tiếp mạch' trước.", "err");
             btn.disabled = false;
             return;
           }
-          btn.textContent = "⏳ Muse AI đang viết Phần mới...";
+          btn.textContent = "⏳ Đang khởi chạy Phần mới...";
           const presetKey = $("cmStylePreset")?.value || "";
           const styleSituations = STYLE_META[presetKey]?.situations || [];
-          await apiJson("/api/comic/script", {
+          const res = await apiJson("/api/comic/script-job", {
             method: "POST",
             body: JSON.stringify({
               mode: "continue_part",
@@ -2491,12 +3881,15 @@
               language: $("cmLanguage")?.value || currentComic.language || "Vietnamese",
               aspectRatio: $("cmAspectRatio")?.value || currentComic.aspectRatio || "9:16",
               pagesPerPart,
+              fidelity: $("cmFidelityMode")?.value || currentComic.fidelity || "faithful",
               selectedVaultTags: [...contVaultTags],
               account_id: $("cmAccountSelect")?.value || "",
               proxy_id: $("cmProxySelect")?.value || ""
             })
           });
-          toast("Đã viết tiếp Phần mới thành công!", "ok");
+          lastScriptDoneCount = -1;
+          if (res.job) activeJob = res.job;
+          toast("🚀 Đã khởi chạy viết tiếp Phần mới theo lô ≤ 6 trang!", "ok");
         }
         const allParts = collectAllComicParts(currentComic);
         const nextPart = allParts.length ? Math.max(...allParts) + 1 : 2;
@@ -2504,7 +3897,9 @@
         activeStep3Part = nextPart;
         activeStep4Part = nextPart;
         closeContinuePartModal();
+        setStep(1);
         await loadComicProjects(currentProjectId);
+        if (activeJob && ["queued", "running"].includes(activeJob.status)) startJobWatcher();
       } catch (err) {
         toast("Lỗi tạo Phần mới: " + err.message, "err");
       } finally {
@@ -2946,23 +4341,116 @@
       const res = await apiJson("/api/voices?language=vi");
       const list = res.voices || res.data || (Array.isArray(res) ? res : []);
       if (!list.length) return;
+      cachedAnimVoices = list.map((v) => ({
+        id: v.voice_id || v.id || v.name || "",
+        label: `${v.name || v.voice_id || v.id || ""}${v.gender ? ` (${v.gender})` : ""}`
+      })).filter((v) => v.id);
       vSel.innerHTML = [
         `<option value="">Tự động chọn giọng Việt</option>`,
-        ...list.map((v) => {
-          const vid = v.voice_id || v.id || v.name || "";
-          const lbl = `${v.name || vid}${v.gender ? ` (${v.gender})` : ""}`;
-          return `<option value="${escHtml(vid)}">${escHtml(lbl)}</option>`;
-        })
+        ...cachedAnimVoices.map((v) => `<option value="${escHtml(v.id)}">${escHtml(v.label)}</option>`)
       ].join("");
       if (prevVoice && [...vSel.options].some((o) => o.value === prevVoice)) {
         vSel.value = prevVoice;
-      } else if (list[0]) {
-        vSel.value = list[0].voice_id || list[0].id || "";
+      } else if (cachedAnimVoices[0]) {
+        vSel.value = cachedAnimVoices[0].id;
       }
+      renderAnimVoiceCastGrid();
     } catch {
       // Python TTS offline -> keep auto fallback
     }
   }
+
+  async function loadAnimBgmTracks() {
+    try {
+      const res = await apiJson("/api/affiliate/music");
+      const list = Array.isArray(res?.tracks) ? res.tracks : [];
+      cachedAnimBgmTracks = list;
+    } catch {
+      cachedAnimBgmTracks = [];
+    }
+    syncAnimBgmSelect();
+  }
+
+  function syncAnimBgmSelect() {
+    const sel = $("cmAnimBgmSelect");
+    if (!sel) return;
+    const anim = currentAnimation || {};
+    const curSrc = anim.bgmSource || "";
+    const curName = anim.bgmName || "";
+    const opts = [`<option value="">Không dùng nhạc nền BGM</option>`];
+    if (curSrc.startsWith("project:")) {
+      opts.push(`<option value="${escHtml(curSrc)}">📁 Đã tải lên: ${escHtml(curName || curSrc.replace(/^project:/, ""))}</option>`);
+    }
+    cachedAnimBgmTracks.forEach((t) => {
+      const val = `affiliate:${t.id}`;
+      const lbl = `🎵 Kho nhạc: ${t.title || t.name || t.filename || t.id}`;
+      opts.push(`<option value="${escHtml(val)}">${escHtml(lbl)}</option>`);
+    });
+    sel.innerHTML = opts.join("");
+    if (curSrc && [...sel.options].some((o) => o.value === curSrc)) {
+      sel.value = curSrc;
+    } else {
+      sel.value = "";
+    }
+    const audioEl = $("cmAnimBgmPreview");
+    if (audioEl) {
+      if (anim.bgmUrl && curSrc.startsWith("project:")) {
+        audioEl.classList.remove("hidden");
+        if (audioEl.getAttribute("data-src") !== anim.bgmUrl) {
+          audioEl.setAttribute("data-src", anim.bgmUrl);
+          audioEl.src = anim.bgmUrl;
+        }
+      } else {
+        audioEl.classList.add("hidden");
+      }
+    }
+  }
+
+  function getAnimSpeakerRoles() {
+    const roles = [
+      { key: "narrator", label: "🎙️ Người dẫn truyện (Narrator)" },
+      { key: "system", label: "🤖 Giọng Hệ thống / Thông báo" }
+    ];
+    const chars = currentComic?.characters || {};
+    Object.entries(chars).forEach(([k, info]) => {
+      const name = (info && typeof info === "object" && info.name) ? info.name : k;
+      roles.push({ key: k, label: `👤 ${name} (${k})` });
+    });
+    return roles;
+  }
+
+  function renderAnimVoiceCastGrid() {
+    const box = $("cmAnimVoiceCastGrid");
+    if (!box) return;
+    const roles = getAnimSpeakerRoles();
+    const cast = (currentAnimation && typeof currentAnimation.voiceCast === "object" && currentAnimation.voiceCast)
+      ? currentAnimation.voiceCast
+      : {};
+    const voiceOpts = [
+      `<option value="">Mặc định chung</option>`,
+      ...cachedAnimVoices.map((v) => `<option value="${escHtml(v.id)}">${escHtml(v.label)}</option>`)
+    ];
+    box.innerHTML = roles.map((r) => {
+      const cur = cast[r.key] || "";
+      const optsHtml = voiceOpts.map((o) => o.replace(`value="${escHtml(cur)}"`, `value="${escHtml(cur)}" selected`)).join("");
+      return `
+        <div class="comic-anim-cast-row">
+          <label>${escHtml(r.label)}</label>
+          <select style="font-size:12px;padding:4px 8px;" onchange="window.__cmAnimVoiceCastChange('${escHtml(r.key)}', this.value)">
+            ${optsHtml}
+          </select>
+        </div>`;
+    }).join("");
+  }
+
+  window.__cmAnimVoiceCastChange = (roleKey, voiceId) => {
+    if (!currentAnimation) return;
+    if (!currentAnimation.voiceCast || typeof currentAnimation.voiceCast !== "object") {
+      currentAnimation.voiceCast = {};
+    }
+    currentAnimation.voiceCast[roleKey] = voiceId || "";
+    saveAnimationChanges(true).catch(() => {});
+  };
 
   function syncAnimControlsFromState() {
     const partSel = $("cmAnimPart");
@@ -2981,7 +4469,13 @@
     const anim = currentAnimation || {};
     if ($("cmAnimInputMode") && anim.inputMode) $("cmAnimInputMode").value = anim.inputMode;
     if ($("cmAnimAspect")) $("cmAnimAspect").value = anim.aspectRatio || currentComic?.aspectRatio || "9:16";
-    if ($("cmAnimDuration") && anim.defaultDuration) $("cmAnimDuration").value = String(anim.defaultDuration);
+    if ($("cmAnimDuration") && anim.defaultDuration) {
+      const nd = Number(anim.defaultDuration) >= 9 ? 10 : (Number(anim.defaultDuration) >= 7 ? 8 : 5);
+      $("cmAnimDuration").value = String(nd);
+      document.querySelectorAll("[data-cm-dur-all]").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.cmDurAll) === nd);
+      });
+    }
     if ($("cmAnimAudioMode") && anim.audioMode) $("cmAnimAudioMode").value = anim.audioMode;
     if ($("cmAnimVoice") && anim.voice && [...$("cmAnimVoice").options].some((o) => o.value === anim.voice)) {
       $("cmAnimVoice").value = anim.voice;
@@ -2989,6 +4483,47 @@
     if ($("cmAnimBurnSubs") && typeof anim.burnSubtitles === "boolean") {
       $("cmAnimBurnSubs").checked = anim.burnSubtitles;
     }
+    if ($("cmAnimSeamless") && typeof anim.seamless === "boolean") $("cmAnimSeamless").checked = anim.seamless;
+    if ($("cmAnimMixSfx") && typeof anim.mixNativeSfx === "boolean") $("cmAnimMixSfx").checked = anim.mixNativeSfx;
+    if ($("cmAnimSfxDb") && anim.nativeSfxDb !== undefined) {
+      const sv = String(Math.round(Number(anim.nativeSfxDb)));
+      if ([...$("cmAnimSfxDb").options].some((o) => o.value === sv)) $("cmAnimSfxDb").value = sv;
+    }
+    if ($("cmAnimCrossfade") && typeof anim.crossfadeSceneCut === "boolean") $("cmAnimCrossfade").checked = anim.crossfadeSceneCut;
+    if ($("cmAnimBgmVol") && anim.bgmVolumeDb !== undefined) {
+      const bv = String(Math.round(Number(anim.bgmVolumeDb)));
+      if ([...$("cmAnimBgmVol").options].some((o) => o.value === bv)) $("cmAnimBgmVol").value = bv;
+    }
+    if ($("cmAnimVideoProvider") && anim.videoProvider) {
+      $("cmAnimVideoProvider").value = anim.videoProvider;
+    }
+    if ($("cmAnimGoogleModel") && anim.googleModel) {
+      if ([...$("cmAnimGoogleModel").options].some((o) => o.value === anim.googleModel)) {
+        $("cmAnimGoogleModel").value = anim.googleModel;
+      }
+    }
+    if ($("cmAnimFallbackMuse") && typeof anim.fallbackToMuse === "boolean") {
+      $("cmAnimFallbackMuse").checked = anim.fallbackToMuse;
+    }
+    refreshAnimAccountSelector();
+    const lockEl = $("cmAnimLockBlock");
+    if (lockEl && document.activeElement !== lockEl) lockEl.value = anim.lockBlock || "";
+    const anchorEl = $("cmAnimVisualAnchor");
+    if (anchorEl && document.activeElement !== anchorEl) anchorEl.value = anim.visualAnchor || "";
+    const seedEl = $("cmAnimSeed");
+    if (seedEl && document.activeElement !== seedEl) seedEl.value = anim.lockedSeed || "";
+    const dnaBadge = $("cmAnimDnaBadge");
+    if (dnaBadge) {
+      if (anim.lockBlock) {
+        dnaBadge.textContent = `✓ Đã tự khóa DNA${anim.lockedSeed ? ` · Seed #${anim.lockedSeed}` : ""}`;
+        dnaBadge.className = "badge badge-ok";
+      } else {
+        dnaBadge.textContent = "Tự khóa khi lập Storyboard";
+        dnaBadge.className = "badge badge-ghost";
+      }
+    }
+    syncAnimBgmSelect();
+    renderAnimVoiceCastGrid();
   }
 
   function getFilteredAnimScenes() {
@@ -3037,6 +4572,209 @@
     }
   }
 
+  function formatRenderDuration(ms) {
+    const val = Number(ms || 0);
+    if (!Number.isFinite(val) || val <= 0) return "--";
+    const sec = val / 1000;
+    if (sec >= 60) {
+      const m = Math.floor(sec / 60);
+      const s = Math.round(sec % 60);
+      return `${m}m ${s}s`;
+    }
+    return `${sec.toFixed(1)}s`;
+  }
+
+  function renderAnimStatusBadge(sc, isDrawing, isDone, isFailed) {
+    const stage = String(sc?.renderStage || "").toLowerCase();
+    if (isDrawing) {
+      if (stage === "queued") return `<span class="badge badge-drawing">⏳ Hàng đợi</span>`;
+      if (stage === "compressing") return `<span class="badge badge-drawing">🗜️ Nén ảnh</span>`;
+      if (stage === "uploading") return `<span class="badge badge-drawing">⬆️ Tải ảnh</span>`;
+      if (stage === "attaching") return `<span class="badge badge-drawing">📎 Gắn ảnh</span>`;
+      if (stage === "submitting") return `<span class="badge badge-drawing">📤 Gửi lệnh</span>`;
+      if (stage === "approved") return `<span class="badge badge-drawing">✅ Đã duyệt</span>`;
+      if (stage === "downloading") return `<span class="badge badge-drawing">⬇️ Tải MP4</span>`;
+      if (stage === "cleaning_chat") return `<span class="badge badge-drawing">🧹 Xóa chat</span>`;
+      return `<span class="badge badge-drawing">🎬 Đang render</span>`;
+    }
+    if (isFailed) return `<span class="badge badge-err" title="${escHtml(sc?.lastError || "Lỗi render")}">❌ Lỗi</span>`;
+    if (isDone) return `<span class="badge badge-ok">✅ Đã xong</span>`;
+    if (stage === "stopped") return `<span class="badge badge-warn">⏹ Đã dừng</span>`;
+    return `<span class="badge badge-warn">⏸ Chờ render</span>`;
+  }
+
+  function renderAnimChatCleanupBadge(sc) {
+    if (!sc) return "";
+    const cd = sc.chatDeleted;
+    const note = String(sc.chatDeleteNote || "").trim();
+    if (cd === true) {
+      return `<span class="badge badge-ok" title="${escHtml(note || "Đã xóa đoạn chat sau khi nhận video")}">🧹 Đã xóa chat</span>`;
+    }
+    if (cd === false) {
+      const shortNote = note ? ` (${note.slice(0, 42)})` : "";
+      return `<span class="badge badge-warn" title="${escHtml(note || "Chưa xóa được đoạn chat")}">⚠️ Chưa xóa chat${escHtml(shortNote)}</span>`;
+    }
+    if (note === "disabled") {
+      return `<span class="badge badge-ghost" title="Đang tắt công tắc tự xóa chat">Giữ chat</span>`;
+    }
+    return "";
+  }
+
+  function renderAnimStatusText(sc, isDrawing, isDone, isFailed) {
+    const stage = String(sc?.renderStage || "").toLowerCase();
+    const detail = String(sc?.renderStageDetail || "").trim();
+    if (isDrawing) {
+      if (detail) return detail;
+      if (stage === "queued") return "Đang xếp hàng (queued)";
+      if (stage === "compressing") return "Đang nén ảnh tham chiếu";
+      if (stage === "uploading") return "Đang batch upload ảnh lên Google Flow";
+      if (stage === "attaching") return "Đang gắn ảnh tham chiếu vào prompt";
+      if (stage === "submitting") return "Đang gửi prompt dựng video";
+      if (stage === "approved") return "Đã duyệt tạo video, đang render";
+      if (stage === "downloading") return "Đang tải MP4";
+      if (stage === "cleaning_chat") return "Đang xóa đoạn chat Google Flow";
+      return "Đang render (running)";
+    }
+    if (isFailed) return "Render lỗi";
+    if (isDone) return "Hoàn tất";
+    if (stage === "stopped") return "Đã dừng (lỗi cảnh trước)";
+    return "Chờ render";
+  }
+
+  function syncLiveAnimTimers() {
+    const updateAll = () => {
+      const els = document.querySelectorAll('#cmAnimScenesList .cm-anim-timer[data-started]');
+      let anyActive = false;
+      const now = Date.now();
+      els.forEach((el) => {
+        const st = Number(el.getAttribute("data-started") || 0);
+        if (st > 0) {
+          anyActive = true;
+          el.textContent = formatRenderDuration(Math.max(0, now - st));
+        }
+      });
+      if (!anyActive && animTimerTick) {
+        clearInterval(animTimerTick);
+        animTimerTick = null;
+      }
+    };
+    const hasLive = !!document.querySelector('#cmAnimScenesList .cm-anim-timer[data-started]:not([data-started="0"])');
+    if (hasLive) {
+      updateAll();
+      if (!animTimerTick) animTimerTick = setInterval(updateAll, 500);
+    } else if (animTimerTick) {
+      clearInterval(animTimerTick);
+      animTimerTick = null;
+    }
+  }
+
+  function renderAnimStopAlert(visibleScenes) {
+    const box = $("cmAnimStopAlert");
+    if (!box) return;
+    const isAnimJob = activeJob && String(activeJob.action || "").startsWith("anim");
+    const jobStoppedOnErr = isAnimJob
+      && activeJob.id !== dismissedStopAlertJobId
+      && (activeJob.status === "failed" || activeJob.abortedOnError);
+    const failedScene = (visibleScenes || []).find((s) => s.status === "failed");
+
+    if (!jobStoppedOnErr && !failedScene) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+
+    const msg = (jobStoppedOnErr && (activeJob.stopReason || activeJob.lastError))
+      || (failedScene ? `${failedScene.sceneId}: ${failedScene.lastError || "Render cảnh lỗi"}` : "Render cảnh Bước 5 bị lỗi.");
+    const accTxt = failedScene?.renderAccountLabel || failedScene?.renderAccountId || "";
+    const durTxt = Number(failedScene?.renderDurationMs || 0) > 0 ? formatRenderDuration(failedScene.renderDurationMs) : "";
+    const metaBits = [
+      accTxt ? `TK: ${escHtml(accTxt)}` : "",
+      durTxt ? `Thời gian: ${escHtml(durTxt)}` : ""
+    ].filter(Boolean).join(" · ");
+
+    box.classList.remove("hidden");
+    box.innerHTML = `
+      <div style="flex:1;min-width:220px;">
+        <strong>🛑 ${jobStoppedOnErr && activeJob.action === "anim_auto" ? "Tự động A-Z Bước 5 đã dừng vì render cảnh bị lỗi" : "Có cảnh Bước 5 render bị lỗi"}</strong>
+        <div style="margin-top:4px;font-size:12px;color:#fecdd3;">${escHtml(msg)}${metaBits ? ` (${metaBits})` : ""}</div>
+      </div>
+      <div class="btn-group">
+        ${failedScene ? `<button class="btn btn-secondary btn-sm" type="button" onclick="window.__cmAnimRenderOne('${escHtml(failedScene.sceneId)}')">↻ Render lại cảnh lỗi</button>` : ""}
+        <button class="btn btn-ghost btn-sm" type="button" onclick="window.__cmDismissStopAlert()">Đóng</button>
+      </div>`;
+  }
+
+  window.__cmDismissStopAlert = () => {
+    if (activeJob?.id) dismissedStopAlertJobId = activeJob.id;
+    const box = $("cmAnimStopAlert");
+    if (box) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+    }
+  };
+
+  function renderFrameQualityBadge(q) {
+    if (!q || typeof q !== "object") return "";
+    const luma = Number(q.meanLuma || 0).toFixed(1);
+    const sharp = Number(q.sharpness || 0).toFixed(1);
+    const isWarn = !!(q.darkWarning || q.blurWarning);
+    const lbl = q.label || (isWarn ? "Cảnh báo frame" : "Sắc nét");
+    const tip = `Độ sáng: ${luma} · Độ nét cạnh: ${sharp}`;
+    return `<span class="comic-anim-frame-badge ${isWarn ? "warn" : "ok"}" title="${escHtml(tip)}">${isWarn ? "⚠️" : "✓"} ${escHtml(lbl)}</span>`;
+  }
+
+  function renderAnimFilterBar(allVisible, drawingKeys, jobRunning) {
+    const bar = $("cmAnimFilterBar");
+    if (!bar) return;
+    if (!allVisible.length) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
+      return;
+    }
+    let cntPending = 0, cntRunning = 0, cntDone = 0, cntFailed = 0, cntAmbient = 0;
+    allVisible.forEach((sc) => {
+      const dr = drawingKeys.has(sc.sceneId) || (sc.status === "rendering" && jobRunning);
+      const dn = !dr && sc.status === "done" && !!sc.videoUrl;
+      const fl = !dr && sc.status === "failed";
+      const aType = sc.audioType || (String(sc.dialogue || "").trim() ? "dialogue" : "ambient_only");
+      if (aType === "ambient_only") cntAmbient++;
+      if (dr) cntRunning++;
+      else if (dn) cntDone++;
+      else if (fl) cntFailed++;
+      else cntPending++;
+    });
+    const pills = [
+      ["all", `Tất cả (${allVisible.length})`],
+      ["pending", `⏸ Chờ render (${cntPending})`],
+      ["rendering", `⏳ Đang chạy (${cntRunning})`],
+      ["done", `✅ Đã xong (${cntDone})`],
+      ["failed", `❌ Lỗi (${cntFailed})`],
+      ["ambient_only", `🌿 Chỉ môi trường (${cntAmbient})`]
+    ];
+    const normDurs = new Set(allVisible.map((sc) => {
+      const n = Number(sc.durationSec || 5);
+      return n >= 9 ? 10 : (n >= 7 ? 8 : 5);
+    }));
+    const uniformDur = normDurs.size === 1 ? [...normDurs][0] : 0;
+    bar.classList.remove("hidden");
+    bar.innerHTML = pills.map(([k, lbl]) =>
+      `<button type="button" class="tag-chip ${animStatusFilter === k ? "active" : ""}" onclick="window.__cmSetAnimFilter('${k}')">${lbl}</button>`
+    ).join("") + `
+      <span class="cm-dur-all-inline" role="group" aria-label="Đặt thời lượng cho tất cả cảnh">
+        <span class="muted" style="font-size:12px;white-space:nowrap;">⏱ Tất cả:</span>
+        ${[5, 8, 10].map((sec) => `<button type="button" class="cm-dur-pill ${uniformDur === sec ? "active" : ""}" onclick="window.__cmAnimSetAllDuration(${sec})" title="Đặt ${sec} giây cho tất cả ${allVisible.length} cảnh">${sec}s</button>`).join("")}
+      </span>`;
+  }
+
+  window.__cmSetAnimFilter = (k) => {
+    animStatusFilter = k || "all";
+    renderAnimationStudio();
+  };
+
+  window.__cmAnimSetAllDuration = (sec) => {
+    applyDurationToAllAnimScenes(sec);
+  };
+
   function renderAnimationStudio() {
     syncAnimControlsFromState();
     renderAnimFinalEpisodeBox();
@@ -3045,18 +4783,25 @@
 
     if (!currentProjectId || !currentComic) {
       if ($("cmAnimSummaryBadge")) $("cmAnimSummaryBadge").textContent = "Chưa mở dự án";
+      renderAnimStopAlert([]);
+      renderAnimFilterBar([], new Set(), false);
+      syncLiveAnimTimers();
       listBox.innerHTML = `<div class="empty-state">Mở 1 dự án truyện đã vẽ trang ở Bước 3, sau đó bấm <b>🧠 Lên Storyboard Hoạt Hình</b>.</div>`;
       return;
     }
 
-    const visible = getFilteredAnimScenes();
+    const partVisible = getFilteredAnimScenes();
+    renderAnimStopAlert(partVisible);
     const drawingKeys = getActiveDrawingKeysSet();
-    const doneCount = visible.filter((s) => s.status === "done" && s.videoUrl).length;
-    const failCount = visible.filter((s) => s.status === "failed" && !drawingKeys.has(s.sceneId)).length;
+    const jobRunning = !!(activeJob && ["queued", "running"].includes(activeJob.status));
+    renderAnimFilterBar(partVisible, drawingKeys, jobRunning);
+
+    const doneCount = partVisible.filter((s) => s.status === "done" && s.videoUrl).length;
+    const failCount = partVisible.filter((s) => s.status === "failed" && !drawingKeys.has(s.sceneId)).length;
 
     if ($("cmAnimSummaryBadge")) {
-      $("cmAnimSummaryBadge").textContent = visible.length
-        ? `${doneCount}/${visible.length} cảnh đã render${failCount ? ` · ${failCount} lỗi` : ""}`
+      $("cmAnimSummaryBadge").textContent = partVisible.length
+        ? `${doneCount}/${partVisible.length} cảnh đã render${failCount ? ` · ${failCount} lỗi` : ""}`
         : "Chưa có Storyboard";
     }
     if ($("btnCmAnimRetryFailed")) {
@@ -3064,18 +4809,47 @@
       $("btnCmAnimRetryFailed").textContent = `↻ Render lại ${failCount} cảnh lỗi`;
     }
 
-    if (!visible.length) {
+    if (!partVisible.length) {
+      syncLiveAnimTimers();
       listBox.innerHTML = `<div class="empty-state">Chưa có danh sách cảnh hoạt hình cho phạm vi này.<br/>Bấm <b>🧠 Lên Storyboard Hoạt Hình</b> để AI chuyển các khung truyện đã vẽ (Bước 3) thành kịch bản chuyển động Video + lời thoại, hoặc bấm <b>⚡ Chạy Tự Động A-Z</b>.</div>`;
       return;
     }
 
+    const visible = partVisible.filter((sc) => {
+      if (animStatusFilter === "all") return true;
+      if (animStatusFilter === "ambient_only") {
+        const aType = sc.audioType || (String(sc.dialogue || "").trim() ? "dialogue" : "ambient_only");
+        return aType === "ambient_only";
+      }
+      const dr = drawingKeys.has(sc.sceneId) || (sc.status === "rendering" && jobRunning);
+      const dn = !dr && sc.status === "done" && !!sc.videoUrl;
+      const fl = !dr && sc.status === "failed";
+      if (animStatusFilter === "rendering") return dr;
+      if (animStatusFilter === "done") return dn;
+      if (animStatusFilter === "failed") return fl;
+      return !dr && !dn && !fl;
+    });
+
+    if (!visible.length) {
+      syncLiveAnimTimers();
+      listBox.innerHTML = `<div class="empty-state">Không có cảnh nào thuộc bộ lọc hiện tại. Bấm <b>Tất cả</b> ở thanh lọc phía trên để xem đủ ${partVisible.length} cảnh.</div>`;
+      return;
+    }
+
+    const speakerRoles = getAnimSpeakerRoles();
     const allScenes = currentAnimation.scenes || [];
-    listBox.innerHTML = visible.map((sc, vIdx) => {
+    listBox.innerHTML = visible.map((sc) => {
       const realIdx = allScenes.indexOf(sc);
-      const isDrawing = drawingKeys.has(sc.sceneId);
+      const partIdx = partVisible.indexOf(sc);
+      const isDrawing = drawingKeys.has(sc.sceneId) || (sc.status === "rendering" && jobRunning);
       const isDone = !isDrawing && sc.status === "done" && !!sc.videoUrl;
       const isFailed = !isDrawing && sc.status === "failed";
       const failErr = sc.lastError || "";
+      const accDisplay = sc.renderAccountLabel || sc.renderAccountId || (isDrawing ? "Đang phân bổ TK..." : "--");
+      const startedAtNum = isDrawing ? Number(sc.renderStartedAt || 0) : 0;
+      const durText = isDrawing
+        ? formatRenderDuration(startedAtNum > 0 ? Math.max(0, Date.now() - startedAtNum) : Number(sc.renderDurationMs || 0))
+        : formatRenderDuration(sc.renderDurationMs);
       const refsHtml = (Array.isArray(sc.refs) ? sc.refs : [])
         .map((r) => `<span class="badge badge-ghost" style="font-size:10px;">${escHtml(r)}</span>`)
         .join(" ");
@@ -3084,7 +4858,48 @@
         : `<div class="comic-anim-placeholder">Chưa có ảnh khung hình</div>`;
       const videoHtml = isDone
         ? `<video class="comic-anim-clip-video" controls playsinline preload="metadata" src="${escHtml(sc.videoUrl)}"></video>`
-        : `<div class="comic-anim-placeholder">${isDrawing ? "⏳ Muse AI Video đang tạo chuyển động..." : (isFailed ? "❌ Render lỗi — bấm Render lại" : "Chưa render clip MP4")}</div>`;
+        : `<div class="comic-anim-placeholder">${isDrawing ? "⏳ Muse AI Video đang tạo chuyển động..." : (isFailed ? "❌ Render lỗi — xem chi tiết bên dưới" : "Chưa render clip MP4")}</div>`;
+      const teleHtml = `
+        <div class="comic-anim-telemetry">
+          <div class="comic-anim-tele-row">
+            <span class="comic-anim-tele-lbl">Status render:</span>
+            <span class="comic-anim-tele-val" title="${escHtml(renderAnimStatusText(sc, isDrawing, isDone, isFailed))}">${escHtml(renderAnimStatusText(sc, isDrawing, isDone, isFailed))}</span>
+          </div>
+          <div class="comic-anim-tele-row">
+            <span class="comic-anim-tele-lbl">Tài khoản:</span>
+            <span class="comic-anim-tele-val" title="${escHtml(accDisplay)}">${escHtml(accDisplay)}</span>
+          </div>
+          <div class="comic-anim-tele-row">
+            <span class="comic-anim-tele-lbl">Thời gian:</span>
+            <span class="comic-anim-tele-val cm-anim-timer" data-started="${startedAtNum}">${escHtml(durText)}</span>
+          </div>
+          ${sc.chatDeleted === true || sc.chatDeleted === false || sc.chatDeleteNote === "disabled" ? `
+          <div class="comic-anim-tele-row">
+            <span class="comic-anim-tele-lbl">Đoạn chat:</span>
+            <span class="comic-anim-tele-val">${renderAnimChatCleanupBadge(sc)}</span>
+          </div>` : ""}
+        </div>`;
+
+      const prevVisible = partIdx > 0 ? partVisible[partIdx - 1] : null;
+      const samePartPrev = !!(prevVisible && Number(prevVisible.part || 1) === Number(sc.part || 1));
+      const normDur = Number(sc.durationSec || 5) >= 9 ? 10 : (Number(sc.durationSec || 5) >= 7 ? 8 : 5);
+      const refHint = sc.usedStartFrame
+        ? `<div class="muted" style="font-size:10.5px;color:#4ade80;">✅ Đã nối Start Frame${sc.usedTargetKeyframe ? " + Keyframe đích" : ""}</div>`
+        : (sc.linkPrevFrame && samePartPrev && isDone
+            ? `<div class="muted" style="font-size:10.5px;color:#fbbf24;">⚠️ Clip cũ chưa nối Frame cuối — bấm render lại để nối</div>`
+            : "");
+      const startPreviewHtml = sc.startFrameUrl
+        ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;"><span class="muted" style="font-size:10.5px;">Start Frame</span>${renderFrameQualityBadge(sc.startFrameQuality)}</div><img class="comic-anim-thumb" style="max-height:68px;" src="${escHtml(sc.startFrameUrl)}" title="Start Frame lấy từ Frame cuối cảnh trước" onclick="window.__cmPreviewUrl('${escHtml(sc.startFrameUrl)}', 'Start Frame ${escHtml(sc.sceneId)}')" />`
+        : (sc.linkPrevFrame && samePartPrev
+            ? `<div class="muted" style="font-size:10.5px;">🔗 Sẽ tự lấy Frame cuối của <b>${escHtml(prevVisible.sceneId)}</b> làm Start Frame khi render</div>`
+            : "");
+      const curSpeaker = sc.speaker || "narrator";
+      const speakerOptsHtml = [
+        ...speakerRoles.map((r) => `<option value="${escHtml(r.key)}" ${curSpeaker === r.key ? "selected" : ""}>${escHtml(r.label)}</option>`),
+        (!speakerRoles.some((r) => r.key === curSpeaker) && curSpeaker)
+          ? `<option value="${escHtml(curSpeaker)}" selected>${escHtml(curSpeaker)}</option>`
+          : ""
+      ].join("");
 
       return `
         <div class="comic-anim-card ${isDrawing ? "is-drawing" : ""} ${isFailed ? "is-failed" : ""}">
@@ -3094,38 +4909,128 @@
               <input type="checkbox" ${sc.enabled !== false ? "checked" : ""} onchange="window.__cmAnimFieldChange(${realIdx}, 'enabled', this.checked)" />
               <span>Gộp khi ghép tập</span>
             </label>
-            <select style="font-size:12px;padding:4px 8px;" onchange="window.__cmAnimFieldChange(${realIdx}, 'durationSec', Number(this.value))">
-              <option value="5" ${Number(sc.durationSec || 5) < 8 ? "selected" : ""}>5 giây</option>
-              <option value="10" ${Number(sc.durationSec || 5) >= 8 ? "selected" : ""}>10 giây</option>
-            </select>
+            <div class="cm-dur-pills" role="group" aria-label="Chọn thời lượng cảnh">
+              ${[5, 8, 10].map((sec) => `<button type="button" class="cm-dur-pill ${normDur === sec ? "active" : ""}" onclick="window.__cmAnimSetSceneDuration(${realIdx}, ${sec})">${sec}s</button>`).join("")}
+            </div>
+            <label class="checkbox-inline" style="margin:0;font-size:12px;">
+              <input type="checkbox" ${sc.linkPrevFrame ? "checked" : ""} onchange="window.__cmAnimFieldChange(${realIdx}, 'linkPrevFrame', this.checked)" />
+              <span>🔗 Nối tiếp cảnh trước (Frame cuối → Start)</span>
+            </label>
+            <label class="checkbox-inline" style="margin:0;font-size:11.5px;${sc.linkPrevFrame ? "" : "opacity:0.55;"}" title="Khi đã bật Nối Frame cuối, tick thêm ô này nếu cảnh đổi góc máy/thêm đạo cụ mới để gửi kèm Keyframe Bước 3 làm bố cục đích (bỏ bóng thoại)">
+              <input type="checkbox" ${sc.useTargetKeyframe ? "checked" : ""} ${sc.linkPrevFrame ? "" : "disabled"} onchange="window.__cmAnimFieldChange(${realIdx}, 'useTargetKeyframe', this.checked)" />
+              <span>🎯 Kèm Keyframe panel đích</span>
+            </label>
+            ${refHint}
+            ${startPreviewHtml}
+            ${sc.lastFrameUrl ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;"><span class="muted" style="font-size:10.5px;">Frame cuối</span>${renderFrameQualityBadge(sc.lastFrameQuality)}</div><img class="comic-anim-thumb" style="max-height:68px;" src="${escHtml(sc.lastFrameUrl)}" title="Frame cuối cảnh này (dùng làm Start Frame cảnh sau)" onclick="window.__cmPreviewUrl('${escHtml(sc.lastFrameUrl)}', 'Frame cuối ${escHtml(sc.sceneId)}')" />` : ""}
           </div>
           <div class="comic-anim-fields">
             <div class="comic-anim-head">
-              <strong>#${vIdx + 1} · Phần ${escHtml(sc.part || 1)} · Trang <code>${escHtml(sc.pageId || "")}</code> · Khung ${escHtml(sc.panelIndex || 1)}</strong>
-              ${renderAssetStatusBadge(isDrawing, isDone, isFailed, failErr)}
+              <strong>#${partIdx + 1} · Phần ${escHtml(sc.part || 1)} · Trang <code>${escHtml(sc.pageId || "")}</code> · Khung ${escHtml(sc.panelIndex || 1)}</strong>
+              <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${renderAnimChatCleanupBadge(sc)}
+                ${renderAnimStatusBadge(sc, isDrawing, isDone, isFailed)}
+              </span>
             </div>
             ${refsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${refsHtml}</div>` : ""}
-            <div class="form-group" style="margin:0;">
-              <label style="font-size:11px;">Prompt chuyển động AI Video (tiếng Anh)</label>
-              <textarea rows="3" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'motionPrompt', this.value)">${escHtml(sc.motionPrompt || "")}</textarea>
+            <div class="cm-anim-motion-grid">
+              <div class="form-group" style="margin:0;">
+                <label style="font-size:11px;">② Hành động tiếp nối (tiếng Anh)</label>
+                <textarea rows="2" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'action', this.value)">${escHtml(sc.action || sc.motionPrompt || "")}</textarea>
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label style="font-size:11px;">③ Chuyển động máy quay (Camera)</label>
+                <textarea rows="2" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'camera', this.value)">${escHtml(sc.camera || "")}</textarea>
+              </div>
             </div>
-            <div class="form-group" style="margin:0;">
-              <label style="font-size:11px;">Lời thoại TTS / Phụ đề tiếng Việt</label>
-              <textarea rows="2" style="font-size:12px;" oninput="window.__cmAnimFieldChange(${realIdx}, 'dialogue', this.value)">${escHtml(sc.dialogue || "")}</textarea>
-            </div>
-            ${isFailed && failErr ? `<div style="font-size:11px;color:#fda4af;">${escHtml(failErr.slice(0, 180))}</div>` : ""}
+            ${(() => {
+              const aType = sc.audioType || (String(sc.dialogue || "").trim() ? "dialogue" : "ambient_only");
+              const isAmb = aType === "ambient_only";
+              const modeBtns = [
+                ["dialogue", "🗣️ Thoại"],
+                ["narration", "📖 Dẫn truyện"],
+                ["ambient_only", "🌿 Chỉ môi trường"]
+              ].map(([m, lbl]) =>
+                `<button type="button" class="cm-anim-audio-pill ${aType === m ? "active" : ""}" data-mode="${m}" onclick="window.__cmAnimSetAudioType(${realIdx}, '${m}')">${lbl}</button>`
+              ).join("");
+              return `
+                <div class="cm-anim-audio-box ${isAmb ? "is-ambient" : ""}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <label style="font-size:11px;margin:0;font-weight:600;">🔊 Chế độ âm thanh cảnh này</label>
+                    <span class="muted" style="font-size:10.5px;">${isAmb ? "Không lồng tiếng · Chỉ tiếng môi trường" : (aType === "narration" ? "Giọng kể chuyện + SFX nhẹ" : "Giọng nhân vật + SFX nhẹ")}</span>
+                  </div>
+                  <div class="cm-anim-audio-pills" role="group" aria-label="Chế độ âm thanh cảnh">${modeBtns}</div>
+                  <div class="form-group" style="margin:0;">
+                    <label style="font-size:10.5px;" class="muted">🌿 Tiếng môi trường / SFX (gửi vào Video AI)</label>
+                    <input type="text" style="font-size:12px;padding:4px 8px;" value="${escHtml(sc.ambientSfx || "")}" placeholder="VD: crackling candle flame, distant night cicadas, soft wind..." oninput="window.__cmAnimFieldChange(${realIdx}, 'ambientSfx', this.value)" />
+                  </div>
+                  ${isAmb ? `<div class="cm-anim-ambient-note">🔇 Tắt TTS &amp; tắt phụ đề cảnh này — giữ 100% âm thanh môi trường (0dB) khi ghép MP4 và khóa prompt Video AI không sinh giọng nói.</div>` : ""}
+                  <div class="cm-anim-tts-wrap ${isAmb ? "is-muted" : ""}" style="display:flex;flex-direction:column;gap:6px;">
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                      <label style="font-size:11px;margin:0;">Người nói (TTS):</label>
+                      <select style="font-size:12px;padding:3px 8px;max-width:240px;" ${isAmb ? "disabled" : ""} onchange="window.__cmAnimFieldChange(${realIdx}, 'speaker', this.value)">
+                        ${speakerOptsHtml}
+                      </select>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                      <label style="font-size:11px;">Lời thoại TTS / Phụ đề tiếng Việt</label>
+                      <textarea rows="2" style="font-size:12px;" ${isAmb ? "disabled" : ""} placeholder="${isAmb ? "Đang bật Chỉ môi trường (không lồng tiếng)..." : "Nhập lời thoại hoặc dẫn truyện tiếng Việt..."}" oninput="window.__cmAnimFieldChange(${realIdx}, 'dialogue', this.value)">${escHtml(sc.dialogue || "")}</textarea>
+                    </div>
+                  </div>
+                </div>`;
+            })()}
+            ${isFailed && failErr ? `<div style="font-size:11px;color:#fda4af;">${escHtml(failErr.slice(0, 260))}</div>` : ""}
           </div>
           <div class="comic-anim-right">
             ${videoHtml}
+            ${teleHtml}
             <div class="btn-group" style="flex-wrap:wrap;">
               <button class="btn btn-secondary btn-sm" type="button" ${isDrawing ? "disabled" : ""} onclick="window.__cmAnimRenderOne('${escHtml(sc.sceneId)}')">${isDrawing ? "⏳ Đang dựng..." : (isDone ? "↻ Render lại" : "🎬 Render cảnh")}</button>
+              <button class="btn btn-ghost btn-sm" type="button" title="Xem chính xác prompt cuối và thứ tự 1-4 ảnh gửi lên Muse AI" onclick="window.__cmAnimPreviewPrompt('${escHtml(sc.sceneId)}')">👁️ Prompt</button>
+              ${isDone ? `<button class="btn btn-ghost btn-sm" type="button" title="Trích lại Frame cuối sang cảnh sau" onclick="window.__cmAnimExtractFrame('${escHtml(sc.sceneId)}')">📸 Lấy Frame cuối</button>` : ""}
               ${isDone ? `<a class="btn btn-ghost btn-sm" href="${escHtml(sc.videoUrl)}" download="${escHtml(sc.sceneId)}.mp4">⬇️ MP4</a>` : ""}
               <button class="btn btn-ghost btn-sm" type="button" title="Xóa cảnh khỏi Storyboard" onclick="window.__cmAnimRemoveScene(${realIdx})">🗑️</button>
             </div>
           </div>
         </div>`;
     }).join("");
+    syncLiveAnimTimers();
   }
+
+  window.__cmClosePromptPreview = () => {
+    $("cmAnimPromptModal")?.classList.add("hidden");
+  };
+
+  window.__cmAnimPreviewPrompt = async (sceneId) => {
+    if (!currentProjectId || !sceneId) return;
+    try {
+      await saveAnimationChanges(true);
+      const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/preview-prompt`, {
+        method: "POST",
+        body: JSON.stringify({ sceneId })
+      });
+      if ($("cmAnimPromptTitle")) $("cmAnimPromptTitle").textContent = `👁️ Prompt cuối · ${sceneId}`;
+      if ($("cmAnimPromptMeta")) {
+        $("cmAnimPromptMeta").textContent =
+          `Tỉ lệ: ${res.aspectRatio || "9:16"} · Thời lượng: ${res.durationSec || 5}s · Độ dài: ${res.promptLength || 0} ký tự · `
+          + (res.hasStartFrame ? (res.usedTargetKeyframe ? "Nối Start Frame + Keyframe đích" : "Nối Start Frame + Sheet sạch") : "Khởi đầu từ Keyframe Bước 3");
+      }
+      if ($("cmAnimPromptRefs")) {
+        const refs = Array.isArray(res.refs) ? res.refs : [];
+        $("cmAnimPromptRefs").innerHTML = refs.length
+          ? refs.map((r) => `
+              <div class="comic-anim-prompt-ref-card">
+                ${r.url ? `<img src="${escHtml(r.url)}" alt="#${r.slot}" onclick="window.__cmPreviewUrl('${escHtml(r.url)}', 'Ref #${r.slot}')" />` : ""}
+                <div><strong>#${r.slot}</strong> · ${escHtml(r.label || r.role || "")}</div>
+              </div>`).join("")
+          : `<div class="muted">Không có ảnh tham chiếu nào.</div>`;
+      }
+      if ($("cmAnimPromptText")) $("cmAnimPromptText").value = res.prompt || "";
+      $("cmAnimPromptModal")?.classList.remove("hidden");
+    } catch (err) {
+      toast("Lỗi xem trước Prompt: " + err.message, "err");
+    }
+  };
 
   window.__cmPreviewUrl = (url, title) => {
     if (!url) return;
@@ -3141,10 +5046,182 @@
     $("cmLightboxModal")?.classList.remove("hidden");
   };
 
+  window.__cmAnimSetSceneDuration = async (idx, sec) => {
+    if (!currentAnimation?.scenes?.[idx]) return;
+    const dur = Number(sec) >= 9 ? 10 : (Number(sec) >= 7 ? 8 : 5);
+    currentAnimation.scenes[idx].durationSec = dur;
+    renderAnimationStudio();
+    if (currentProjectId) {
+      await saveAnimationChanges(true).catch(() => {});
+    }
+  };
+
+  window.__cmAnimSetAudioType = async (idx, mode) => {
+    const sc = currentAnimation?.scenes?.[idx];
+    if (!sc) return;
+    const norm = (mode === "ambient_only" || mode === "narration") ? mode : "dialogue";
+    sc.audioType = norm;
+    if (norm === "narration" && !sc.speaker) sc.speaker = "narrator";
+    renderAnimationStudio();
+    if (currentProjectId) {
+      await saveAnimationChanges(true).catch(() => {});
+    }
+  };
+
   window.__cmAnimFieldChange = (idx, field, val) => {
     if (!currentAnimation?.scenes?.[idx]) return;
     currentAnimation.scenes[idx][field] = val;
+    if (field === "transition" || field === "transitionFocus" || field === "linkPrevFrame") {
+      delete currentAnimation.scenes[idx].transitionOut;
+      if (currentAnimation.scenes[idx + 1]) delete currentAnimation.scenes[idx + 1].transitionIn;
+    }
+    if (field === "linkPrevFrame") {
+      const prev = idx > 0 ? currentAnimation.scenes[idx - 1] : null;
+      const samePart = !!(prev && Number(prev.part || 1) === Number(currentAnimation.scenes[idx].part || 1));
+      if (prev && samePart) {
+        prev.transition = "auto";
+        delete prev.transitionOut;
+      }
+      currentAnimation.scenes[idx].startFrameUrl = (val && samePart && prev?.lastFrameUrl) ? prev.lastFrameUrl : "";
+      currentAnimation.scenes[idx].startFrameQuality = (val && samePart && prev?.lastFrameQuality) ? prev.lastFrameQuality : null;
+      if (!val) currentAnimation.scenes[idx].useTargetKeyframe = false;
+      renderAnimationStudio();
+      if (currentProjectId) saveAnimationChanges(true).catch(() => {});
+    }
   };
+
+  window.__cmAnimExtractFrame = async (sceneId) => {
+    if (!currentProjectId || !sceneId) return;
+    try {
+      const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/extract-frame`, {
+        method: "POST",
+        body: JSON.stringify({ sceneId })
+      });
+      if (res.animation) currentAnimation = res.animation;
+      renderAnimationStudio();
+      toast("📸 Đã trích Frame cuối làm Start Image cho cảnh sau!", "ok");
+    } catch (err) {
+      toast("Lỗi trích Frame cuối: " + err.message, "err");
+    }
+  };
+
+  if ($("btnCmAnimGenSeed")) {
+    $("btnCmAnimGenSeed").addEventListener("click", async () => {
+      const s = String(100000 + Math.floor(Math.random() * 899999));
+      if ($("cmAnimSeed")) $("cmAnimSeed").value = s;
+      if (currentAnimation) currentAnimation.lockedSeed = s;
+      await saveAnimationChanges(true).catch(() => {});
+      toast("Đã tạo Seed cố định #" + s, "ok");
+    });
+  }
+  if ($("btnCmAnimRefineDna")) {
+    $("btnCmAnimRefineDna").addEventListener("click", async () => {
+      if (!currentProjectId) return toast("Chưa mở dự án truyện.", "err");
+      const btn = $("btnCmAnimRefineDna");
+      const prev = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang khóa DNA...";
+      try {
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/refine-dna`, {
+          method: "POST",
+          body: JSON.stringify(collectAnimPayload(0))
+        });
+        if (res.animation) currentAnimation = res.animation;
+        renderAnimationStudio();
+        toast("✨ Đã chiết xuất Khóa DNA & Visual Anchor chống từ mơ hồ!", "ok");
+      } catch (err) {
+        toast("Lỗi chiết xuất DNA: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prev;
+      }
+    });
+  }
+  if ($("cmAnimAutoDeleteChat")) {
+    $("cmAnimAutoDeleteChat").addEventListener("change", (ev) => {
+      const checked = !!ev.target.checked;
+      if (window.__videoChatCleanup?.save) {
+        window.__videoChatCleanup.save(checked);
+      } else {
+        apiJson("/api/video/chat-cleanup-setting", {
+          method: "POST",
+          body: JSON.stringify({ enabled: checked })
+        }).catch(() => {});
+      }
+    });
+  }
+
+  ["cmAnimSeamless", "cmAnimLockBlock", "cmAnimVisualAnchor", "cmAnimSeed",
+   "cmAnimMixSfx", "cmAnimSfxDb", "cmAnimCrossfade", "cmAnimBgmSelect", "cmAnimBgmVol",
+   "cmAnimVideoProvider", "cmAnimGoogleModel", "cmAnimFallbackMuse"].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.addEventListener("change", () => {
+        if (id === "cmAnimVideoProvider") {
+          refreshAnimAccountSelector();
+        }
+        if (!currentProjectId || !currentAnimation) return;
+        if (id === "cmAnimBgmSelect") {
+          const sel = $("cmAnimBgmSelect");
+          currentAnimation.bgmSource = sel?.value || "";
+          currentAnimation.bgmName = sel?.selectedOptions?.[0]?.textContent || "";
+          syncAnimBgmSelect();
+        }
+        saveAnimationChanges(true).catch(() => {});
+      });
+    }
+  });
+
+  if ($("btnCmAnimUploadBgm") && $("cmAnimBgmUpload")) {
+    $("btnCmAnimUploadBgm").addEventListener("click", () => {
+      if (!currentProjectId) return toast("Vui lòng mở 1 dự án truyện trước.", "err");
+      $("cmAnimBgmUpload").value = "";
+      $("cmAnimBgmUpload").click();
+    });
+    $("cmAnimBgmUpload").addEventListener("change", async (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file || !currentProjectId) return;
+      const btn = $("btnCmAnimUploadBgm");
+      const prevTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang tải...";
+      try {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ""));
+          r.onerror = () => reject(new Error("Không đọc được file nhạc"));
+          r.readAsDataURL(file);
+        });
+        const res = await apiJson(`/api/comic/projects/${encodeURIComponent(currentProjectId)}/anim/upload-bgm`, {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, dataUrl })
+        });
+        if (res.animation) currentAnimation = res.animation;
+        syncAnimControlsFromState();
+        toast(`🎵 Đã nạp nhạc nền BGM: ${file.name}`, "ok");
+      } catch (err) {
+        toast("Lỗi tải lên BGM: " + err.message, "err");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevTxt;
+      }
+    });
+  }
+
+  if ($("btnCmAnimCopyPrompt")) {
+    $("btnCmAnimCopyPrompt").addEventListener("click", async () => {
+      const txt = $("cmAnimPromptText")?.value || "";
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        toast("📋 Đã copy Prompt cuối vào clipboard!", "ok");
+      } catch {
+        $("cmAnimPromptText")?.select();
+        document.execCommand("copy");
+        toast("📋 Đã copy Prompt cuối!", "ok");
+      }
+    });
+  }
 
   window.__cmAnimRemoveScene = (idx) => {
     if (!currentAnimation?.scenes?.[idx]) return;
@@ -3155,6 +5232,11 @@
 
   function collectAnimPayload(partOverride = null) {
     const part = partOverride !== null ? partOverride : Number($("cmAnimPart")?.value || activeStep5Part || 0);
+    const bgmSel = $("cmAnimBgmSelect");
+    const bgmSource = bgmSel ? (bgmSel.value || "") : (currentAnimation?.bgmSource || "");
+    const bgmName = bgmSource
+      ? (bgmSel?.selectedOptions?.[0]?.textContent || currentAnimation?.bgmName || "")
+      : "";
     return {
       part,
       inputMode: $("cmAnimInputMode")?.value || "panel",
@@ -3163,6 +5245,20 @@
       audioMode: $("cmAnimAudioMode")?.value || "tts",
       voice: $("cmAnimVoice")?.value || "",
       burnSubtitles: !!$("cmAnimBurnSubs")?.checked,
+      seamless: $("cmAnimSeamless") ? !!$("cmAnimSeamless").checked : true,
+      mixNativeSfx: $("cmAnimMixSfx") ? !!$("cmAnimMixSfx").checked : true,
+      nativeSfxDb: Number($("cmAnimSfxDb")?.value ?? -14),
+      crossfadeSceneCut: $("cmAnimCrossfade") ? !!$("cmAnimCrossfade").checked : true,
+      bgmSource,
+      bgmName,
+      bgmVolumeDb: Number($("cmAnimBgmVol")?.value ?? -16),
+      voiceCast: (currentAnimation?.voiceCast && typeof currentAnimation.voiceCast === "object") ? currentAnimation.voiceCast : {},
+      lockBlock: $("cmAnimLockBlock")?.value.trim() ?? "",
+      visualAnchor: $("cmAnimVisualAnchor")?.value.trim() ?? "",
+      lockedSeed: $("cmAnimSeed")?.value.trim() ?? "",
+      videoProvider: $("cmAnimVideoProvider")?.value || "muse",
+      googleModel: $("cmAnimGoogleModel")?.value || "veo-3.1-fast-generate-preview",
+      fallbackToMuse: $("cmAnimFallbackMuse") ? !!$("cmAnimFallbackMuse").checked : true,
       account_id: $("cmAnimAccountSelect")?.value || "",
       proxy_id: $("cmAnimProxySelect")?.value || ""
     };
@@ -3286,12 +5382,65 @@
       await runComicJob("anim/auto", [], p.part, p);
     });
   }
+  if ($("btnCmAnimLinkAll")) {
+    $("btnCmAnimLinkAll").addEventListener("click", async () => {
+      if (!currentProjectId || !Array.isArray(currentAnimation?.scenes) || !currentAnimation.scenes.length) {
+        return toast("Chưa có danh sách cảnh Hoạt Hình.", "err");
+      }
+      const partFilter = Number($("cmAnimPart")?.value || activeStep5Part || 0);
+      const all = currentAnimation.scenes;
+      let changed = 0;
+      for (let i = 1; i < all.length; i++) {
+        const cur = all[i];
+        const prev = all[i - 1];
+        if (partFilter > 0 && Number(cur.part || 1) !== partFilter) continue;
+        if (Number(prev?.part || 1) === Number(cur.part || 1)) {
+          if (!cur.linkPrevFrame) changed++;
+          cur.linkPrevFrame = true;
+        }
+      }
+      if ($("cmAnimSeamless")) $("cmAnimSeamless").checked = true;
+      await saveAnimationChanges(true);
+      renderAnimationStudio();
+      toast(`Đã bật nối Frame cuối → Start Frame cho mọi cảnh trong phần${changed ? ` (+${changed} cảnh)` : ""} và cập nhật ảnh Frame cuối!`, "ok");
+    });
+  }
+  async function applyDurationToAllAnimScenes(rawSec) {
+    const dur = Number(rawSec) >= 9 ? 10 : (Number(rawSec) >= 7 ? 8 : 5);
+    if ($("cmAnimDuration")) $("cmAnimDuration").value = String(dur);
+    document.querySelectorAll("[data-cm-dur-all]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.cmDurAll) === dur);
+    });
+    if (!currentProjectId || !Array.isArray(currentAnimation?.scenes) || !currentAnimation.scenes.length) {
+      return toast(`Đã chọn mặc định ${dur} giây / cảnh.`, "info");
+    }
+    const partFilter = Number($("cmAnimPart")?.value || activeStep5Part || 0);
+    let count = 0;
+    currentAnimation.scenes.forEach((sc) => {
+      if (partFilter > 0 && Number(sc.part || 1) !== partFilter) return;
+      sc.durationSec = dur;
+      count++;
+    });
+    currentAnimation.defaultDuration = dur;
+    await saveAnimationChanges(true);
+    renderAnimationStudio();
+    toast(`Đã đặt thời lượng ${dur} giây cho ${count} cảnh!`, "ok");
+  }
+  if ($("btnCmAnimApplyDuration")) {
+    $("btnCmAnimApplyDuration").addEventListener("click", () => {
+      applyDurationToAllAnimScenes($("cmAnimDuration")?.value || 5);
+    });
+  }
+  document.querySelectorAll("[data-cm-dur-all]").forEach((btn) => {
+    btn.addEventListener("click", () => applyDurationToAllAnimScenes(btn.dataset.cmDurAll));
+  });
 
   // --- Shared App Events & SSE Runtime ---
   window.addEventListener("muse:tab", (ev) => {
     if (ev.detail === "comic") {
       loadAccountAndProxySelectors();
       loadVaultPicker();
+      loadAnimBgmTracks();
       loadComicProjects(currentProjectId);
     }
   });
@@ -3305,7 +5454,15 @@
         currentProof = data.proof || currentProof;
         currentAnimation = data.animation || currentAnimation;
         activeJob = data.activeJob || activeJob;
-        if (currentStep !== 1 && data.comic) currentComic = data.comic;
+        const scriptModeActive = isScriptJobAction(activeJob);
+        if ((currentStep !== 1 || scriptModeActive) && data.comic) {
+          currentComic = data.comic;
+          if (currentStep === 1) {
+            renderPagesEditor();
+            renderStep1ScriptJobBanner();
+          }
+        }
+        notifyComicJobCompletion(activeJob);
         renderEstimateBadge();
         renderJobStatus();
         if (currentStep === 2) renderSheetsGrid();
@@ -3313,7 +5470,7 @@
         if (currentStep === 4) { renderProofList(); renderWebtoonReader(); }
         if (currentStep === 5) renderAnimationStudio();
       }).catch(() => {});
-    } else if (t === "accounts_changed" || t === "proxies_changed" || t === "system_changed") {
+    } else if (t === "accounts_changed" || t === "proxies_changed" || t === "system_changed" || t === "google_accounts_changed") {
       loadAccountAndProxySelectors();
     } else if (t === "characters_changed") {
       loadVaultPicker();

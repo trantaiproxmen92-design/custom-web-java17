@@ -735,6 +735,18 @@ public final class AccountProxyRuntimeService {
         return url;
     }
 
+    public Map<String, String> getCachedRawProxyUrlMap() {
+        Map<String, String> map = new LinkedHashMap<>();
+        for (Map<String, Object> item : loadLocalList(proxiesFile, "proxies")) {
+            String id = LocalJson.getString(item, "id", "");
+            String raw = LocalJson.getString(item, "proxy_url", "").trim();
+            if (!id.isEmpty() && !raw.isEmpty()) {
+                map.put(id, raw);
+            }
+        }
+        return map;
+    }
+
     public boolean equalsEmptySafe(String a, String b) {
         return Objects.equals(a == null ? "" : a, b == null ? "" : b);
     }

@@ -521,6 +521,9 @@
         musicId: $("affSalesMusicSelect").value,
         burnSubtitles: !!$("affSalesBurnSub")?.checked,
         customPrompt: $("affSalesCustomPrompt").value.trim(),
+        videoProvider: $("affVideoProvider")?.value || "muse",
+        googleModel: $("affGoogleModel")?.value || "veo-3.1-fast-generate-preview",
+        fallbackToMuse: $("affFallbackMuse") ? !!$("affFallbackMuse").checked : true,
         autoAZ: true,
         scenes: useReviewedScenes ? plannedSalesScenes : []
       })
@@ -856,7 +859,10 @@
             showCtaOverlay: !!$("affDanceShowCta")?.checked,
             ctaText: $("affDanceCtaText")?.value.trim() || "",
             aspectRatio: "9:16",
-            resolution: "1080p"
+            resolution: "1080p",
+            videoProvider: $("affVideoProvider")?.value || "muse",
+            googleModel: $("affGoogleModel")?.value || "veo-3.1-fast-generate-preview",
+            fallbackToMuse: $("affFallbackMuse") ? !!$("affFallbackMuse").checked : true
           })
         });
         toast(`Đã đẩy ${res.queuedCount} job Nhảy Trend vào Hàng đợi (xoay vòng 12 bối cảnh)!`, "ok");
@@ -1115,7 +1121,10 @@
             kocId: $("affPrmKoc").value,
             aspectRatio: $("affPrmAspect").value,
             durationSec: parseInt($("affPrmDur").value, 10) || 10,
-            resolution: "1080p"
+            resolution: "1080p",
+            videoProvider: $("affVideoProvider")?.value || "muse",
+            googleModel: $("affGoogleModel")?.value || "veo-3.1-fast-generate-preview",
+            fallbackToMuse: $("affFallbackMuse") ? !!$("affFallbackMuse").checked : true
           })
         });
         toast(`Đã đẩy ${res.queuedCount} video prompt vào Hàng đợi đa luồng!`, "ok");
@@ -1290,6 +1299,18 @@
       toast("Đã đổi nhạc nền tức thì (< 2 giây)!", "ok");
     } catch (err) { toast("Lỗi đổi nhạc: " + err.message, "err"); }
   };
+
+  // --- Google Flow / Veo Engine Selector Toggle ---
+  function syncAffVideoProviderUi() {
+    const prov = $("affVideoProvider")?.value || "muse";
+    const isGoogle = prov === "google_flow" || prov === "google_veo";
+    $("affGoogleModelWrap")?.classList.toggle("hidden", !isGoogle);
+    $("affFallbackMuseWrap")?.classList.toggle("hidden", !isGoogle);
+  }
+  if ($("affVideoProvider")) {
+    $("affVideoProvider").addEventListener("change", syncAffVideoProviderUi);
+    syncAffVideoProviderUi();
+  }
 
   // --- Activation Listener ---
   window.addEventListener("muse:tab", (ev) => {

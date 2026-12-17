@@ -28,16 +28,27 @@ public final class ScriptStudioService {
     private final Object scriptsLock = new Object();
 
     public ScriptStudioService(PortalConfig config, HttpClient httpClient, CharacterVaultService characterVault) {
+        this(config, httpClient, characterVault, Paths.get("data"));
+    }
+
+    ScriptStudioService(PortalConfig config, HttpClient httpClient, CharacterVaultService characterVault, Path dataRoot) {
         this.config = config;
         this.httpClient = httpClient;
         this.characterVault = characterVault;
-        this.mergedDir = Paths.get("data", "merged").toAbsolutePath();
-        this.scriptsFile = Paths.get("data", "scripts", "scripts.json").toAbsolutePath();
+        Path root = (dataRoot == null ? Paths.get("data") : dataRoot).toAbsolutePath();
+        this.mergedDir = root.resolve("merged");
+        this.scriptsFile = root.resolve("scripts").resolve("scripts.json");
         try {
             Files.createDirectories(this.mergedDir);
             Files.createDirectories(this.scriptsFile.getParent());
         } catch (IOException ignored) {
         }
+    }
+
+    public static int normalizeSceneDuration(int raw) {
+        if (raw <= 6) return 5;
+        if (raw <= 9) return 8;
+        return 10;
     }
 
     @SuppressWarnings("unchecked")
@@ -46,11 +57,20 @@ public final class ScriptStudioService {
         String genre = LocalJson.getString(req, "genre", "Chính kịch (Đời thường)").trim();
         int episodeCount = Math.max(1, Math.min(getInt(req, "episodeCount", 1), 10));
         String epDuration = LocalJson.getString(req, "episodeDuration", "1p").trim();
-        int scenesPerEp = durationToScenes(epDuration);
+        int sceneDur = req.containsKey("sceneDurationSec")
+                ? normalizeSceneDuration(getInt(req, "sceneDurationSec", 8))
+                : 10;
+        int scenesPerEp = req.containsKey("scenesPerEpisode")
+                ? Math.max(2, Math.min(getInt(req, "scenesPerEpisode", 6), 16))
+                : durationToScenes(epDuration);
         String aspectRatio = LocalJson.getString(req, "aspectRatio", "9:16").trim();
         String message = LocalJson.getString(req, "message", "").trim();
         String customChars = LocalJson.getString(req, "customCharacters", "").trim();
         String consistencyGuide = LocalJson.getString(req, "consistencyGuide", "").trim();
+        String reqSeed = LocalJson.getString(req, "seed", "").trim();
+        String fixedSeed = reqSeed.isEmpty()
+                ? String.valueOf(100000 + java.util.concurrent.ThreadLocalRandom.current().nextInt(900000))
+                : reqSeed;
         boolean autoGenImages = !(req.get("autoGenerateMissingImages") instanceof Boolean b) || b;
 
         List<String> selectedTags = new ArrayList<>();
@@ -75,10 +95,12 @@ public final class ScriptStudioService {
         }
 
         String systemPrompt = """
-                Bạn là Đạo diễn & Biên kịch phim ngắn tiếng Việt chuyên nghiệp.
+                Bạn là Đạo diễn & Biên kịch phim ngắn AI chuyên nghiệp chuẩn liền mạch điện ảnh (4 phần: Khóa DNA + Hành động tiếp nối + Chuyển động máy quay + Ánh sáng & Phong cách).
                 Hãy trả về DUY NHẤT một JSON hợp lệ (không giải thích ngoài JSON) theo đúng schema sau:
                 {
                   "movieTitle": "...",
+                  "lockedDna": "Mô tả khóa cứng ngoại hình, trang phục, đạo cụ chính của các nhân vật chính bằng tiếng Anh ngắn gọn rõ nét để giữ đồng nhất 100%",
+                  "visualAnchor": "Khóa cứng phong cách ống kính, màu sắc, ánh sáng, thời tiết (vd: 35mm cinematic lens, moody golden hour lighting, shallow depth of field)",
                   "characters": [
                     {"name": "...", "tag": "@...", "category": "Nhân vật", "description": "mô tả ngoại hình, trang phục, tính cách chi tiết để giữ đồng nhất", "fromVault": false}
                   ],
@@ -86,15 +108,20 @@ public final class ScriptStudioService {
                     {
                       "episodeNumber": 1,
                       "title": "Tên tập",
-                      "titleCard": "Thẻ tên phim & tên tập ở đầu",
+                      "titleCard": "Tên thẻ tập (chỉ dùng cho metadata/.srt, KHÔNG vẽ chữ lên video)",
                       "hookEnd": "Câu gợi tò mò ở cuối tập",
                       "scenes": [
                         {
                           "sceneNumber": 1,
-                          "timeRange": "00:00-00:10",
-                          "visualPrompt": "Mô tả hình ảnh, góc máy, bối cảnh, ánh sáng, trang phục nhân vật chi tiết bằng tiếng Việt/Anh rõ ràng",
-                          "dialogue": "Lời thoại ngắn đúng nhịp 4-5 chữ/giây (tối đa ~40 chữ cho 10 giây, hoặc rỗng nếu không thoại)",
-                          "subtitle": "Phụ đề tiếng Việt chuẩn dấu hiển thị trên màn hình",
+                          "durationSec": 8,
+                          "timeRange": "00:00-00:08",
+                          "locationKey": "slug_boi_canh",
+                          "chainFromPrev": false,
+                          "transition": "Match Cut",
+                          "cameraFlow": "Slow dolly-in from medium shot to close-up",
+                          "visualPrompt": "Mô tả cực chi tiết hành động, biểu cảm, bối cảnh, trang phục nhân vật tiếp nối mượt từ cảnh trước (TUYỆT ĐỐI KHÔNG yêu cầu vẽ chữ, phụ đề hay title card trên hình)",
+                          "dialogue": "Lời thoại tiếng Việt ngắn tự nhiên đúng nhịp 3-4 chữ/giây (hoặc rỗng nếu cảnh hành động/câm)",
+                          "subtitle": "Phụ đề tiếng Việt chuẩn dấu cho file .srt",
                           "characterTags": ["@tag"]
                         }
                       ]
@@ -106,29 +133,32 @@ public final class ScriptStudioService {
         String styleDirective = resolveGenreStyleDirective(genre);
         String styleLine = styleDirective.isEmpty()
                 ? ""
-                : "\n                - Định hướng visualPrompt chuẩn phong cách 3D/hệ thống bắt buộc cho mọi cảnh & nhân vật:\n                  " + styleDirective;
+                : "\n                - Định hướng visualAnchor & visualPrompt chuẩn phong cách 3D/hệ thống bắt buộc cho mọi cảnh & nhân vật:\n                  " + styleDirective;
+        int maxWords = Math.max(12, sceneDur * 4);
 
         String userPrompt = String.format("""
-                Tạo kịch bản chi tiết cho phim: "%s"
+                Tạo kịch bản chi tiết liền mạch cho phim: "%s"
                 - Thể loại: %s%s
                 - Tỉ lệ khung hình: %s
                 - Số lượng tập: %d tập
-                - Mỗi tập chia đúng %d cảnh × 10 giây (tổng thời lượng %s/tập), có mốc giây chính xác (00:00-00:10, 00:10-00:20...).
+                - Mỗi tập chia đúng %d cảnh × %d giây (tổng ~%d giây/tập).
                 - Thông điệp phim: %s
                 - Danh sách nhân vật có sẵn:
                 %s
                 - Yêu cầu giữ đồng nhất nhân vật: %s
                 - Quy tắc bắt buộc:
-                  1. Nếu danh sách nhân vật trống hoặc thiếu nhân vật phụ để câu chuyện trọn vẹn, hãy tự tạo thêm nhân vật mới với @tag rõ ràng và mô tả ngoại hình/trang phục chi tiết trong mảng "characters".
-                  2. Mỗi cảnh đúng 10 giây, thoại ngắn gọn tự nhiên đúng nhịp 4-5 chữ/giây, phụ đề tiếng Việt chuẩn dấu.
-                  3. Tập có thẻ tên phim/tên tập ở đầu (cảnh 1) và câu gợi tò mò ở cuối (hookEnd).
-                  4. Bối cảnh, nhịp điệu, ánh sáng, phong cách hình ảnh phải đúng thể loại "%s".
+                  1. Nếu danh sách nhân vật trống hoặc thiếu nhân vật phụ, hãy tự tạo thêm với @tag rõ ràng và mô tả ngoại hình/trang phục chi tiết trong "characters".
+                  2. Mỗi cảnh dài đúng %d giây, lời thoại tự nhiên tối đa ~%d chữ, phụ đề tiếng Việt chuẩn dấu trong "subtitle".
+                  3. Đặt "chainFromPrev": true cho mọi cảnh nối tiếp cùng bối cảnh/mạch hành động với cảnh trước (điểm kết thúc cảnh trước = điểm bắt đầu cảnh sau); đặt "chainFromPrev": false cho cảnh 1 hoặc khi cắt sang bối cảnh/thời điểm khác hẳn.
+                  4. Chọn "transition" phù hợp trong 5 giá trị: "Match Cut", "Whip Pan", "Object Wipe", "Push/Pull", "Hard Cut".
+                  5. Trong "visualPrompt" TUYỆT ĐỐI KHÔNG đưa chữ, phụ đề, logo hay thẻ tên phim vào khung hình.
+                  6. Bối cảnh, nhịp điệu, ánh sáng, phong cách hình ảnh phải đúng thể loại "%s".
                 """,
-                movieTitle, genre, styleLine, aspectRatio, episodeCount, scenesPerEp, epDuration,
+                movieTitle, genre, styleLine, aspectRatio, episodeCount, scenesPerEp, sceneDur, scenesPerEp * sceneDur,
                 message.isEmpty() ? "(ấm áp, đời thường, tự nhiên)" : message,
                 charContext.length() == 0 ? "(Chưa chọn nhân vật nào — hãy tự sáng tạo đầy đủ nhân vật phù hợp)" : charContext.toString(),
                 consistencyGuide.isEmpty() ? "Giữ nguyên khuôn mặt, kiểu tóc, trang phục của từng @tag xuyên suốt mọi cảnh" : consistencyGuide,
-                genre
+                sceneDur, maxWords, genre
         );
 
         Map<String, Object> chatBody = new LinkedHashMap<>();
@@ -154,14 +184,151 @@ public final class ScriptStudioService {
         );
         plan.put("characters", mergedChars);
         plan.put("movieTitle", LocalJson.getString(plan, "movieTitle", movieTitle));
+        plan.put("genre", genre);
         plan.put("aspectRatio", aspectRatio);
         plan.put("episodeDuration", epDuration);
+        plan.put("sceneDurationSec", sceneDur);
         plan.put("scenesPerEpisode", scenesPerEp);
+        plan.put("seed", fixedSeed);
+        if (LocalJson.getString(plan, "lockedDna", "").trim().isEmpty()) {
+            plan.put("lockedDna", consistencyGuide);
+        }
+        if (LocalJson.getString(plan, "visualAnchor", "").trim().isEmpty() && !styleDirective.isEmpty()) {
+            plan.put("visualAnchor", styleDirective);
+        }
+        normalizePlanEpisodes(plan, sceneDur);
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("ok", true);
         res.put("plan", plan);
         return res;
+    }
+
+    @SuppressWarnings("unchecked")
+    public static void normalizePlanEpisodes(Map<String, Object> plan, int defaultSceneDur) {
+        if (plan == null || !(plan.get("episodes") instanceof List<?> rawEps)) return;
+        int fallbackDur = normalizeSceneDuration(defaultSceneDur);
+        for (int ei = 0; ei < rawEps.size(); ei++) {
+            if (!(rawEps.get(ei) instanceof Map<?, ?> rawEp)) continue;
+            Map<String, Object> ep = (Map<String, Object>) rawEp;
+            if (!(ep.get("scenes") instanceof List<?> rawScenes)) continue;
+            int cursor = 0;
+            String prevLoc = "";
+            for (int si = 0; si < rawScenes.size(); si++) {
+                if (!(rawScenes.get(si) instanceof Map<?, ?> rawSc)) continue;
+                Map<String, Object> sc = (Map<String, Object>) rawSc;
+                int dur = sc.containsKey("durationSec")
+                        ? normalizeSceneDuration(getInt(sc, "durationSec", fallbackDur))
+                        : fallbackDur;
+                sc.put("sceneNumber", si + 1);
+                sc.put("durationSec", dur);
+                sc.put("timeRange", formatMmSs(cursor) + "-" + formatMmSs(cursor + dur));
+                cursor += dur;
+
+                String loc = LocalJson.getString(sc, "locationKey", "").trim().toLowerCase(java.util.Locale.ROOT);
+                boolean chain;
+                if (si == 0) {
+                    chain = false;
+                } else if (sc.get("chainFromPrev") instanceof Boolean b) {
+                    chain = b;
+                } else {
+                    chain = !loc.isEmpty() && loc.equals(prevLoc);
+                }
+                sc.put("chainFromPrev", chain);
+                prevLoc = loc;
+
+                String tr = LocalJson.getString(sc, "transition", "").trim();
+                if (tr.isEmpty()) {
+                    sc.put("transition", chain ? "Match Cut" : "Hard Cut");
+                }
+                if (LocalJson.getString(sc, "cameraFlow", "").trim().isEmpty()) {
+                    sc.put("cameraFlow", si == 0 ? "Establishing medium shot with gentle push-in" : "Smooth medium tracking shot");
+                }
+            }
+        }
+    }
+
+    private static String formatMmSs(int sec) {
+        int s = Math.max(0, sec);
+        return String.format("%02d:%02d", s / 60, s % 60);
+    }
+
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> rewriteScene(Map<String, Object> req, String apiKey) throws Exception {
+        String movieTitle = LocalJson.getString(req, "movieTitle", "Phim ngắn").trim();
+        String genre = LocalJson.getString(req, "genre", "Chính kịch (Đời thường)").trim();
+        String lockedDna = LocalJson.getString(req, "lockedDna", "").trim();
+        String visualAnchor = LocalJson.getString(req, "visualAnchor", "").trim();
+        String note = LocalJson.getString(req, "note", "").trim();
+        int sceneNumber = getInt(req, "sceneNumber", 1);
+        int dur = normalizeSceneDuration(getInt(req, "durationSec", 8));
+        Map<String, Object> cur = req.get("currentScene") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        Map<String, Object> prev = req.get("prevScene") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        Map<String, Object> next = req.get("nextScene") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+
+        String sys = """
+                Bạn là Đạo diễn chỉnh sửa 1 cảnh quay đơn lẻ trong phim ngắn AI.
+                Trả về DUY NHẤT 1 JSON hợp lệ (không giải thích thừa):
+                {
+                  "visualPrompt": "...",
+                  "cameraFlow": "...",
+                  "transition": "Match Cut|Whip Pan|Object Wipe|Push/Pull|Hard Cut",
+                  "chainFromPrev": true,
+                  "locationKey": "...",
+                  "dialogue": "...",
+                  "subtitle": "...",
+                  "characterTags": ["@tag"]
+                }
+                Tuyệt đối KHÔNG đưa chữ, phụ đề hay title card vào visualPrompt.
+                """;
+        String usr = String.format("""
+                Viết lại Cảnh %d (%d giây) của phim "%s" (thể loại: %s).
+                - Locked DNA: %s
+                - Visual Anchor: %s
+                - Cảnh trước: %s
+                - Cảnh hiện tại cần sửa: %s
+                - Cảnh sau: %s
+                - Yêu cầu chỉnh sửa của người dùng: %s
+                """,
+                sceneNumber, dur, movieTitle, genre,
+                lockedDna.isEmpty() ? "(giữ nhất quán)" : lockedDna,
+                visualAnchor.isEmpty() ? "(giữ nhất quán)" : visualAnchor,
+                prev.isEmpty() ? "(đây là cảnh đầu)" : LocalJson.stringify(prev),
+                LocalJson.stringify(cur),
+                next.isEmpty() ? "(đây là cảnh cuối)" : LocalJson.stringify(next),
+                note.isEmpty() ? "Làm hình ảnh điện ảnh hơn, hành động tiếp nối mượt hơn và thoại tự nhiên hơn" : note
+        );
+        Map<String, Object> chatBody = new LinkedHashMap<>();
+        chatBody.put("model", "muse-spark");
+        chatBody.put("stream", false);
+        chatBody.put("temperature", 0.75);
+        chatBody.put("messages", List.of(
+                Map.of("role", "system", "content", sys),
+                Map.of("role", "user", "content", usr)
+        ));
+        String raw = callMuseChat(chatBody, apiKey);
+        Map<String, Object> rewritten = parseJsonFromAssistant(raw);
+        if (sceneNumber <= 1) {
+            rewritten.put("chainFromPrev", false);
+        }
+        rewritten.put("durationSec", dur);
+        return Map.of("ok", true, "scene", rewritten);
+    }
+
+    public Map<String, Object> regenerateCharacterImage(Map<String, Object> req, String apiKey) throws Exception {
+        String name = LocalJson.getString(req, "name", "Nhân vật").trim();
+        String desc = LocalJson.getString(req, "description", "").trim();
+        String genre = LocalJson.getString(req, "genre", "").trim();
+        String aspect = LocalJson.getString(req, "aspectRatio", "1:1").trim();
+        String styleDirective = resolveGenreStyleDirective(genre);
+        String prefix = !styleDirective.isEmpty() ? ("Style: " + styleDirective + "\n") : "";
+        String prompt = prefix + "Character reference portrait sheet, clean cinematic lighting, clear face and outfit, no text, no watermark: "
+                + name + ". " + desc;
+        String url = callMuseImage(prompt, aspect, apiKey);
+        if (url.isEmpty()) {
+            throw new IllegalStateException("Muse AI chưa tạo được ảnh nhân vật. Vui lòng thử lại.");
+        }
+        return Map.of("ok", true, "imageUrl", url);
     }
 
     private static String resolveGenreStyleDirective(String genre) {
@@ -242,42 +409,74 @@ public final class ScriptStudioService {
         return new ArrayList<>(byTag.values());
     }
 
+    private static String transitionDirective(String transition) {
+        if (transition == null) return "";
+        String t = transition.trim().toLowerCase(java.util.Locale.ROOT);
+        if (t.contains("match")) return "Continuing the motion, seamless action match, immediately following the previous shot.";
+        if (t.contains("whip")) return "Whip pan from the left with motion blur settling smoothly onto the subject.";
+        if (t.contains("wipe") || t.contains("object")) return "A foreground object passes close across the lens revealing this scene seamlessly.";
+        if (t.contains("push") || t.contains("pull")) return "Pulling back smoothly from the close-up focal point of the previous shot to reveal the action.";
+        return "";
+    }
+
     public String buildSceneVideoPrompt(Map<String, Object> req) {
-        String movieTitle = LocalJson.getString(req, "movieTitle", "");
-        String episodeTitle = LocalJson.getString(req, "episodeTitle", "");
-        String titleCard = LocalJson.getString(req, "titleCard", "");
-        String hookEnd = LocalJson.getString(req, "hookEnd", "");
+        String movieTitle = LocalJson.getString(req, "movieTitle", "").trim();
+        String episodeTitle = LocalJson.getString(req, "episodeTitle", "").trim();
+        String genre = LocalJson.getString(req, "genre", "").trim();
         int sceneNumber = getInt(req, "sceneNumber", 1);
         int totalScenes = getInt(req, "totalScenes", 6);
-        String timeRange = LocalJson.getString(req, "timeRange", "00:00-00:10");
-        String visualPrompt = LocalJson.getString(req, "visualPrompt", "");
-        String dialogue = LocalJson.getString(req, "dialogue", "");
-        String subtitle = LocalJson.getString(req, "subtitle", "");
-        String consistencyGuide = LocalJson.getString(req, "consistencyGuide", "");
+        int durationSec = normalizeSceneDuration(getInt(req, "durationSec", getInt(req, "duration", 10)));
+        String visualPrompt = LocalJson.getString(req, "visualPrompt", "").trim();
+        String cameraFlow = LocalJson.getString(req, "cameraFlow", "").trim();
+        String transition = LocalJson.getString(req, "transition", "").trim();
+        boolean chainFromPrev = Boolean.TRUE.equals(req.get("chainFromPrev"))
+                || !LocalJson.getString(req, "startFrame", "").trim().isEmpty();
+        String dialogue = LocalJson.getString(req, "dialogue", "").trim();
+        String consistencyGuide = LocalJson.getString(req, "consistencyGuide", "").trim();
+        String lockedDna = LocalJson.getString(req, "lockedDna", "").trim();
+        String visualAnchor = LocalJson.getString(req, "visualAnchor", "").trim();
+        String seed = LocalJson.getString(req, "seed", "").trim();
+        boolean allowOnScreenText = Boolean.TRUE.equals(req.get("allowOnScreenText"));
 
         StringBuilder sb = new StringBuilder();
-        sb.append("Cảnh ").append(sceneNumber).append("/").append(totalScenes)
-                .append(" (").append(timeRange).append(") - Phim: ").append(movieTitle);
-        if (!episodeTitle.isEmpty()) sb.append(" - ").append(episodeTitle);
-        sb.append(".\n");
-
-        if (sceneNumber == 1 && !titleCard.isEmpty()) {
-            sb.append("[Thẻ tên phim/tên tập ở đầu]: \"").append(titleCard).append("\"\n");
+        if (chainFromPrev) {
+            sb.append("[CONTINUITY START FRAME]: Reference #1 is the exact last frame of the preceding scene. ")
+              .append("Begin at frame 0 seamlessly from its exact pose, wardrobe, camera position and lighting — zero cut or reset.\n");
         }
-        if (!consistencyGuide.isEmpty()) {
-            sb.append("[Giữ đồng nhất nhân vật]: ").append(consistencyGuide).append("\n");
+        String dnaText = !lockedDna.isEmpty() ? lockedDna : consistencyGuide;
+        if (!dnaText.isEmpty()) {
+            sb.append("[LOCKED CHARACTER & SETTING DNA]: ").append(dnaText).append("\n");
         }
-        sb.append("[Hình ảnh & hành động]: ").append(visualPrompt).append("\n");
+        sb.append("[ACTION & SCENE ").append(sceneNumber).append("/").append(totalScenes)
+          .append(" (").append(durationSec).append("s)]: ");
+        String trDir = chainFromPrev ? transitionDirective(transition) : "";
+        if (!trDir.isEmpty()) {
+            sb.append(trDir).append(" ");
+        }
+        sb.append(visualPrompt).append("\n");
+        if (!cameraFlow.isEmpty()) {
+            sb.append("[CAMERA FLOW]: ").append(cameraFlow).append("\n");
+        }
+        String styleDir = resolveGenreStyleDirective(genre);
+        String anchorCombined = !visualAnchor.isEmpty() ? visualAnchor : styleDir;
+        if (!anchorCombined.isEmpty()) {
+            sb.append("[VISUAL ANCHOR & LIGHTING]: ").append(anchorCombined).append("\n");
+        }
         if (!dialogue.isEmpty()) {
-            sb.append("[Thoại tiếng Việt đúng nhịp 4-5 chữ/giây]: \"").append(dialogue).append("\"\n");
+            sb.append("[SPOKEN VIETNAMESE DIALOGUE — natural voice & lip-sync ONLY, do NOT display captions]: \"")
+              .append(dialogue).append("\"\n");
         }
-        if (!subtitle.isEmpty()) {
-            sb.append("[Phụ đề tiếng Việt chuẩn dấu]: \"").append(subtitle).append("\"\n");
+        if (!allowOnScreenText) {
+            sb.append("[STRICT CLEAN FRAME]: Absolutely NO on-screen text, NO subtitles, NO captions, NO title cards, NO logos, NO watermarks, NO comic borders.\n");
+        } else if (sceneNumber == 1 && !movieTitle.isEmpty()) {
+            sb.append("[Title context]: ").append(movieTitle)
+              .append(episodeTitle.isEmpty() ? "" : (" - " + episodeTitle)).append("\n");
         }
-        if (sceneNumber == totalScenes && !hookEnd.isEmpty()) {
-            sb.append("[Câu gợi tò mò ở cuối]: \"").append(hookEnd).append("\"\n");
+        if (!seed.isEmpty()) {
+            sb.append("[FIXED SEED IDENTIFIER: #").append(seed)
+              .append(" — keep identical faces, costumes, textures and light direction]");
         }
-        return sb.toString();
+        return sb.toString().trim();
     }
 
     public String generateSrt(Map<String, Object> episode) {
@@ -286,15 +485,21 @@ public final class ScriptStudioService {
             return "";
         }
         int idx = 1;
+        int cursorSec = 0;
         for (int i = 0; i < scenes.size(); i++) {
             if (!(scenes.get(i) instanceof Map<?, ?> raw)) continue;
             @SuppressWarnings("unchecked")
             Map<String, Object> sc = (Map<String, Object>) raw;
+            int dur = sc.containsKey("durationSec")
+                    ? normalizeSceneDuration(getInt(sc, "durationSec", 10))
+                    : 10;
+            int startSec = cursorSec;
+            int endSec = cursorSec + dur;
+            cursorSec = endSec;
+
             String text = LocalJson.getString(sc, "subtitle", "").trim();
             if (text.isEmpty()) text = LocalJson.getString(sc, "dialogue", "").trim();
             if (text.isEmpty()) continue;
-            int startSec = i * 10;
-            int endSec = (i + 1) * 10;
             srt.append(idx++).append("\n")
                     .append(formatSrtTime(startSec)).append(" --> ").append(formatSrtTime(endSec)).append("\n")
                     .append(text).append("\n\n");
@@ -303,6 +508,15 @@ public final class ScriptStudioService {
     }
 
     public Map<String, Object> mergeScenesFfmpeg(List<String> mediaUrls, String title) throws Exception {
+        return mergeScenesFfmpeg(mediaUrls, title, 0.0, "", false);
+    }
+
+    public Map<String, Object> mergeScenesFfmpeg(
+            List<String> mediaUrls,
+            String title,
+            double trimJoinSec,
+            String srtContent,
+            boolean burnSubtitles) throws Exception {
         if (mediaUrls == null || mediaUrls.isEmpty()) {
             throw new IllegalArgumentException("Chưa có video cảnh nào để ghép.");
         }
@@ -318,18 +532,35 @@ public final class ScriptStudioService {
         Path jobDir = Files.createTempDirectory(mergedDir, "job_");
         List<Path> localFiles = new ArrayList<>();
         StringBuilder concatList = new StringBuilder();
+        double safeTrim = Math.max(0.0, Math.min(trimJoinSec, 0.35));
 
         for (int i = 0; i < mediaUrls.size(); i++) {
             String u = mediaUrls.get(i).trim();
             if (u.isEmpty()) continue;
-            String fullUrl = u.startsWith("http") ? u : (config.getPythonBaseUrl() + (u.startsWith("/v1/") ? u : "/v1" + u));
-            HttpRequest dlReq = HttpRequest.newBuilder().uri(URI.create(fullUrl)).timeout(Duration.ofSeconds(60)).GET().build();
-            HttpResponse<byte[]> dlResp = httpClient.send(dlReq, HttpResponse.BodyHandlers.ofByteArray());
-            if (dlResp.statusCode() == 200 && dlResp.body().length > 0) {
-                Path part = jobDir.resolve("part_" + i + ".mp4");
-                Files.write(part, dlResp.body());
-                localFiles.add(part);
-                concatList.append("file '").append(part.toString().replace("'", "'\\''")).append("'\n");
+            byte[] bytes = resolveVideoBytes(u);
+            if (bytes != null && bytes.length > 0) {
+                Path rawPart = jobDir.resolve("part_" + i + ".mp4");
+                Files.write(rawPart, bytes);
+                Path finalPart = rawPart;
+                if (safeTrim > 0.001 && !localFiles.isEmpty()) {
+                    Path trimmed = jobDir.resolve("part_" + i + "_trim.mp4");
+                    ProcessBuilder tb = new ProcessBuilder(
+                            ffmpegExe, "-y",
+                            "-ss", String.format(java.util.Locale.ROOT, "%.2f", safeTrim),
+                            "-i", rawPart.toString(),
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                            "-c:a", "aac", "-ar", "44100", "-ac", "2",
+                            trimmed.toString()
+                    );
+                    tb.redirectErrorStream(true);
+                    Process tp = tb.start();
+                    tp.getInputStream().readAllBytes();
+                    if (tp.waitFor() == 0 && Files.isRegularFile(trimmed) && Files.size(trimmed) > 0) {
+                        finalPart = trimmed;
+                    }
+                }
+                localFiles.add(finalPart);
+                concatList.append("file '").append(finalPart.toString().replace("'", "'\\''")).append("'\n");
             }
         }
         if (localFiles.isEmpty()) {
@@ -343,38 +574,122 @@ public final class ScriptStudioService {
         String outName = safeName + "_" + System.currentTimeMillis() + ".mp4";
         Path outFile = mergedDir.resolve(outName);
 
-        ProcessBuilder pb = new ProcessBuilder(
-                ffmpegExe, "-y", "-f", "concat", "-safe", "0",
-                "-i", listFile.toString(), "-c", "copy", outFile.toString()
-        );
-        pb.redirectErrorStream(true);
-        Process p = pb.start();
-        String log = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        int code = p.waitFor();
-        if (code != 0 || !Files.isRegularFile(outFile)) {
-            // Fallback re-encode neu cac canh khac codec/stream
-            ProcessBuilder pb2 = new ProcessBuilder(
+        boolean wantSubBurn = burnSubtitles && srtContent != null && !srtContent.isBlank();
+        boolean subtitlesBurned = false;
+        String subWarning = "";
+
+        if (wantSubBurn) {
+            Path subFile = jobDir.resolve("subs.srt");
+            Files.writeString(subFile, srtContent, StandardCharsets.UTF_8);
+            String escapedSub = escapeFfmpegSubtitlePath(subFile);
+            String vf = "subtitles='" + escapedSub + "':charenc=UTF-8:force_style='FontName=Arial,FontSize=16,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV=26'";
+            ProcessBuilder subPb = new ProcessBuilder(
                     ffmpegExe, "-y", "-f", "concat", "-safe", "0",
                     "-i", listFile.toString(),
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                    "-c:a", "aac", outFile.toString()
+                    "-vf", vf,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                    "-c:a", "aac", "-movflags", "+faststart",
+                    outFile.toString()
             );
-            pb2.redirectErrorStream(true);
-            Process p2 = pb2.start();
-            log = new String(p2.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            code = p2.waitFor();
-        }
-        if (code != 0 || !Files.isRegularFile(outFile)) {
-            throw new IllegalStateException("ffmpeg ghép video thất bại: " + log);
+            subPb.redirectErrorStream(true);
+            Process sp = subPb.start();
+            String subLog = new String(sp.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            int subCode = sp.waitFor();
+            if (subCode == 0 && Files.isRegularFile(outFile) && Files.size(outFile) > 0) {
+                subtitlesBurned = true;
+            } else {
+                subWarning = "Không gắn được phụ đề cứng (fallback ghép MP4 thường): "
+                        + subLog.substring(Math.max(0, subLog.length() - 180)).trim();
+            }
         }
 
-        return Map.of(
-                "ok", true,
-                "ffmpegAvailable", true,
-                "url", "/merged/" + outName,
-                "filename", outName,
-                "message", "Đã ghép thành công " + localFiles.size() + " cảnh thành 1 tập hoàn chỉnh!"
-        );
+        if (!subtitlesBurned) {
+            int code = -1;
+            String log = "";
+            if (safeTrim <= 0.001) {
+                ProcessBuilder pb = new ProcessBuilder(
+                        ffmpegExe, "-y", "-f", "concat", "-safe", "0",
+                        "-i", listFile.toString(), "-c", "copy", "-movflags", "+faststart", outFile.toString()
+                );
+                pb.redirectErrorStream(true);
+                Process p = pb.start();
+                log = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                code = p.waitFor();
+            }
+            if (code != 0 || !Files.isRegularFile(outFile) || Files.size(outFile) == 0) {
+                ProcessBuilder pb2 = new ProcessBuilder(
+                        ffmpegExe, "-y", "-f", "concat", "-safe", "0",
+                        "-i", listFile.toString(),
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+                        "-c:a", "aac", "-movflags", "+faststart", outFile.toString()
+                );
+                pb2.redirectErrorStream(true);
+                Process p2 = pb2.start();
+                log = new String(p2.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                code = p2.waitFor();
+            }
+            if (code != 0 || !Files.isRegularFile(outFile)) {
+                throw new IllegalStateException("ffmpeg ghép video thất bại: " + log);
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("ffmpegAvailable", true);
+        out.put("url", "/merged/" + outName);
+        out.put("filename", outName);
+        out.put("subtitlesBurned", subtitlesBurned);
+        if (!subWarning.isEmpty()) out.put("warning", subWarning);
+        out.put("message", "Đã ghép thành công " + localFiles.size() + " cảnh"
+                + (subtitlesBurned ? " (đã gắn phụ đề cứng .srt)" : "") + " thành 1 tập hoàn chỉnh!");
+        return out;
+    }
+
+    public static String escapeFfmpegSubtitlePath(Path p) {
+        String s = p.toAbsolutePath().toString().replace("\\", "/");
+        return s.replace(":", "\\:").replace("'", "\\'");
+    }
+
+    public Path getMergedDir() {
+        return mergedDir;
+    }
+
+    public byte[] resolveVideoBytes(String source) throws IOException, InterruptedException {
+        if (source == null) return null;
+        String u = source.trim();
+        if (u.isEmpty()) return null;
+        if (u.startsWith("data:")) {
+            int comma = u.indexOf(',');
+            if (comma > 0) {
+                return java.util.Base64.getDecoder().decode(u.substring(comma + 1).replaceAll("\\s+", ""));
+            }
+            return null;
+        }
+        if (u.startsWith("/merged/")) {
+            return readMergedBytes(u.substring("/merged/".length()));
+        }
+        if (u.startsWith("/google-media/")) {
+            String fn = u.substring("/google-media/".length());
+            int q = fn.indexOf('?');
+            if (q >= 0) fn = fn.substring(0, q);
+            if (!fn.contains("..") && !fn.contains("/") && !fn.contains("\\")) {
+                Path gmDir = Paths.get("data", "google-media").toAbsolutePath();
+                Path p = gmDir.resolve(fn).normalize();
+                if (p.startsWith(gmDir) && Files.isRegularFile(p)) {
+                    return Files.readAllBytes(p);
+                }
+            }
+            return null;
+        }
+        String fullUrl = u.startsWith("http")
+                ? u
+                : (config.getPythonBaseUrl() + (u.startsWith("/v1/") ? u : (u.startsWith("/") ? "/v1" + u : "/v1/" + u)));
+        HttpRequest dlReq = HttpRequest.newBuilder().uri(URI.create(fullUrl)).timeout(Duration.ofSeconds(60)).GET().build();
+        HttpResponse<byte[]> dlResp = httpClient.send(dlReq, HttpResponse.BodyHandlers.ofByteArray());
+        if (dlResp.statusCode() == 200 && dlResp.body().length > 0) {
+            return dlResp.body();
+        }
+        return null;
     }
 
     public byte[] readMergedBytes(String filename) throws IOException {

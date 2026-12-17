@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -13,9 +14,32 @@ from typing import Any, Callable, Iterator
 
 from config import Config
 from db import Database, parse_supported_models
-from muse_wss import MuseAuthError, MuseWSSError, MuseWSSClient
+from muse_wss import MuseAuthError, MuseWSSError, MuseWSSClient, format_exc_message, mask_proxy_url
+from services.proxy_shield_bridge import build_shield_audit, check_cookie_video_shield
 
 logger = logging.getLogger(__name__)
+
+
+def _format_transport_error(exc: BaseException, proxy_url: str = "") -> str:
+    msg = format_exc_message(exc)
+    masked = mask_proxy_url(proxy_url)
+    if masked and "via " not in msg and masked not in msg:
+        return f"{msg} [via {masked}]"
+    return msg
+
+
+def _chat_stream_timeout(items: list[dict[str, Any]], has_proxy: bool, remaining: float | None = None) -> float:
+    total_chars = 0
+    for it in items or []:
+        if isinstance(it, dict):
+            total_chars += len(it.get("data_base64") or it.get("text") or "")
+    payload_mb = total_chars / (1024.0 * 1024.0)
+    base = 75.0 if has_proxy else 60.0
+    per_mb = 18.0 if has_proxy else 6.0
+    t = max(60.0, min(210.0, base + payload_mb * per_mb))
+    if remaining is not None:
+        return max(5.0, min(t, float(remaining)))
+    return t
 
 _EXPECT_KIND_TO_CAPABILITY: dict[str, str] = {
     "chat": "chat",
@@ -55,6 +79,269 @@ class NoCandidateAccountError(MuseWSSError):
 
 class AccountResettingError(MuseWSSError):
     """Raised when an account is reserved for reset before a request can start."""
+
+
+class ProxyShieldBlockedError(MuseWSSError):
+    """Raised when 6-layer Proxy Shield (Kill-Switch or Gatekeeper) blocks an unsafe cookie video request."""
+
+
+class MuseNoMediaError(MuseWSSError):
+    """Raised when Muse finishes without producing the requested media resource."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        assistant_reply: str = "",
+        retryable: bool = False,
+        session_done: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.assistant_reply = assistant_reply
+        self.retryable = retryable
+        self.session_done = session_done
+
+
+class MuseMediaPendingError(MuseWSSError):
+    """Raised when Muse acknowledged a background video render (e.g. 'Đang tạo video...') that is still in flight."""
+
+
+_SANDBOX_MEDIA_RE = re.compile(
+    r"sandbox://([^\s)\]'\"<>]+\.(?:mp4|webm|mov|png|jpg|jpeg|webp|mp3|wav|ogg|m4a))",
+    re.IGNORECASE,
+)
+_MEDIA_RAW_URL_RE = re.compile(
+    r"/media/raw/([^\s)\]'\"<>]+)",
+    re.IGNORECASE,
+)
+
+_HARD_NO_MEDIA_ERROR_TOKENS = (
+    "failed on the service side",
+    "country or region",
+    "isn't available",
+    "is not available",
+    "not available",
+    "unavailable",
+    "couldn't create",
+    "couldn't generate",
+    "could not generate",
+    "cannot generate",
+    "can't generate",
+    "unable to generate",
+    "unable to create",
+    "policy",
+    "rejected",
+    "not allowed",
+    "prohibited",
+    "copyright",
+    "quota",
+    "limit reached",
+    "insufficient credit",
+    "khả dụng",
+    "không thể tạo",
+    "thất bại",
+    "từ chối",
+    "lỗi khi tạo",
+    "vi phạm",
+)
+
+_IN_PROGRESS_ACK_TOKENS = (
+    "đang tạo",
+    "đang dựng",
+    "đang xử lý",
+    "đang render",
+    "mình dựng ngay",
+    "mình tạo ngay",
+    "generating your",
+    "creating your",
+    "working on your",
+    "rendering your",
+    "kick off",
+    "please wait",
+    "chờ một chút",
+    "đợi một chút",
+)
+
+_DELIVERY_ANNOUNCEMENT_TOKENS = (
+    "đây ",
+    "đây,",
+    "here's",
+    "here’s",
+    "here is",
+    "1280×720",
+    "1280x720",
+    "720×1280",
+    "720x1280",
+    "1920×1080",
+    "1080×1920",
+    "có âm thanh",
+    "with audio",
+    "video đã xong",
+    "video mới",
+)
+
+
+def _clean_sandbox_media_path(raw_path: str) -> str:
+    p = (raw_path or "").strip()
+    if not p:
+        return ""
+    if p.startswith("sandbox://"):
+        p = p[len("sandbox://"):]
+    elif "://" in p:
+        m = _MEDIA_RAW_URL_RE.search(p)
+        if m:
+            p = m.group(1)
+    return p.lstrip("/")
+
+
+def _extract_media_candidates_from_event(
+    ev: dict[str, Any],
+    expect_kind: str,
+) -> list[tuple[str, str, str]]:
+    """Return list of (kind_or_key, clean_path, mime_type) from a Muse event (history or live stream)."""
+    found: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+
+    def _add(k: str, raw_p: str, m: str = "") -> None:
+        cp = _clean_sandbox_media_path(raw_p)
+        if cp and cp not in seen:
+            seen.add(cp)
+            found.append((k, cp, m))
+
+    for res in _iter_media_items(ev.get("resources")):
+        if isinstance(res, str):
+            _add("", res, "")
+        elif isinstance(res, dict):
+            kind = str(res.get("kind") or "")
+            meta = _as_dict(res.get("metadata"))
+            m = str(res.get("mime_type") or meta.get("mime_type") or "")
+            p = str(meta.get("path") or res.get("uri") or res.get("path") or "")
+            if not p:
+                variants = _as_dict(meta.get("variants")) or _as_dict(res.get("variants"))
+                p = str(variants.get("original") or "")
+            _add(kind, p, m)
+
+    payload = _as_dict(ev.get("payload"))
+    containers = [
+        _as_dict(payload.get("data")),
+        payload,
+        _as_dict(ev.get("data")),
+    ]
+    if expect_kind == "audio":
+        keys_to_check = ("audios", "audio", "files", "media", "images", "videos")
+    elif expect_kind == "image":
+        keys_to_check = ("images", "image", "files", "media", "videos")
+    else:
+        keys_to_check = ("videos", "video", "files", "media", "images")
+
+    for box in containers:
+        if not box:
+            continue
+        for key in keys_to_check:
+            for item in _iter_media_items(box.get(key)):
+                if isinstance(item, str):
+                    _add(key, item, "")
+                elif isinstance(item, dict):
+                    m = str(item.get("mime") or item.get("mime_type") or "")
+                    p = str(item.get("path") or item.get("uri") or "")
+                    if not p:
+                        variants = _as_dict(item.get("variants"))
+                        p = str(variants.get("original") or "")
+                    _add(key, p, m)
+
+    # Fallback: extract sandbox://...media links embedded in fallback_text / display_text / content
+    text_blobs = [
+        payload.get("fallback_text"),
+        _as_dict(payload.get("data")).get("fallback_text"),
+        ev.get("fallback_text"),
+        ev.get("display_text"),
+        payload.get("content"),
+    ]
+    for blob in text_blobs:
+        if isinstance(blob, str) and "sandbox://" in blob:
+            for m_obj in _SANDBOX_MEDIA_RE.finditer(blob):
+                p_rel = m_obj.group(1)
+                low_p = p_rel.lower()
+                k = "video" if low_p.endswith((".mp4", ".webm", ".mov")) else (
+                    "audio" if low_p.endswith((".mp3", ".wav", ".ogg", ".m4a")) else "image"
+                )
+                _add(k, p_rel, "")
+
+    return found
+
+
+def _classify_assistant_reply_from_events(events: list[dict[str, Any]]) -> tuple[str, str]:
+    """Return (latest_assistant_text, state) where state is 'error' | 'in_progress' | 'delivery' | 'unknown'."""
+    latest_text = ""
+    for ev in reversed(events):
+        if not isinstance(ev, dict):
+            continue
+        payload = _as_dict(ev.get("payload"))
+        role = ev.get("role") or payload.get("role")
+        ev_name = ev.get("event_name") or ""
+        if role != "assistant" or ev_name != "message.assistant":
+            continue
+        txt = str(ev.get("display_text") or payload.get("display_text") or payload.get("content") or "").strip()
+        if not txt:
+            continue
+        if not latest_text:
+            latest_text = txt
+        meta = _as_dict(ev.get("metadata")) or _as_dict(payload.get("metadata"))
+        msg_kind = str(meta.get("message_kind") or "").lower()
+        recipient = str(meta.get("recipient") or "").lower()
+        is_commentary = msg_kind == "commentary" or recipient == "commentary"
+        if is_commentary:
+            continue
+        low = txt.lower()
+        if any(tok in low for tok in _HARD_NO_MEDIA_ERROR_TOKENS):
+            return txt, "error"
+        if any(tok in low for tok in _IN_PROGRESS_ACK_TOKENS):
+            return txt, "in_progress"
+        if any(tok in low for tok in _DELIVERY_ANNOUNCEMENT_TOKENS):
+            return txt, "delivery"
+        ev_status = str(ev.get("status") or payload.get("status") or "").lower()
+        if ev_status == "completed" and msg_kind == "message":
+            return txt, "unknown"
+    return latest_text, "unknown"
+
+
+def _extract_assistant_reply_from_events(events: list[dict[str, Any]]) -> tuple[str, bool]:
+    """Return (latest_assistant_text, is_terminal_reply) from chat_events."""
+    txt, state = _classify_assistant_reply_from_events(events)
+    return txt, (state == "error")
+
+
+def _is_retryable_generation_failure(assistant_txt: str) -> bool:
+    """True when Muse explicitly reports a transient service-side failure."""
+    low = (assistant_txt or "").lower()
+    if not low:
+        return False
+    non_retryable = (
+        "country or region",
+        "quốc gia",
+        "khu vực",
+        "quota",
+        "limit reached",
+        "policy",
+        "not allowed",
+        "prohibited",
+        "copyright",
+    )
+    if any(tok in low for tok in non_retryable):
+        return False
+    retryable_tokens = (
+        "failed on the service side",
+        "send the brief again",
+        "please send it again",
+        "please retry",
+        "try again",
+        "temporarily unavailable",
+        "service error",
+        "internal error",
+        "tạm thời",
+        "thử lại",
+    )
+    return any(tok in low for tok in retryable_tokens)
 
 
 def is_quota_exhausted(quota_raw: str | dict[str, Any] | None) -> bool:
@@ -232,6 +519,7 @@ class WSSPool:
         lock_key: str,
         *,
         use_proxy: bool,
+        expect_kind: str = "",
     ) -> MuseWSSClient:
         acc = self.db.get_account(account_id)
         if not acc:
@@ -243,16 +531,29 @@ class WSSPool:
 
         lock = self._get_acc_lock(lock_key)
         with lock:
+            proxy = (acc.get("effective_proxy_url") or "") if use_proxy else ""
+            if use_proxy and expect_kind == "video":
+                ok_shield, shield_err = check_cookie_video_shield(proxy, expect_kind)
+                if not ok_shield:
+                    raise ProxyShieldBlockedError(shield_err)
             with self._lock:
                 client = pool_map.get(account_id)
             if client and client.is_connected:
-                return client
+                if getattr(client, "proxy_url", "") == proxy:
+                    return client
+                try:
+                    client.close()
+                except Exception:
+                    pass
+                with self._lock:
+                    if pool_map.get(account_id) is client:
+                        pool_map.pop(account_id, None)
 
             cookies = json.loads(acc["cookies_json"])
-            proxy = (acc.get("effective_proxy_url") or "") if use_proxy else ""
+            connect_timeout = 35.0 if proxy else 25.0
             client = MuseWSSClient(cookies=cookies, proxy_url=proxy)
             try:
-                client.connect(timeout=25.0)
+                client.connect(timeout=connect_timeout)
             except MuseAuthError:
                 if not self._try_reauth(account_id):
                     raise
@@ -265,14 +566,21 @@ class WSSPool:
                     raise MuseWSSError(f"Account {account_id} is currently resetting")
                 cookies = json.loads(acc["cookies_json"])
                 proxy = (acc.get("effective_proxy_url") or "") if use_proxy else ""
+                if use_proxy and expect_kind == "video":
+                    ok_shield, shield_err = check_cookie_video_shield(proxy, expect_kind)
+                    if not ok_shield:
+                        raise ProxyShieldBlockedError(shield_err)
+                connect_timeout = 35.0 if proxy else 25.0
                 client = MuseWSSClient(cookies=cookies, proxy_url=proxy)
-                client.connect(timeout=25.0)
+                client.connect(timeout=connect_timeout)
             with self._lock:
                 pool_map[account_id] = client
             return client
 
-    def get_client(self, account_id: str) -> MuseWSSClient:
-        return self._connect_or_reuse_client(account_id, self._clients, account_id, use_proxy=True)
+    def get_client(self, account_id: str, *, expect_kind: str = "") -> MuseWSSClient:
+        return self._connect_or_reuse_client(
+            account_id, self._clients, account_id, use_proxy=True, expect_kind=expect_kind
+        )
 
     def get_direct_client(self, account_id: str) -> MuseWSSClient:
         return self._connect_or_reuse_client(
@@ -281,8 +589,10 @@ class WSSPool:
 
     def _acquire_client_for_kind(self, account_id: str, expect_kind: str) -> MuseWSSClient:
         is_patched = getattr(self.get_client, "__func__", None) is not WSSPool.get_client
-        if is_patched or expect_kind != "image":
+        if is_patched:
             return self.get_client(account_id)
+        if expect_kind != "image":
+            return self.get_client(account_id, expect_kind=expect_kind)
         return self.get_direct_client(account_id)
 
     def test_account(self, account_id: str) -> dict[str, Any]:
@@ -293,9 +603,11 @@ class WSSPool:
             if not acc:
                 raise MuseWSSError("Account not found")
             cookies = json.loads(acc["cookies_json"])
-            client = MuseWSSClient(cookies=cookies, proxy_url=acc.get("effective_proxy_url") or "")
+            proxy_url = acc.get("effective_proxy_url") or ""
+            connect_timeout = 35.0 if proxy_url else 25.0
+            client = MuseWSSClient(cookies=cookies, proxy_url=proxy_url)
             try:
-                client.connect(timeout=25.0)
+                client.connect(timeout=connect_timeout)
             except MuseAuthError:
                 if not self._try_reauth(account_id):
                     raise
@@ -303,8 +615,10 @@ class WSSPool:
                 if not acc:
                     raise MuseWSSError("Account not found")
                 cookies = json.loads(acc["cookies_json"])
-                client = MuseWSSClient(cookies=cookies, proxy_url=acc.get("effective_proxy_url") or "")
-                client.connect(timeout=25.0)
+                proxy_url = acc.get("effective_proxy_url") or ""
+                connect_timeout = 35.0 if proxy_url else 25.0
+                client = MuseWSSClient(cookies=cookies, proxy_url=proxy_url)
+                client.connect(timeout=connect_timeout)
             status, _ = client.request("GET", "/health", timeout=15.0)
             if status != 200:
                 client.close()
@@ -317,11 +631,13 @@ class WSSPool:
             self.db.update_account(account_id, status="healthy", last_error="")
             return {"ok": True, "status": "healthy", "vm_name": client.vm_name, "latency_ms": int((time.time() - t0) * 1000)}
         except MuseAuthError as exc:
-            self.db.update_account(account_id, status="expired", last_error=str(exc))
-            return {"ok": False, "status": "expired", "error": str(exc)}
+            err_msg = _format_transport_error(exc, proxy_url if "proxy_url" in locals() else "")
+            self.db.update_account(account_id, status="expired", last_error=err_msg)
+            return {"ok": False, "status": "expired", "error": err_msg}
         except Exception as exc:
-            self.db.update_account(account_id, status="cooldown", last_error=str(exc))
-            return {"ok": False, "status": "cooldown", "error": str(exc)}
+            err_msg = _format_transport_error(exc, proxy_url if "proxy_url" in locals() else "")
+            self.db.update_account(account_id, status="cooldown", last_error=err_msg)
+            return {"ok": False, "status": "cooldown", "error": err_msg}
 
     def _candidate_accounts_with_resetting(
         self,
@@ -572,10 +888,13 @@ class WSSPool:
     def _build_chat_items(self, prompt: str, images: list[tuple[bytes, str]] | None = None,
                           skip_system_prompt: bool = False) -> list[dict[str, Any]]:
         import base64 as _b64
+        from services.image_optimize import optimize_image_for_wss
 
         full_prompt = prompt if skip_system_prompt else self._apply_system_prompt(prompt)
         items: list[dict[str, Any]] = []
         for media_bytes, mime in (images or []):
+            if mime.startswith("image/"):
+                media_bytes, mime = optimize_image_for_wss(media_bytes, mime)
             b64 = _b64.b64encode(media_bytes).decode("ascii")
             if mime.startswith("image/"):
                 items.append({"type": "image", "mime_type": mime, "data_base64": b64})
@@ -604,15 +923,17 @@ class WSSPool:
                             break
                         aid = acc["id"]
                         tried.add(aid)
+                        client = None
                         try:
                             client = self.get_client(aid)
                             self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
                             self.db.increment_requests_since_reset(aid)
                             session_id = str(uuid.uuid4())
+                            req_timeout = _chat_stream_timeout(items, bool(getattr(client, "proxy_url", "")))
                             st, raw = client.request(
                                 "POST", "/chat/stream",
                                 {"items": items, "session_id": session_id},
-                                timeout=30.0,
+                                timeout=req_timeout,
                             )
                             if st == 401:
                                 raise MuseAuthError("chat.stream returned 401")
@@ -640,15 +961,17 @@ class WSSPool:
                         except MuseAuthError as exc:
                             logger.warning("execute_chat auth error on account %s: %s", aid, exc)
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="expired", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="expired", last_error=err_msg)
+                            last_err = MuseAuthError(err_msg)
                         except Exception as exc:
                             logger.exception("execute_chat failed on account %s", aid)
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="cooldown", last_error=err_msg)
+                            last_err = MuseWSSError(err_msg)
                 except AccountResettingError as exc:
                     saw_resetting = True
                     last_err = exc
@@ -684,15 +1007,17 @@ class WSSPool:
                             break
                         aid = acc["id"]
                         tried.add(aid)
+                        client = None
                         try:
                             client = self.get_client(aid)
                             self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
                             self.db.increment_requests_since_reset(aid)
                             session_id = str(uuid.uuid4())
+                            req_timeout = _chat_stream_timeout(items, bool(getattr(client, "proxy_url", "")))
                             st, raw = client.request(
                                 "POST", "/chat/stream",
                                 {"items": items, "session_id": session_id},
-                                timeout=30.0,
+                                timeout=req_timeout,
                             )
                             if st == 401:
                                 raise MuseAuthError("chat.stream returned 401")
@@ -731,15 +1056,17 @@ class WSSPool:
                         except MuseAuthError as exc:
                             logger.warning("stream_chat_events auth error on account %s: %s", aid, exc)
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="expired", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="expired", last_error=err_msg)
+                            last_err = MuseAuthError(err_msg)
                         except Exception as exc:
                             logger.exception("stream_chat_events failed on account %s", aid)
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="cooldown", last_error=err_msg)
+                            last_err = MuseWSSError(err_msg)
                 except AccountResettingError as exc:
                     saw_resetting = True
                     last_err = exc
@@ -756,14 +1083,129 @@ class WSSPool:
 
         raise MuseWSSError(f"All accounts failed: {last_err}")
 
+    def _is_auto_delete_video_chat_enabled(self, override: bool | None = None) -> bool:
+        if override is not None:
+            return bool(override)
+        try:
+            settings = self.db.get_settings()
+            cfg_ad = settings.get("auto_delete_video_chat")
+            if isinstance(cfg_ad, dict) and "enabled" in cfg_ad:
+                return bool(cfg_ad.get("enabled"))
+        except Exception:
+            pass
+        return bool(getattr(self.cfg, "auto_delete_video_chat", True))
+
+    def delete_chat_session(
+        self,
+        account_id: str,
+        session_id: str,
+        *,
+        client: MuseWSSClient | None = None,
+        cancel_first: bool = False,
+        max_attempts: int = 3,
+    ) -> tuple[bool, str]:
+        """Best-effort delete a Muse chat session via Noise WSS (`POST /session/delete`).
+
+        Mirrors muse.ai frontend: optionally cancels an active run (`POST /chat/cancel`),
+        then invokes `POST /session/delete` with `{"method": "/api/session/delete", "session_id": sid}`
+        up to `max_attempts` times with short backoff. Never raises.
+        """
+        sid = (session_id or "").strip()
+        if not sid:
+            return False, "missing_session_id"
+
+        attempts = max(1, int(max_attempts))
+        need_cancel = bool(cancel_first)
+        cur_client = client
+        last_note = ""
+
+        for attempt in range(attempts):
+            try:
+                if cur_client is None or not getattr(cur_client, "_connected", True):
+                    cur_client = self._acquire_client_for_kind(account_id, "video")
+
+                if need_cancel:
+                    try:
+                        cur_client.request(
+                            "POST",
+                            "/chat/cancel",
+                            {"session_id": sid},
+                            timeout=10.0,
+                        )
+                    except MuseAuthError:
+                        return False, "auth_expired"
+                    except Exception:
+                        pass
+
+                st, raw = cur_client.request(
+                    "POST",
+                    "/session/delete",
+                    {"method": "/api/session/delete", "session_id": sid},
+                    timeout=15.0,
+                )
+                raw_txt = raw.decode("utf-8", errors="replace") if raw else ""
+                data: dict[str, Any] = {}
+                if raw_txt.strip():
+                    try:
+                        parsed = json.loads(raw_txt)
+                        if isinstance(parsed, dict):
+                            data = parsed
+                    except json.JSONDecodeError:
+                        data = {}
+
+                if 200 <= st < 300:
+                    res_obj = _as_dict(data.get("result"))
+                    is_deleted = bool(
+                        data.get("deleted") is True
+                        or res_obj.get("deleted") is True
+                        or (data.get("ok") is True and data.get("deleted") is not False)
+                    )
+                    if is_deleted:
+                        return True, "deleted"
+                    last_note = f"not_deleted: {raw_txt[:120]}".strip()
+                    need_cancel = True
+                elif st == 404:
+                    err_obj = _as_dict(data.get("error"))
+                    err_code = str(err_obj.get("code") or "").lower()
+                    if err_code == "not_found" or "not found" in raw_txt.lower():
+                        return True, "already_deleted"
+                    last_note = f"http_404: {raw_txt[:120]}".strip()
+                elif st == 401:
+                    return False, "auth_expired"
+                else:
+                    err_obj = _as_dict(data.get("error"))
+                    err_msg = str(err_obj.get("message") or err_obj.get("code") or raw_txt[:120]).strip()
+                    last_note = f"http_{st}: {err_msg}" if err_msg else f"http_{st}"
+                    need_cancel = True
+            except MuseAuthError:
+                return False, "auth_expired"
+            except (MuseWSSError, TimeoutError, OSError) as exc:
+                last_note = format_exc_message(exc)[:140]
+                if not getattr(cur_client, "_connected", True):
+                    cur_client = None
+                    try:
+                        self.close_account(account_id)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                last_note = format_exc_message(exc)[:140]
+                return False, last_note or "delete_failed"
+
+            if attempt + 1 < attempts:
+                time.sleep(0.5 if attempt == 0 else 1.0)
+
+        return False, last_note or "delete_failed"
+
     def generate_media(self, prompt: str, expect_kind: str = "image",
                        images: list[tuple[bytes, str]] | None = None,
-                       timeout: float = 300.0,
+                       timeout: float = 330.0,
                        skip_system_prompt: bool = False,
                        idle_timeout: float | None = None,
                        on_account_selected: Any = None,
                        expected_output_filename: str | None = None,
-                       preferred_account_id: str | None = None) -> dict[str, Any]:
+                       preferred_account_id: str | None = None,
+                       auto_delete_chat: bool | None = None,
+                       on_chat_cleanup: Any = None) -> dict[str, Any]:
         """Generate or edit image/video/audio via WSS and download binary to data/media/."""
         items = self._build_chat_items(prompt, images, skip_system_prompt=skip_system_prompt)
         capability = _EXPECT_KIND_TO_CAPABILITY.get(expect_kind, expect_kind)
@@ -773,12 +1215,93 @@ class WSSPool:
         candidates = self.wait_for_candidate(capability, timeout=timeout)
 
         total_deadline = time.time() + max(10.0, float(timeout))
-        default_idle = 180.0 if expect_kind == "video" else 120.0
+        default_idle = 210.0 if expect_kind == "video" else 150.0
         effective_idle = float(idle_timeout) if (idle_timeout and idle_timeout > 0) else default_idle
 
+        def _cleanup_video_session(
+            aid_val: str,
+            sid_val: str,
+            cli_val: MuseWSSClient | None,
+            *,
+            cancel_first: bool,
+            max_attempts: int = 3,
+        ) -> tuple[bool | None, str]:
+            if expect_kind != "video" or not sid_val:
+                return None, ""
+            if not self._is_auto_delete_video_chat_enabled(auto_delete_chat):
+                if callable(on_chat_cleanup):
+                    try:
+                        on_chat_cleanup(None, "disabled")
+                    except Exception:
+                        pass
+                return None, "disabled"
+            deleted, note = self.delete_chat_session(
+                aid_val,
+                sid_val,
+                client=cli_val,
+                cancel_first=cancel_first,
+                max_attempts=max_attempts,
+            )
+            if deleted:
+                logger.info("Deleted Muse video chat session (acc=%s, sid=%s, note=%s)", aid_val, sid_val, note)
+            else:
+                logger.warning("Failed to delete Muse video chat session (acc=%s, sid=%s, note=%s)", aid_val, sid_val, note)
+            if callable(on_chat_cleanup):
+                try:
+                    on_chat_cleanup(deleted, note)
+                except Exception:
+                    pass
+            return deleted, note
+
+        def _invoke_fetch_history(
+            cli_val: MuseWSSClient,
+            aid_val: str,
+            sid_val: str,
+            *,
+            hints: list[tuple[str, str, str]] | None = None,
+            wait_s: float = 0.0,
+            allow_pending: bool = False,
+        ) -> dict[str, Any]:
+            if getattr(self._fetch_media_from_history, "__func__", None) is WSSPool._fetch_media_from_history:
+                return self._fetch_media_from_history(
+                    cli_val,
+                    aid_val,
+                    sid_val,
+                    expect_kind,
+                    expected_output_filename=expected_output_filename,
+                    stream_hint_paths=hints,
+                    wait_for_presentation_s=wait_s,
+                    allow_in_progress_return=allow_pending,
+                )
+            return self._fetch_media_from_history(
+                cli_val,
+                aid_val,
+                sid_val,
+                expect_kind,
+                expected_output_filename=expected_output_filename,
+            )
+
+        def _finish_media_result(
+            res_dict: dict[str, Any],
+            aid_val: str,
+            sid_val: str,
+            cli_val: MuseWSSClient | None,
+        ) -> dict[str, Any]:
+            if expect_kind == "video":
+                c_del, c_note = _cleanup_video_session(
+                    aid_val, sid_val, cli_val, cancel_first=False, max_attempts=3
+                )
+                res_dict["chat_deleted"] = c_del
+                res_dict["chat_delete_note"] = c_note
+                res_dict["proxy_shield"] = build_shield_audit(getattr(cli_val, "proxy_url", "") or "")
+            return res_dict
+
         last_err: Exception | None = None
+        service_retry_rounds = 0
+        max_service_retries = 1
         while True:
             saw_resetting = False
+            saw_retryable_no_media = False
             tried: set[str] = set()
             while True:
                 remaining = total_deadline - time.time()
@@ -793,73 +1316,218 @@ class WSSPool:
                             break
                         aid = acc["id"]
                         tried.add(aid)
+                        client = None
+                        session_id = ""
+                        stream_started = False
                         try:
-                            client = self._acquire_client_for_kind(aid, expect_kind)
-                            self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
-                            self.db.increment_requests_since_reset(aid)
-                            session_id = str(uuid.uuid4())
-                            if callable(on_account_selected):
+                            for wss_attempt in range(2):
+                                rem_now = total_deadline - time.time()
+                                if rem_now <= 5.0:
+                                    raise TimeoutError(f"Media generation timed out after {int(timeout)}s")
+                                client = self._acquire_client_for_kind(aid, expect_kind)
+                                self.db.update_account(aid, last_used_at=time.time(), status="healthy", last_error="")
+                                self.db.increment_requests_since_reset(aid)
+                                session_id = str(uuid.uuid4())
+                                if callable(on_account_selected):
+                                    try:
+                                        on_account_selected(aid, session_id)
+                                    except Exception:
+                                        pass
+                                req_timeout = _chat_stream_timeout(
+                                    items,
+                                    bool(getattr(client, "proxy_url", "")),
+                                    remaining=rem_now,
+                                )
                                 try:
-                                    on_account_selected(aid, session_id)
-                                except Exception:
-                                    pass
-                            st, raw = client.request(
-                                "POST", "/chat/stream",
-                                {"items": items, "session_id": session_id},
-                                timeout=min(30.0, remaining),
-                            )
+                                    stream_started = True
+                                    st, raw = client.request(
+                                        "POST", "/chat/stream",
+                                        {"items": items, "session_id": session_id},
+                                        timeout=req_timeout,
+                                    )
+                                    break
+                                except (MuseWSSError, TimeoutError, OSError):
+                                    if wss_attempt == 0 and expect_kind != "image" and (total_deadline - time.time()) > 30.0:
+                                        # Re-open a fresh WSS tunnel on the exact same pinned proxy before giving up
+                                        self.close_account(aid)
+                                        stream_started = False
+                                        continue
+                                    raise
                             if st == 401:
+                                stream_started = False
                                 raise MuseAuthError("chat.stream returned 401")
                             if st >= 400:
                                 raise MuseWSSError(f"chat.stream HTTP {st}: {raw[:200]!r}")
 
-                            stream_rem = max(5.0, total_deadline - time.time())
-                            stream_idle = min(effective_idle, stream_rem)
-                            for _, chunk in client.stream_rpc(
-                                "POST", "/chat/subscribe",
-                                {"session_id": session_id},
-                                timeout=stream_rem,
-                                idle_timeout=stream_idle,
-                            ):
-                                txt = chunk.decode("utf-8", errors="replace")
-                                for line in txt.splitlines():
-                                    if not line.strip():
-                                        continue
-                                    try:
-                                        ev = json.loads(line)
-                                    except json.JSONDecodeError:
-                                        logger.debug("generate_media non-JSON subscribe line (acc=%s, sid=%s): %r", aid, session_id, line[:200])
-                                        continue
-                                    if not isinstance(ev, dict):
-                                        logger.debug("generate_media non-dict subscribe event (acc=%s, sid=%s): %r", aid, session_id, ev)
-                                        continue
-                                    logger.debug("generate_media subscribe event (acc=%s, sid=%s, kind=%s): %s", aid, session_id, expect_kind, ev.get("event"))
-                                    if ev.get("event") == "task.status" and _as_dict(ev.get("payload")).get("status") == "completed":
-                                        return self._fetch_media_from_history(
-                                            client, aid, session_id, expect_kind,
-                                            expected_output_filename=expected_output_filename,
-                                        )
+                            max_resumes = 4 if expect_kind != "image" else 1
+                            last_sub_err: Exception | None = None
+                            stream_media_hints: list[tuple[str, str, str]] = []
+                            for sub_attempt in range(max_resumes + 1):
+                                stream_rem = max(15.0, total_deadline - time.time())
+                                stream_idle = (
+                                    min(75.0, stream_rem)
+                                    if sub_attempt > 0
+                                    else min(effective_idle, stream_rem)
+                                )
+                                try:
+                                    for _, chunk in client.stream_rpc(
+                                        "POST", "/chat/subscribe",
+                                        {"session_id": session_id},
+                                        timeout=stream_rem,
+                                        idle_timeout=stream_idle,
+                                    ):
+                                        txt = chunk.decode("utf-8", errors="replace")
+                                        for line in txt.splitlines():
+                                            if not line.strip():
+                                                continue
+                                            try:
+                                                ev = json.loads(line)
+                                            except json.JSONDecodeError:
+                                                logger.debug("generate_media non-JSON subscribe line (acc=%s, sid=%s): %r", aid, session_id, line[:200])
+                                                continue
+                                            if not isinstance(ev, dict):
+                                                logger.debug("generate_media non-dict subscribe event (acc=%s, sid=%s): %r", aid, session_id, ev)
+                                                continue
+                                            ev_type = ev.get("event")
+                                            logger.debug("generate_media subscribe event (acc=%s, sid=%s, kind=%s): %s", aid, session_id, expect_kind, ev_type)
+                                            live_cands = _extract_media_candidates_from_event(ev, expect_kind)
+                                            if live_cands:
+                                                stream_media_hints.extend(live_cands)
+                                                if expect_kind == "video" and ev_type == "delta.presentation":
+                                                    try:
+                                                        res = _invoke_fetch_history(
+                                                            client, aid, session_id,
+                                                            hints=stream_media_hints,
+                                                            wait_s=0.0,
+                                                        )
+                                                        return _finish_media_result(res, aid, session_id, client)
+                                                    except MuseNoMediaError:
+                                                        pass
+                                            if ev_type == "task.status" and _as_dict(ev.get("payload")).get("status") in ("completed", "failed", "error"):
+                                                st_val = _as_dict(ev.get("payload")).get("status")
+                                                wait_pres = (
+                                                    min(28.0, max(3.0, total_deadline - time.time() - 5.0))
+                                                    if (expect_kind == "video" and st_val == "completed")
+                                                    else 0.0
+                                                )
+                                                try:
+                                                    res = _invoke_fetch_history(
+                                                        client, aid, session_id,
+                                                        hints=stream_media_hints,
+                                                        wait_s=wait_pres,
+                                                        allow_pending=(expect_kind == "video" and st_val == "completed"),
+                                                    )
+                                                    return _finish_media_result(res, aid, session_id, client)
+                                                except MuseMediaPendingError as pend_exc:
+                                                    logger.info(
+                                                        "generate_media video acknowledged & rendering in background (acc=%s, sid=%s): %s",
+                                                        aid, session_id, str(pend_exc)[:120],
+                                                    )
+                                                    continue
 
-                            return self._fetch_media_from_history(
-                                client, aid, session_id, expect_kind,
-                                expected_output_filename=expected_output_filename,
-                            )
+                                    # Subscribe stream ended cleanly (EOF); poll if background video is still rendering
+                                    while True:
+                                        rem_poll = total_deadline - time.time()
+                                        wait_pres = min(28.0, max(3.0, rem_poll - 5.0)) if expect_kind == "video" else 0.0
+                                        try:
+                                            res = _invoke_fetch_history(
+                                                client, aid, session_id,
+                                                hints=stream_media_hints,
+                                                wait_s=wait_pres,
+                                                allow_pending=(expect_kind == "video" and rem_poll > 10.0),
+                                            )
+                                            return _finish_media_result(res, aid, session_id, client)
+                                        except MuseMediaPendingError as pend_exc:
+                                            if (total_deadline - time.time()) <= 10.0:
+                                                raise MuseNoMediaError(
+                                                    f"No {expect_kind} resource produced. Assistant replied: {str(pend_exc)[:320]}",
+                                                    assistant_reply=str(pend_exc),
+                                                    retryable=True,
+                                                    session_done=False,
+                                                )
+                                            time.sleep(min(3.0, max(0.5, total_deadline - time.time() - 8.0)))
+                                except (MuseAuthError, MuseNoMediaError):
+                                    raise
+                                except (MuseWSSError, TimeoutError, OSError) as sub_exc:
+                                    last_sub_err = sub_exc
+                                    rem_left = total_deadline - time.time()
+                                    if sub_attempt >= max_resumes or rem_left <= 15.0:
+                                        raise
+                                    logger.warning(
+                                        "generate_media subscribe interrupted (acc=%s, sid=%s, resume=%d/%d): %s",
+                                        aid, session_id, sub_attempt + 1, max_resumes, sub_exc,
+                                    )
+                                    self.close_account(aid)
+                                    client = self._acquire_client_for_kind(aid, expect_kind)
+                                    time.sleep(0.4)
+                                    try:
+                                        res = _invoke_fetch_history(
+                                            client, aid, session_id,
+                                            hints=stream_media_hints,
+                                            wait_s=0.0,
+                                            allow_pending=(expect_kind == "video"),
+                                        )
+                                        return _finish_media_result(res, aid, session_id, client)
+                                    except MuseMediaPendingError as pend_exc:
+                                        last_sub_err = pend_exc
+                                    except MuseAuthError:
+                                        raise
+                                    except MuseNoMediaError as hist_exc:
+                                        if hist_exc.session_done:
+                                            raise
+                                        last_sub_err = hist_exc
+                                    except (MuseWSSError, TimeoutError, OSError) as hist_exc:
+                                        last_sub_err = hist_exc
+                                        if "resource produced" not in str(hist_exc):
+                                            logger.debug(
+                                                "generate_media resume history check not ready/transient (acc=%s, sid=%s): %s",
+                                                aid, session_id, hist_exc,
+                                            )
+                            if last_sub_err is not None:
+                                raise last_sub_err
                         except AccountResettingError as exc:
                             logger.info("generate_media skipped resetting account %s (kind=%s): %s", aid, expect_kind, exc)
                             saw_resetting = True
                             last_err = exc
+                        except ProxyShieldBlockedError as exc:
+                            logger.warning("generate_media blocked by 6-layer Proxy Shield (acc=%s, kind=%s): %s", aid, expect_kind, exc)
+                            last_err = exc
                         except MuseAuthError as exc:
                             logger.warning("generate_media auth error (acc=%s, kind=%s): %s", aid, expect_kind, exc)
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="expired", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="expired", last_error=err_msg)
+                            last_err = MuseAuthError(err_msg)
+                        except MuseNoMediaError as exc:
+                            # Cookies and WSS tunnel are healthy; delete failed/no-media video chat session best-effort
+                            if expect_kind == "video" and stream_started and session_id:
+                                _cleanup_video_session(aid, session_id, client, cancel_first=True, max_attempts=3)
+                            logger.warning(
+                                "generate_media no %s produced (acc=%s, kind=%s, retryable=%s): %s",
+                                expect_kind, aid, expect_kind, exc.retryable, exc,
+                            )
+                            if exc.retryable:
+                                saw_retryable_no_media = True
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
+                            last_err = MuseNoMediaError(
+                                err_msg,
+                                assistant_reply=exc.assistant_reply,
+                                retryable=exc.retryable,
+                                session_done=exc.session_done,
+                            )
                         except Exception as exc:
                             logger.exception("generate_media failed (acc=%s, kind=%s)", aid, expect_kind)
+                            if expect_kind == "video" and stream_started and session_id:
+                                try:
+                                    _cleanup_video_session(aid, session_id, client, cancel_first=True, max_attempts=2)
+                                except Exception:
+                                    pass
                             self.close_account(aid)
+                            err_msg = _format_transport_error(exc, getattr(client, "proxy_url", "") or (acc.get("effective_proxy_url") or ""))
                             if not self._is_resetting(aid):
-                                self.db.update_account(aid, status="cooldown", last_error=str(exc))
-                            last_err = exc
+                                self.db.update_account(aid, status="cooldown", last_error=err_msg)
+                            last_err = MuseWSSError(err_msg)
                 except AccountResettingError as exc:
                     saw_resetting = True
                     last_err = exc
@@ -870,6 +1538,17 @@ class WSSPool:
                 if rem_wait > 0:
                     candidates = self.wait_for_candidate(capability, timeout=rem_wait)
                     continue
+            min_retry_budget = 135.0 if expect_kind == "video" else 45.0
+            rem_budget = total_deadline - time.time()
+            if saw_retryable_no_media and service_retry_rounds < max_service_retries and rem_budget >= min_retry_budget:
+                service_retry_rounds += 1
+                logger.warning(
+                    "generate_media retrying after transient service failure (kind=%s, round=%d/%d, rem=%.1fs)",
+                    expect_kind, service_retry_rounds, max_service_retries, rem_budget,
+                )
+                time.sleep(min(2.0, max(0.2, rem_budget - min_retry_budget)))
+                candidates = self.wait_for_candidate(capability, timeout=max(5.0, total_deadline - time.time()))
+                continue
             break
 
         raise MuseWSSError(f"All accounts failed: {last_err}")
@@ -894,7 +1573,10 @@ class WSSPool:
 
     def _fetch_media_from_history(self, client: MuseWSSClient, account_id: str,
                                   session_id: str, expect_kind: str,
-                                  expected_output_filename: str | None = None) -> dict[str, Any]:
+                                  expected_output_filename: str | None = None,
+                                  stream_hint_paths: list[tuple[str, str, str]] | None = None,
+                                  wait_for_presentation_s: float = 0.0,
+                                  allow_in_progress_return: bool = False) -> dict[str, Any]:
         safe_expected = os.path.basename((expected_output_filename or "").strip())
         expected_lower = safe_expected.lower()
         media_path = ""
@@ -903,22 +1585,67 @@ class WSSPool:
         dl_st = 0
         raw_txt = ""
         events: list[dict[str, Any]] = []
+        last_assistant_txt = ""
+        terminal_no_media = False
 
         def _is_match(k: str, m: str, p: str) -> bool:
+            kl = (k or "").lower()
+            ml = (m or "").lower()
+            pl = (p or "").lower()
             if expect_kind == "audio":
                 return (
-                    "audio" in k.lower()
-                    or (m or "").startswith("audio/")
-                    or any((p or "").lower().endswith(ext) for ext in (".mp3", ".wav", ".ogg", ".m4a"))
+                    "audio" in kl
+                    or ml.startswith("audio/")
+                    or any(pl.endswith(ext) for ext in (".mp3", ".wav", ".ogg", ".m4a"))
                 )
-            return expect_kind in k
+            if expect_kind == "video":
+                return (
+                    "video" in kl
+                    or ml.startswith("video/")
+                    or any(pl.endswith(ext) for ext in (".mp4", ".webm", ".mov"))
+                )
+            if expect_kind == "image":
+                return (
+                    "image" in kl
+                    or ml.startswith("image/")
+                    or any(pl.endswith(ext) for ext in (".png", ".jpg", ".jpeg", ".webp"))
+                )
+            return expect_kind in kl
 
         def _is_expected_file(p: str) -> bool:
             if not expected_lower:
                 return False
             return os.path.basename(p).lower() == expected_lower
 
-        for attempt in range(3):
+        def _pick_best_candidate(cands: list[tuple[str, str, str]]) -> tuple[str, str]:
+            first_match_p = ""
+            first_match_m = ""
+            fb_p = ""
+            fb_m = ""
+            for k, p_clean, m in cands:
+                if not p_clean:
+                    continue
+                if _is_expected_file(p_clean):
+                    return p_clean, m
+                if _is_match(k, m, p_clean) and not first_match_p:
+                    first_match_p, first_match_m = p_clean, m
+                elif not fb_p:
+                    fb_p, fb_m = p_clean, m
+            if first_match_p:
+                return first_match_p, first_match_m
+            return fb_p, fb_m
+
+        # 0. Fast-path: download directly if /chat/subscribe already delivered a delta.presentation media hint
+        if stream_hint_paths:
+            hint_p, hint_m = _pick_best_candidate(list(reversed(stream_hint_paths)))
+            if hint_p:
+                dl_st, cand_bytes = client.request("GET", f"/media/raw/{hint_p}", timeout=120.0)
+                if dl_st == 200 and cand_bytes:
+                    media_path, mime_type, media_bytes = hint_p, hint_m, cand_bytes
+
+        pres_deadline = time.time() + max(0.0, float(wait_for_presentation_s or 0.0))
+        attempt = 0
+        while not media_bytes:
             st, body = client.request("GET", f"/chat/history?session_id={session_id}", timeout=20.0)
             if st != 200:
                 raise MuseWSSError(f"GET /chat/history returned {st}")
@@ -932,79 +1659,13 @@ class WSSPool:
                 account_id, session_id, expect_kind, attempt + 1, len(events),
             )
 
-            media_path = ""
-            mime_type = ""
-            first_match_path = ""
-            first_match_mime = ""
-            fallback_path = ""
-            fallback_mime = ""
-
+            all_cands: list[tuple[str, str, str]] = []
             for ev in reversed(events):
                 if not isinstance(ev, dict):
                     continue
-                for res in _iter_media_items(ev.get("resources")):
-                    if isinstance(res, str):
-                        kind, p, m = "", res, ""
-                    elif isinstance(res, dict):
-                        kind = str(res.get("kind") or "")
-                        meta = _as_dict(res.get("metadata"))
-                        p = str(meta.get("path") or res.get("uri") or "")
-                        m = str(res.get("mime_type") or meta.get("mime_type") or "")
-                    else:
-                        continue
-                    if p.startswith("sandbox://"):
-                        p = p[len("sandbox://"):]
-                    p_clean = p.lstrip("/")
-                    if not p_clean:
-                        continue
-                    if _is_expected_file(p_clean):
-                        media_path, mime_type = p_clean, m
-                        break
-                    if _is_match(kind, m, p_clean) and not first_match_path:
-                        first_match_path, first_match_mime = p_clean, m
-                    elif not fallback_path:
-                        fallback_path, fallback_mime = p_clean, m
-                if media_path:
-                    break
+                all_cands.extend(_extract_media_candidates_from_event(ev, expect_kind))
 
-                pdata = _as_dict(_as_dict(ev.get("payload")).get("data"))
-                if expect_kind == "audio":
-                    keys_to_check = ("audios", "audio", "files", "images", "videos")
-                elif expect_kind == "image":
-                    keys_to_check = ("images", "videos")
-                else:
-                    keys_to_check = ("videos", "images")
-                for key in keys_to_check:
-                    for item in _iter_media_items(pdata.get(key)):
-                        if isinstance(item, str):
-                            p, m = item, ""
-                        elif isinstance(item, dict):
-                            p = str(item.get("path") or item.get("uri") or "")
-                            m = str(item.get("mime") or item.get("mime_type") or "")
-                        else:
-                            continue
-                        if p.startswith("sandbox://"):
-                            p = p[len("sandbox://"):]
-                        p_clean = p.lstrip("/")
-                        if not p_clean:
-                            continue
-                        if _is_expected_file(p_clean):
-                            media_path, mime_type = p_clean, m
-                            break
-                        if _is_match(key, m, p_clean) and not first_match_path:
-                            first_match_path, first_match_mime = p_clean, m
-                        elif not fallback_path:
-                            fallback_path, fallback_mime = p_clean, m
-                    if media_path:
-                        break
-                if media_path:
-                    break
-
-            if not media_path:
-                if first_match_path:
-                    media_path, mime_type = first_match_path, first_match_mime
-                elif fallback_path:
-                    media_path, mime_type = fallback_path, fallback_mime
+            media_path, mime_type = _pick_best_candidate(all_cands)
 
             if media_path:
                 dl_st, cand_bytes = client.request("GET", f"/media/raw/{media_path}", timeout=120.0)
@@ -1030,17 +1691,49 @@ class WSSPool:
                 if media_bytes:
                     break
 
-            if attempt < 2:
-                time.sleep(0.8)
+            reply_state = "unknown"
+            if not media_path:
+                last_assistant_txt, reply_state = _classify_assistant_reply_from_events(events)
+                if reply_state == "error":
+                    terminal_no_media = True
+                    break
+                if reply_state == "in_progress" and allow_in_progress_return:
+                    raise MuseMediaPendingError(last_assistant_txt or "Muse video generation still in progress")
+
+            attempt += 1
+            now = time.time()
+            # When Muse announced video delivery (e.g. "Đây Daniel, video... 1280×720"),
+            # wait longer for the separate delta.presentation event to flush to /chat/history.
+            if expect_kind == "video" and reply_state == "delivery" and now < pres_deadline:
+                time.sleep(min(1.2, max(0.3, pres_deadline - now)))
+                continue
+            if attempt >= 3:
+                break
+            time.sleep(0.8)
 
         if not media_bytes:
             if not media_path:
+                ev_summary = [
+                    (
+                        ev.get("event_name"),
+                        len(ev.get("resources") or []),
+                        list(_as_dict(_as_dict(ev.get("payload")).get("data")).keys()),
+                    )
+                    for ev in events[-6:]
+                    if isinstance(ev, dict)
+                ]
                 logger.warning(
-                    "No %s resource produced (acc=%s, sid=%s). Raw history snippet: %s",
-                    expect_kind, account_id, session_id, raw_txt[:1000],
+                    "No %s resource produced (acc=%s, sid=%s, events=%s). Raw history snippet: %s",
+                    expect_kind, account_id, session_id, ev_summary, raw_txt[:1000],
                 )
-                assistant_txt = self._extract_latest_assistant_text(client, session_id)
-                raise MuseWSSError(f"No {expect_kind} resource produced. Assistant replied: {assistant_txt[:200]}")
+                assistant_txt = last_assistant_txt or self._extract_latest_assistant_text(client, session_id)
+                retryable = _is_retryable_generation_failure(assistant_txt)
+                raise MuseNoMediaError(
+                    f"No {expect_kind} resource produced. Assistant replied: {assistant_txt[:320]}",
+                    assistant_reply=assistant_txt,
+                    retryable=retryable,
+                    session_done=bool(terminal_no_media or retryable),
+                )
             raise MuseWSSError(f"Failed to download /media/raw/{media_path}: status={dl_st}")
 
         default_ext = ".mp3" if expect_kind == "audio" else (".mp4" if expect_kind == "video" else ".png")

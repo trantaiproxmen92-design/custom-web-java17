@@ -127,6 +127,9 @@ class Config:
     reset_max_waiters: int = field(
         default_factory=lambda: _env_int("MUSE2API_RESET_MAX_WAITERS", 50, 1)
     )
+    auto_delete_video_chat: bool = field(
+        default_factory=lambda: _env("MUSE2API_AUTO_DELETE_VIDEO_CHAT", "1").strip().lower() in ("1", "true", "yes", "on")
+    )
 
     @property
     def db_path(self) -> str:

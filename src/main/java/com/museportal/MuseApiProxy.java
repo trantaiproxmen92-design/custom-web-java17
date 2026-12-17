@@ -25,7 +25,6 @@ public final class MuseApiProxy {
     private final PortalConfig config;
     private final HttpClient httpClient;
     private final PythonCoreManager pythonCore;
-    private final FreeProxyService freeProxyService;
     private final BrowserLauncherService browserLauncher;
     private final CharacterVaultService characterVault;
     private final ScriptStudioService scriptStudio;
@@ -33,24 +32,30 @@ public final class MuseApiProxy {
     private final WorkspaceStateService workspaceState;
     private final BatchStudioService batchStudio;
     private final AccountProxyRuntimeService runtimeService;
+    private final ProxyShieldService proxyShield;
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> failoverCooldownByProfile = new java.util.concurrent.ConcurrentHashMap<>();
     private final AtomicInteger accountRrCursor = new java.util.concurrent.atomic.AtomicInteger(0);
     private final Object proxyAssignLock = new Object();
     private final AffiliateStudioService affiliateStudio;
     private final ComicStudioService comicStudio;
+    private final CgVideoStudioService cgVideoStudio;
+    private final GoogleFlowAccountService googleAccounts;
+    private final GoogleVeoApiClient googleVeoClient;
+    private final GoogleFlowCdpService googleFlowCdp;
+    private final GoogleVideoTaskService googleVideoTasks;
     private final AtomicReference<String> cachedApiKey = new AtomicReference<>("");
 
     public MuseApiProxy(
             PortalConfig config,
             HttpClient httpClient,
             PythonCoreManager pythonCore,
-            FreeProxyService freeProxyService,
             BrowserLauncherService browserLauncher,
             CharacterVaultService characterVault,
             ScriptStudioService scriptStudio,
             SkillKnowledgeService skillKnowledge,
             WorkspaceStateService workspaceState,
             BatchStudioService batchStudio) {
-        this(config, httpClient, pythonCore, freeProxyService, browserLauncher, characterVault,
+        this(config, httpClient, pythonCore, browserLauncher, characterVault,
                 scriptStudio, skillKnowledge, workspaceState, batchStudio,
                 new AccountProxyRuntimeService(config, httpClient));
     }
@@ -59,7 +64,6 @@ public final class MuseApiProxy {
             PortalConfig config,
             HttpClient httpClient,
             PythonCoreManager pythonCore,
-            FreeProxyService freeProxyService,
             BrowserLauncherService browserLauncher,
             CharacterVaultService characterVault,
             ScriptStudioService scriptStudio,
@@ -67,10 +71,26 @@ public final class MuseApiProxy {
             WorkspaceStateService workspaceState,
             BatchStudioService batchStudio,
             AccountProxyRuntimeService runtimeService) {
+        this(config, httpClient, pythonCore, browserLauncher, characterVault,
+                scriptStudio, skillKnowledge, workspaceState, batchStudio, runtimeService,
+                new ProxyShieldService());
+    }
+
+    public MuseApiProxy(
+            PortalConfig config,
+            HttpClient httpClient,
+            PythonCoreManager pythonCore,
+            BrowserLauncherService browserLauncher,
+            CharacterVaultService characterVault,
+            ScriptStudioService scriptStudio,
+            SkillKnowledgeService skillKnowledge,
+            WorkspaceStateService workspaceState,
+            BatchStudioService batchStudio,
+            AccountProxyRuntimeService runtimeService,
+            ProxyShieldService proxyShield) {
         this.config = config;
         this.httpClient = httpClient;
         this.pythonCore = pythonCore;
-        this.freeProxyService = freeProxyService;
         this.browserLauncher = browserLauncher;
         this.characterVault = characterVault;
         this.scriptStudio = scriptStudio;
@@ -78,14 +98,37 @@ public final class MuseApiProxy {
         this.workspaceState = workspaceState;
         this.batchStudio = batchStudio;
         this.runtimeService = runtimeService;
-        this.affiliateStudio = new AffiliateStudioService(config, httpClient, scriptStudio, this::resolveApiKey);
-        this.affiliateStudio.setCapabilityRouter(cap -> assignProxyForCapability(cap, "", "", java.util.Set.of()));
-        this.comicStudio = new ComicStudioService(config, httpClient, characterVault, this::resolveApiKey);
-        this.comicStudio.setCapabilityRouter((cap, accId, prxId) -> assignProxyForCapability(cap, accId, prxId, java.util.Set.of()));
-        this.comicStudio.setOnChangeCallback(() -> this.runtimeService.broadcast("comic_changed", Map.of("ts", System.currentTimeMillis())));
-        if (this.freeProxyService != null) {
-            this.freeProxyService.setOnChangeCallback(() -> this.runtimeService.broadcast("free_proxies_changed", Map.of()));
+        this.proxyShield = proxyShield != null ? proxyShield : new ProxyShieldService();
+        if (this.browserLauncher != null) {
+            this.browserLauncher.setProxyShieldService(this.proxyShield);
+            this.browserLauncher.setRuntimeFailoverHandler(this::handleRuntimeBrowserFailover);
         }
+        this.proxyShield.setOnChangeCallback(() -> this.runtimeService.broadcast("proxy_shield_changed", Map.of("ts", System.currentTimeMillis())));
+        this.affiliateStudio = new AffiliateStudioService(config, httpClient, scriptStudio, this::resolveApiKey);
+        this.affiliateStudio.setCapabilityRouter(cap -> {
+            Map<String, String> pick = assignProxyForCapability(cap, "", "", java.util.Set.of());
+            if ("video".equalsIgnoreCase(cap) && "true".equals(pick.get("shieldBlocked"))) {
+                throw new ProxyShieldService.ShieldBlockedException(
+                        pick.getOrDefault("shieldError", "[Bảo vệ 6 lớp] Chặn tạo video do không có proxy sạch."));
+            }
+        });
+        this.comicStudio = new ComicStudioService(config, httpClient, characterVault, this::resolveApiKey);
+        this.comicStudio.setCapabilityRouter((cap, accId, prxId) -> {
+            Map<String, String> pick = assignProxyForCapability(cap, accId, prxId, java.util.Set.of());
+            if ("video".equalsIgnoreCase(cap) && "true".equals(pick.get("shieldBlocked"))) {
+                throw new ProxyShieldService.ShieldBlockedException(
+                        pick.getOrDefault("shieldError", "[Bảo vệ 6 lớp] Chặn tạo video do không có proxy sạch."));
+            }
+        });
+        this.comicStudio.setOnChangeCallback(() -> this.runtimeService.broadcast("comic_changed", Map.of("ts", System.currentTimeMillis())));
+        this.cgVideoStudio = new CgVideoStudioService(config, httpClient, scriptStudio, this::resolveApiKey);
+        this.googleAccounts = new GoogleFlowAccountService();
+        this.googleAccounts.setOnChangeCallback(() -> this.runtimeService.broadcast("google_accounts_changed", Map.of("ts", System.currentTimeMillis())));
+        this.googleVeoClient = new GoogleVeoApiClient(httpClient);
+        this.googleFlowCdp = new GoogleFlowCdpService(browserLauncher, this.googleAccounts);
+        this.googleVideoTasks = new GoogleVideoTaskService(this.googleAccounts, this.googleVeoClient, this.googleFlowCdp, httpClient);
+        this.comicStudio.setGoogleVideoServices(this.googleAccounts, this.googleVideoTasks);
+        this.affiliateStudio.setGoogleVideoServices(this.googleAccounts, this.googleVideoTasks);
     }
 
     public void handle(HttpExchange exchange) throws IOException {
@@ -142,13 +185,13 @@ public final class MuseApiProxy {
                 return;
             }
 
-            // 1b. Kho Proxy mien phi (DEFAULT_PUBLIC_SOURCES)
-            if (path.equals("/api/free-proxies") || path.startsWith("/api/free-proxies/")) {
-                handleFreeProxies(exchange, method, path, query);
+            // 1b. Proxy Shield, Gatekeeper, Persistent CDP Sessions & Echo
+            if (path.startsWith("/api/proxy-shield/")) {
+                handleProxyShield(exchange, method, path, query);
                 return;
             }
 
-            // 1c. Mo trinh duyet Antidetect + Proxy theo port & tai khoan
+            // 1c. Mo trinh duyet Antidetect + Proxy theo port & tai khoan (co Gatekeeper + Force)
             if ("/api/browser/launch".equals(path) && "POST".equals(method)) {
                 byte[] raw = exchange.getRequestBody().readAllBytes();
                 int port = 9222;
@@ -156,6 +199,7 @@ public final class MuseApiProxy {
                 String proxy = "";
                 String accountId = "";
                 String proxyId = "";
+                boolean force = false;
                 if (raw.length > 0) {
                     Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
                     if (body.get("port") instanceof Number n) port = n.intValue();
@@ -163,8 +207,14 @@ public final class MuseApiProxy {
                     proxy = LocalJson.getString(body, "proxy", "");
                     accountId = LocalJson.getString(body, "accountId", "");
                     proxyId = LocalJson.getString(body, "proxyId", "");
+                    force = Boolean.TRUE.equals(body.get("force"));
                 }
-                sendJson(exchange, 200, browserLauncher.launch(port, targetUrl, proxy, accountId, proxyId));
+                Map<String, Object> launchRes = browserLauncher.launch(port, targetUrl, proxy, accountId, proxyId, force);
+                int status = Boolean.TRUE.equals(launchRes.get("gatekeeperBlocked")) ? 409 : 200;
+                if (status == 200) {
+                    runtimeService.broadcast("proxy_shield_changed", Map.of("action", "browser_launch", "port", port));
+                }
+                sendJson(exchange, status, launchRes);
                 return;
             }
 
@@ -240,6 +290,14 @@ public final class MuseApiProxy {
                 handleComicMedia(exchange, path.substring("/comic-media/".length()));
                 return;
             }
+            if (path.startsWith("/google-media/") && "GET".equals(method)) {
+                handleGoogleMedia(exchange, path.substring("/google-media/".length()));
+                return;
+            }
+            if (path.startsWith("/api/google/")) {
+                handleGoogleAccounts(exchange, method, path);
+                return;
+            }
             if (path.startsWith("/api/comic/")) {
                 handleComic(exchange, method, path, query);
                 return;
@@ -250,6 +308,10 @@ public final class MuseApiProxy {
             }
             if (path.startsWith("/api/script-video/")) {
                 handleScriptVideo(exchange, method, path);
+                return;
+            }
+            if (path.startsWith("/api/video-studio/")) {
+                handleVideoStudio(exchange, method, path);
                 return;
             }
             if (path.startsWith("/api/knowledge/")) {
@@ -343,6 +405,10 @@ public final class MuseApiProxy {
                 forwardRequest(exchange, method, "/v1/images" + suffix + qs, true, false);
                 return;
             }
+            if ("/api/video/chat-cleanup-setting".equals(path)) {
+                handleVideoChatCleanupSetting(exchange, method);
+                return;
+            }
             if (path.startsWith("/api/videos")) {
                 String suffix = path.substring("/api/videos".length());
                 if ("POST".equals(method) && (suffix.isEmpty() || "/generations".equals(suffix))) {
@@ -425,11 +491,24 @@ public final class MuseApiProxy {
                 forwardRequest(exchange, method, targetPath, false, false);
                 if ("POST".equals(method) && (path.startsWith("/api/admin/accounts") || path.startsWith("/api/admin/proxies"))) {
                     runtimeService.syncNowBlocking(true);
+                    if (path.startsWith("/api/admin/proxies")) {
+                        if (path.endsWith("/check") && path.length() > "/api/admin/proxies//check".length()) {
+                            String pid = path.substring("/api/admin/proxies/".length(), path.length() - "/check".length());
+                            String rawUrl = resolveRawProxyUrlById(pid);
+                            if (!rawUrl.isBlank()) proxyShield.triggerBackgroundScan(rawUrl);
+                        } else if (path.endsWith("/check-all") || path.endsWith("/import")) {
+                            for (String rawUrl : fetchRawProxyUrlMap().values()) {
+                                proxyShield.triggerBackgroundScan(rawUrl);
+                            }
+                        }
+                    }
                 }
                 return;
             }
 
             sendError(exchange, 404, "Không tìm thấy endpoint: " + path);
+        } catch (ProxyShieldService.ShieldBlockedException e) {
+            sendShieldBlocked(exchange, e.getMessage());
         } catch (java.net.ConnectException e) {
             sendError(exchange, 503, "Không thể kết nối tới lõi Python (muse2api) tại "
                     + config.getPythonBaseUrl() + ". Vui lòng khởi động lõi Python ở trang Tổng quan.");
@@ -448,45 +527,74 @@ public final class MuseApiProxy {
 
         String preferredAccountId = LocalJson.getString(body, "account_id", "").trim();
         String preferredProxyId = LocalJson.getString(body, "proxy_id", "").trim();
-        if (preferredAccountId.isEmpty()) {
+        String videoProvider = GoogleFlowAccountService.normalizeProvider(
+                LocalJson.getString(body, "video_provider", LocalJson.getString(body, "provider", "muse")));
+        if (GoogleFlowAccountService.PROVIDER_FLOW.equals(videoProvider)
+                || GoogleFlowAccountService.PROVIDER_VEO.equals(videoProvider)) {
+            boolean hadStartFrame = !LocalJson.getString(body, "startFrame", "").trim().isEmpty()
+                    || Boolean.TRUE.equals(body.get("has_start_frame"));
+            Map<String, Object> museBodyBackup = new LinkedHashMap<>(body);
+            cgVideoStudio.prepareChainedVideoPayload(body);
+            if (hadStartFrame) {
+                body.put("has_start_frame", true);
+            }
+            body.put("video_provider", videoProvider);
+            boolean allowFallback = Boolean.TRUE.equals(body.get("fallback_to_muse"));
+            GoogleVideoTaskService.MuseFallbackBlocking fallback = allowFallback
+                    ? (reason -> runMuseVideoFallbackBlocking(museBodyBackup, preferredProxyId))
+                    : null;
+            Map<String, Object> task = googleVideoTasks.createTask(body, fallback);
+            sendJson(exchange, 200, task);
+            return;
+        }
+        forwardVideoGenerationWithFailover(exchange, targetPathAndQuery, body, preferredAccountId, preferredProxyId);
+    }
+
+    private void forwardVideoGenerationWithFailover(
+            HttpExchange exchange,
+            String targetPathAndQuery,
+            Map<String, Object> body,
+            String preferredAccountId,
+            String preferredProxyId) throws IOException, InterruptedException {
+        if (preferredAccountId == null || preferredAccountId.isEmpty()) {
             body.remove("account_id");
         } else {
             body.put("account_id", preferredAccountId);
         }
         body.remove("proxy_id");
+        if (!body.containsKey("auto_delete_chat") && googleAccounts != null) {
+            body.put("auto_delete_chat", googleAccounts.isAutoDeleteVideoChat());
+        }
+        cgVideoStudio.prepareChainedVideoPayload(body);
         byte[] forwardBytes = LocalJson.stringify(body).getBytes(StandardCharsets.UTF_8);
 
         java.util.Set<String> triedProxies = new java.util.HashSet<>();
-        HttpResponse<byte[]> lastResp = null;
-        String assignedInfo = "";
-
-        int maxAttempts = preferredProxyId.isEmpty() ? 3 : 1;
-        for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            Map<String, String> pick = assignProxyForCapability("video", preferredAccountId, preferredProxyId, triedProxies);
-            if (!pick.isEmpty()) {
-                assignedInfo = pick.getOrDefault("info", "");
-                String pid = pick.getOrDefault("proxyId", "");
-                if (!pid.isEmpty()) triedProxies.add(pid);
-            }
-
-            HttpRequest.Builder reqB = HttpRequest.newBuilder()
-                    .uri(URI.create(config.getPythonBaseUrl() + targetPathAndQuery))
-                    .timeout(Duration.ofMinutes(3))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(forwardBytes));
-            String apiKey = resolveApiKey();
-            if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
-
-            lastResp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
-            if (lastResp.statusCode() < 500) {
-                break;
-            }
+        Map<String, String> pick = assignProxyForCapability("video", preferredAccountId, preferredProxyId, triedProxies);
+        if ("true".equals(pick.get("shieldBlocked"))) {
+            sendShieldBlocked(exchange, pick.getOrDefault("shieldError",
+                    "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo video bằng Cookie để chống rò IP gốc VN."));
+            return;
         }
+        String assignedInfo = pick.getOrDefault("info", "");
+        String shieldSummary = pick.getOrDefault("shieldSummary", "");
+
+        HttpRequest.Builder reqB = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + targetPathAndQuery))
+                .timeout(Duration.ofSeconds(210))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(forwardBytes));
+        String apiKey = resolveApiKey();
+        if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
+
+        HttpResponse<byte[]> lastResp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
 
         Headers respHeaders = exchange.getResponseHeaders();
         addCorsHeaders(respHeaders);
         if (!assignedInfo.isEmpty()) {
             respHeaders.set("X-Auto-Proxy", assignedInfo);
+        }
+        if (!shieldSummary.isEmpty()) {
+            respHeaders.set("X-Proxy-Shield", shieldSummary);
         }
         String ct = lastResp != null
                 ? lastResp.headers().firstValue("Content-Type").orElse("application/json; charset=utf-8")
@@ -504,9 +612,18 @@ public final class MuseApiProxy {
 
     private void handleGetVideoEnriched(HttpExchange exchange, String taskId)
             throws IOException, InterruptedException {
+        if (GoogleVideoTaskService.isGoogleTaskId(taskId)) {
+            Map<String, Object> gTask = googleVideoTasks.getTask(taskId);
+            if (gTask == null) {
+                sendError(exchange, 404, "Không tìm thấy tác vụ Google Video: " + taskId);
+                return;
+            }
+            sendJson(exchange, 200, gTask);
+            return;
+        }
         HttpRequest.Builder reqB = HttpRequest.newBuilder()
                 .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/" + taskId))
-                .timeout(Duration.ofSeconds(15))
+                .timeout(Duration.ofSeconds(30))
                 .GET();
         String apiKey = resolveApiKey();
         if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
@@ -519,6 +636,13 @@ public final class MuseApiProxy {
                     videoJson.put("session_id", LocalJson.getString(taskMeta, "session_id", ""));
                     videoJson.put("account_id", LocalJson.getString(taskMeta, "account_id", ""));
                     videoJson.put("account_label", LocalJson.getString(taskMeta, "account_label", ""));
+                    if (!videoJson.containsKey("chat_deleted") && taskMeta.get("chat_deleted") instanceof Boolean b) {
+                        videoJson.put("chat_deleted", b);
+                    }
+                    if (LocalJson.getString(videoJson, "chat_delete_note", "").isEmpty()) {
+                        String metaNote = LocalJson.getString(taskMeta, "chat_delete_note", "");
+                        if (!metaNote.isEmpty()) videoJson.put("chat_delete_note", metaNote);
+                    }
                 }
                 sendJson(exchange, 200, videoJson);
                 return;
@@ -561,14 +685,108 @@ public final class MuseApiProxy {
             }
         } catch (Exception ignored) {
         }
-        return Map.of(
-                "ok", true,
-                "totalEnabled", Math.max(1, totalEnabled),
-                "chat", Math.max(1, chat),
-                "image", Math.max(1, image),
-                "video", Math.max(1, video),
-                "speech", Math.max(1, speech)
-        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("totalEnabled", Math.max(1, totalEnabled));
+        out.put("chat", Math.max(1, chat));
+        out.put("image", Math.max(1, image));
+        out.put("video", Math.max(1, video));
+        out.put("speech", Math.max(1, speech));
+        out.put("googleFlowEnabled", googleAccounts.countEnabledAccounts(GoogleFlowAccountService.PROVIDER_FLOW));
+        out.put("googleFlowFree", googleAccounts.countFreeAccounts(GoogleFlowAccountService.PROVIDER_FLOW));
+        out.put("googleVeoEnabled", googleAccounts.countEnabledAccounts(GoogleFlowAccountService.PROVIDER_VEO));
+        out.put("googleVeoFree", googleAccounts.countFreeAccounts(GoogleFlowAccountService.PROVIDER_VEO));
+        return out;
+    }
+
+    static boolean isSupportedProxyScheme(String scheme) {
+        if (scheme == null) return false;
+        String s = scheme.trim().toLowerCase();
+        return "http".equals(s)
+                || "https".equals(s)
+                || "socks5".equals(s)
+                || "socks5h".equals(s)
+                || "socks4".equals(s)
+                || "socks4a".equals(s);
+    }
+
+    private boolean verifyVideoProxyForShield(
+            String pid,
+            Map<String, Object> proxyObj,
+            Map<String, String> rawProxyUrls,
+            java.util.Set<String> excludeProxyIds,
+            boolean enforceGatekeeper,
+            Map<String, ProxyShieldService.ScanRecord> verifiedRecs,
+            Map<String, ProxyGatekeeper.GatekeeperResult> verifiedGates) {
+        if (pid == null || pid.isBlank() || proxyObj == null) return false;
+        if (excludeProxyIds != null && excludeProxyIds.contains(pid)) return false;
+        if (!"alive".equals(LocalJson.getString(proxyObj, "status", ""))) return false;
+        String scheme = LocalJson.getString(proxyObj, "scheme", "").toLowerCase();
+        if (!isSupportedProxyScheme(scheme)) return false;
+        String rawUrl = rawProxyUrls.getOrDefault(pid, "");
+        if (!enforceGatekeeper) {
+            if (!rawUrl.isEmpty() && !verifiedRecs.containsKey(pid)) {
+                ProxyShieldService.ScanRecord cached = proxyShield.getCachedScan(rawUrl);
+                if (cached != null) {
+                    verifiedRecs.put(pid, cached);
+                    verifiedGates.put(pid, proxyShield.evaluateRecord(cached));
+                }
+            }
+            return true;
+        }
+        if (verifiedGates.containsKey(pid)) {
+            ProxyGatekeeper.GatekeeperResult g = verifiedGates.get(pid);
+            ProxyShieldService.ScanRecord r = verifiedRecs.get(pid);
+            return g != null && g.passed() && (r == null || r.ok());
+        }
+        if (rawUrl.isEmpty()) {
+            ProxyGatekeeper.GatekeeperResult g = proxyShield.evaluateForAutoAssign(
+                    "", LocalJson.getString(proxyObj, "country", ""), getInt(proxyObj, "latency_ms", 0));
+            verifiedGates.put(pid, g);
+            return g.passed();
+        }
+        ProxyShieldService.ScanRecord rec = proxyShield.scanProxy(rawUrl, false);
+        ProxyGatekeeper.GatekeeperResult gate = proxyShield.evaluateRecord(rec);
+        verifiedRecs.put(pid, rec);
+        verifiedGates.put(pid, gate);
+        return rec.ok() && gate.passed();
+    }
+
+    private Map<String, String> buildVideoAssignedMap(
+            String proxyId,
+            String accId,
+            String info,
+            Map<String, ProxyShieldService.ScanRecord> verifiedRecs,
+            Map<String, ProxyGatekeeper.GatekeeperResult> verifiedGates,
+            Map<String, String> rawProxyUrls) {
+        ProxyShieldService.ScanRecord rec = verifiedRecs.get(proxyId);
+        if (rec == null && rawProxyUrls != null) {
+            String raw = rawProxyUrls.getOrDefault(proxyId, "");
+            if (!raw.isEmpty()) rec = proxyShield.getCachedScan(raw);
+        }
+        ProxyGatekeeper.GatekeeperResult gate = verifiedGates.get(proxyId);
+        if (gate == null && rec != null) {
+            gate = proxyShield.evaluateRecord(rec);
+        }
+        String summary = proxyShield.formatCookieShieldSummary(rec, gate);
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("proxyId", proxyId);
+        out.put("accountId", accId);
+        out.put("info", info);
+        out.put("shieldLayers", "6/6");
+        out.put("shieldSummary", summary);
+        return out;
+    }
+
+    private static Map<String, String> buildShieldBlockedMap(String accId, String detail) {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("shieldBlocked", "true");
+        out.put("shieldError", "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo video bằng Cookie để chống rò IP gốc VN: "
+                + detail + ". Hãy thêm/bật proxy sạch (ngoài VN, khớp ARIN RDAP & CF Edge) hoặc tắt Kill-Switch trong Proxy Shield.");
+        out.put("accountId", accId != null ? accId : "");
+        out.put("info", "BLOCKED · Kill-Switch 6/6");
+        out.put("shieldSummary", "BLOCKED · Kill-Switch 6/6");
+        return out;
     }
 
     @SuppressWarnings("unchecked")
@@ -580,6 +798,7 @@ public final class MuseApiProxy {
         if ("image".equalsIgnoreCase(capability)) {
             return resolveDirectAccountWithoutProxy(capability, preferredAccountId);
         }
+        final boolean isVideo = "video".equalsIgnoreCase(capability);
         synchronized (proxyAssignLock) {
             try {
                 Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
@@ -590,47 +809,54 @@ public final class MuseApiProxy {
                     }
                 }
 
+                Map<String, String> rawProxyUrls = fetchRawProxyUrlMap();
+                Map<String, Map<String, Object>> proxyById = new LinkedHashMap<>();
                 Map<String, Map<String, Object>> aliveProxyById = new LinkedHashMap<>();
+                Map<String, Map<String, Object>> cleanAliveProxyById = new LinkedHashMap<>();
+                Map<String, Integer> shieldScoreById = new LinkedHashMap<>();
+                Map<String, ProxyShieldService.ScanRecord> verifiedRecs = new LinkedHashMap<>();
+                Map<String, ProxyGatekeeper.GatekeeperResult> verifiedGates = new LinkedHashMap<>();
+                ProxyShieldService.Settings shieldCfg = proxyShield.getSettings();
+                boolean enforceGatekeeper = !ProxyGatekeeper.MODE_OFF.equals(shieldCfg.gatekeeperMode);
+                boolean enforceKillSwitch = shieldCfg.killSwitch;
+                java.util.List<String> blockReasonsSummary = new java.util.ArrayList<>();
+
                 for (Map<String, Object> p : proxies) {
                     String pid = LocalJson.getString(p, "id", "");
                     String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
-                    if (!pid.isEmpty()
-                            && "alive".equals(LocalJson.getString(p, "status", ""))
-                            && ("http".equals(scheme) || "https".equals(scheme))
+                    if (pid.isEmpty()) continue;
+                    proxyById.put(pid, p);
+                    if ("alive".equals(LocalJson.getString(p, "status", ""))
+                            && isSupportedProxyScheme(scheme)
                             && (excludeProxyIds == null || !excludeProxyIds.contains(pid))) {
                         aliveProxyById.put(pid, p);
+                        String rawUrl = rawProxyUrls.getOrDefault(pid, "");
+                        ProxyShieldService.ScanRecord cached = rawUrl.isEmpty() ? null : proxyShield.getCachedScan(rawUrl);
+                        if (cached != null) {
+                            verifiedRecs.put(pid, cached);
+                        }
+                        ProxyGatekeeper.GatekeeperResult gate = proxyShield.evaluateForAutoAssign(
+                                rawUrl,
+                                LocalJson.getString(p, "country", ""),
+                                getInt(p, "latency_ms", 0));
+                        shieldScoreById.put(pid, gate.qualityScore());
+                        if (cached != null) {
+                            verifiedGates.put(pid, gate);
+                        }
+                        if (gate.passed()) {
+                            cleanAliveProxyById.put(pid, p);
+                        } else if (blockReasonsSummary.size() < 3 && !gate.reasons().isEmpty()) {
+                            blockReasonsSummary.add(LocalJson.getString(p, "proxy_masked", pid) + ": " + String.join("; ", gate.reasons()));
+                        }
                     }
                 }
+                Map<String, Map<String, Object>> effectiveAliveById = enforceGatekeeper
+                        ? cleanAliveProxyById
+                        : aliveProxyById;
 
                 Map<String, Object> explicitProxy = null;
                 if (!preferredProxyId.isEmpty()) {
-                    for (Map<String, Object> p : proxies) {
-                        if (preferredProxyId.equals(LocalJson.getString(p, "id", ""))) {
-                            explicitProxy = p;
-                            break;
-                        }
-                    }
-                } else if (aliveProxyById.isEmpty() && (excludeProxyIds == null || excludeProxyIds.isEmpty())) {
-                    try {
-                        freeProxyService.promoteBestProxies(3, "");
-                        proxiesRoot = fetchAdminJson("/admin/proxies");
-                        proxies.clear();
-                        if (proxiesRoot.get("proxies") instanceof java.util.List<?> list2) {
-                            for (Object o : list2) {
-                                if (o instanceof Map<?, ?> m) {
-                                    Map<String, Object> pm = (Map<String, Object>) m;
-                                    proxies.add(pm);
-                                    String pid = LocalJson.getString(pm, "id", "");
-                                    String scheme = LocalJson.getString(pm, "scheme", "").toLowerCase();
-                                    if (!pid.isEmpty() && "alive".equals(LocalJson.getString(pm, "status", ""))
-                                            && ("http".equals(scheme) || "https".equals(scheme))) {
-                                        aliveProxyById.put(pid, pm);
-                                    }
-                                }
-                            }
-                        }
-                    } catch (Exception ignored) {
-                    }
+                    explicitProxy = proxyById.get(preferredProxyId);
                 }
 
                 Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
@@ -667,14 +893,73 @@ public final class MuseApiProxy {
                     targetAcc = poolAccs.get(idx);
                 }
 
+                // Sort alive candidates (prefer clean + high score + low account count + low latency)
+                java.util.List<Map<String, Object>> sortedAlive = new java.util.ArrayList<>(
+                        effectiveAliveById.isEmpty() && !enforceGatekeeper
+                                ? aliveProxyById.values()
+                                : effectiveAliveById.values());
+                sortedAlive.sort((a, b) -> {
+                    int ca = getInt(a, "account_count", 0);
+                    int cb = getInt(b, "account_count", 0);
+                    if (ca != cb) return Integer.compare(ca, cb);
+                    int sa = shieldScoreById.getOrDefault(LocalJson.getString(a, "id", ""), 50);
+                    int sb = shieldScoreById.getOrDefault(LocalJson.getString(b, "id", ""), 50);
+                    if (sa != sb) return Integer.compare(sb, sa);
+                    return Integer.compare(getInt(a, "latency_ms", Integer.MAX_VALUE), getInt(b, "latency_ms", Integer.MAX_VALUE));
+                });
+
+                // For video with Gatekeeper ON: build deep-verified clean pool (bounded live scan up to 4 unscanned proxies)
+                java.util.List<Map<String, Object>> videoCleanPool = new java.util.ArrayList<>();
+                if (isVideo) {
+                    int liveScans = 0;
+                    for (Map<String, Object> cand : sortedAlive) {
+                        String pid = LocalJson.getString(cand, "id", "");
+                        boolean alreadyCached = verifiedGates.containsKey(pid);
+                        if (!alreadyCached && enforceGatekeeper && liveScans >= 4) {
+                            String rUrl = rawProxyUrls.getOrDefault(pid, "");
+                            if (!rUrl.isEmpty()) proxyShield.triggerBackgroundScan(rUrl);
+                            continue;
+                        }
+                        if (!alreadyCached && enforceGatekeeper) liveScans++;
+                        if (verifyVideoProxyForShield(pid, cand, rawProxyUrls, excludeProxyIds, enforceGatekeeper, verifiedRecs, verifiedGates)) {
+                            videoCleanPool.add(cand);
+                        } else {
+                            ProxyGatekeeper.GatekeeperResult g = verifiedGates.get(pid);
+                            if (g != null && !g.reasons().isEmpty() && blockReasonsSummary.size() < 4) {
+                                blockReasonsSummary.add(LocalJson.getString(cand, "proxy_masked", pid) + ": " + String.join("; ", g.reasons()));
+                            }
+                        }
+                    }
+                }
+
                 if (!preferredAccountId.isEmpty() || explicitProxy != null) {
                     String accId = LocalJson.getString(targetAcc, "id", "");
                     String accLabel = LocalJson.getString(targetAcc, "label", accId);
-                    String curProxyId = LocalJson.getString(targetAcc, "proxy_id", "");
-                    Map<String, Object> chosen = explicitProxy != null ? explicitProxy : aliveProxyById.get(curProxyId);
+                    String curProxyId = LocalJson.getString(targetAcc, "proxy_id", "").trim();
+                    Map<String, Object> pinned = !curProxyId.isEmpty() ? proxyById.get(curProxyId) : null;
+
+                    if (isVideo && explicitProxy != null) {
+                        String expId = LocalJson.getString(explicitProxy, "id", "");
+                        boolean expOk = verifyVideoProxyForShield(expId, explicitProxy, rawProxyUrls, excludeProxyIds,
+                                enforceGatekeeper, verifiedRecs, verifiedGates);
+                        if (!expOk && (enforceGatekeeper || enforceKillSwitch)) {
+                            ProxyGatekeeper.GatekeeperResult g = verifiedGates.get(expId);
+                            String reason = (g != null && !g.reasons().isEmpty())
+                                    ? String.join("; ", g.reasons())
+                                    : "Proxy đã chọn không sống hoặc không đạt Gatekeeper";
+                            return buildShieldBlockedMap(accId, reason);
+                        }
+                    }
+
+                    boolean pinnedValid = pinned != null && (!isVideo || verifyVideoProxyForShield(
+                            curProxyId, pinned, rawProxyUrls, excludeProxyIds, enforceGatekeeper, verifiedRecs, verifiedGates));
+                    Map<String, Object> chosen = explicitProxy != null ? explicitProxy : (pinnedValid ? pinned : null);
                     if (chosen == null) {
-                        chosen = findLowestLatencyAliveProxy(proxies, true, excludeProxyIds);
-                        if (chosen == null) chosen = findLowestLatencyAliveProxy(proxies, false, excludeProxyIds);
+                        java.util.List<Map<String, Object>> candidatePool = isVideo
+                                ? videoCleanPool
+                                : (!enforceGatekeeper ? proxies : new java.util.ArrayList<>(cleanAliveProxyById.values()));
+                        chosen = findLowestLatencyAliveProxy(candidatePool, true, excludeProxyIds);
+                        if (chosen == null) chosen = findLowestLatencyAliveProxy(candidatePool, false, excludeProxyIds);
                     }
                     if (chosen != null) {
                         String bestProxyId = LocalJson.getString(chosen, "id", "");
@@ -684,32 +969,38 @@ public final class MuseApiProxy {
                             patchAccountProxy(accId, bestProxyId);
                         }
                         String info = bestProxyMasked + " (" + bestLatency + " ms) · " + accLabel;
+                        if (isVideo) {
+                            return buildVideoAssignedMap(bestProxyId, accId, info, verifiedRecs, verifiedGates, rawProxyUrls);
+                        }
                         return Map.of("proxyId", bestProxyId, "accountId", accId, "info", info);
+                    }
+                    if (isVideo && enforceKillSwitch) {
+                        String detail = aliveProxyById.isEmpty()
+                                ? "Không có proxy nào đang sống (alive)"
+                                : (blockReasonsSummary.isEmpty()
+                                    ? "Không có proxy nào đạt điều kiện Gatekeeper (" + shieldCfg.gatekeeperMode + ")"
+                                    : String.join(" | ", blockReasonsSummary));
+                        return buildShieldBlockedMap(accId, detail);
                     }
                     return Map.of("accountId", accId, "info", "Trực tiếp · " + accLabel);
                 }
 
-                // Auto mode: bao dam TAT CA tai khoan du dieu kien deu co proxy song (khong bo sot TK 2..18)
-                java.util.List<Map<String, Object>> sortedAlive = new java.util.ArrayList<>(aliveProxyById.values());
-                sortedAlive.sort((a, b) -> {
-                    int ca = getInt(a, "account_count", 0);
-                    int cb = getInt(b, "account_count", 0);
-                    if (ca != cb) return Integer.compare(ca, cb);
-                    return Integer.compare(getInt(a, "latency_ms", Integer.MAX_VALUE), getInt(b, "latency_ms", Integer.MAX_VALUE));
-                });
-
+                // Auto mode: for video, enforce 6-layer Gatekeeper even on already-pinned proxies (auto hot-swap dirty/dead proxies)
+                java.util.List<Map<String, Object>> assignPool = isVideo ? videoCleanPool : sortedAlive;
                 int rrP = 0;
                 Map<String, Object> targetProxy = null;
                 for (Map<String, Object> acc : eligible) {
                     String aid = LocalJson.getString(acc, "id", "");
-                    String curP = LocalJson.getString(acc, "proxy_id", "");
-                    Map<String, Object> keep = aliveProxyById.get(curP);
-                    if (keep != null) {
+                    String curP = LocalJson.getString(acc, "proxy_id", "").trim();
+                    Map<String, Object> keep = !curP.isEmpty() ? proxyById.get(curP) : null;
+                    boolean keepOk = keep != null && (!isVideo || verifyVideoProxyForShield(
+                            curP, keep, rawProxyUrls, excludeProxyIds, enforceGatekeeper, verifiedRecs, verifiedGates));
+                    if (keepOk) {
                         if (acc == targetAcc) targetProxy = keep;
                         continue;
                     }
-                    if (!sortedAlive.isEmpty()) {
-                        Map<String, Object> assignP = sortedAlive.get(rrP % sortedAlive.size());
+                    if (!assignPool.isEmpty()) {
+                        Map<String, Object> assignP = assignPool.get(rrP % assignPool.size());
                         rrP++;
                         String newPid = LocalJson.getString(assignP, "id", "");
                         if (!newPid.isEmpty() && !newPid.equals(curP)) {
@@ -726,7 +1017,19 @@ public final class MuseApiProxy {
                     String pid = LocalJson.getString(targetProxy, "id", "");
                     String pMask = LocalJson.getString(targetProxy, "proxy_masked", pid);
                     int pLat = getInt(targetProxy, "latency_ms", 0);
-                    return Map.of("proxyId", pid, "accountId", tId, "info", pMask + " (" + pLat + " ms) · " + tLabel);
+                    String info = pMask + " (" + pLat + " ms) · " + tLabel;
+                    if (isVideo) {
+                        return buildVideoAssignedMap(pid, tId, info, verifiedRecs, verifiedGates, rawProxyUrls);
+                    }
+                    return Map.of("proxyId", pid, "accountId", tId, "info", info);
+                }
+                if (isVideo && enforceKillSwitch) {
+                    String detail = aliveProxyById.isEmpty()
+                            ? "Không có proxy nào đang sống (alive)"
+                            : (blockReasonsSummary.isEmpty()
+                                ? "Tất cả " + aliveProxyById.size() + " proxy sống đều bị Gatekeeper chặn (" + shieldCfg.gatekeeperMode + ")"
+                                : String.join(" | ", blockReasonsSummary));
+                    return buildShieldBlockedMap(tId, detail);
                 }
                 return Map.of("accountId", tId, "info", "Trực tiếp · " + tLabel);
             } catch (Exception e) {
@@ -815,7 +1118,7 @@ public final class MuseApiProxy {
         return Map.of();
     }
 
-    private static Map<String, Object> findLowestLatencyAliveProxy(
+    static Map<String, Object> findLowestLatencyAliveProxy(
             java.util.List<Map<String, Object>> proxies,
             boolean requireIdle,
             java.util.Set<String> excludeProxyIds) {
@@ -826,7 +1129,7 @@ public final class MuseApiProxy {
             if (excludeProxyIds != null && excludeProxyIds.contains(pid)) continue;
             if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
             String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
-            if (!"http".equals(scheme) && !"https".equals(scheme)) continue;
+            if (!isSupportedProxyScheme(scheme)) continue;
             if (requireIdle && getInt(p, "account_count", 0) > 0) continue;
             int lat = getInt(p, "latency_ms", Integer.MAX_VALUE);
             if (lat <= 0) lat = Integer.MAX_VALUE - 1;
@@ -897,7 +1200,10 @@ public final class MuseApiProxy {
                 if (remoteEmpty && hasLocal) {
                     runtimeService.syncNowBlocking(false);
                     resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
+                    parsed = LocalJson.parseObject(new String(resp.body(), StandardCharsets.UTF_8));
                 }
+                sendJson(exchange, resp.statusCode(), enrichProxiesPayload(parsed));
+                return;
             }
             addCorsHeaders(exchange.getResponseHeaders());
             exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
@@ -910,7 +1216,7 @@ public final class MuseApiProxy {
             }
         } catch (IOException ioEx) {
             if (!isOfflineException(ioEx)) throw ioEx;
-            sendJson(exchange, 200, runtimeService.getCachedProxiesResponse());
+            sendJson(exchange, 200, enrichProxiesPayload(runtimeService.getCachedProxiesResponse()));
         }
     }
 
@@ -1058,20 +1364,6 @@ public final class MuseApiProxy {
                 }
             }
             Map<String, Object> best = findLowestLatencyAliveProxy(proxies, false, java.util.Set.of());
-            if (best == null) {
-                try {
-                    freeProxyService.promoteBestProxies(1, "");
-                    proxiesRoot = fetchAdminJson("/admin/proxies");
-                    proxies.clear();
-                    if (proxiesRoot.get("proxies") instanceof java.util.List<?> list2) {
-                        for (Object o : list2) {
-                            if (o instanceof Map<?, ?> m) proxies.add((Map<String, Object>) m);
-                        }
-                    }
-                    best = findLowestLatencyAliveProxy(proxies, false, java.util.Set.of());
-                } catch (Exception ignored) {
-                }
-            }
             return best != null ? LocalJson.getString(best, "id", "") : "";
         } catch (Exception e) {
             return "";
@@ -1231,6 +1523,199 @@ public final class MuseApiProxy {
     }
 
     @SuppressWarnings("unchecked")
+    private void handleVideoStudio(HttpExchange exchange, String method, String path) throws Exception {
+        if ("/api/video-studio/template".equals(path) && "GET".equals(method)) {
+            boolean hasFfmpeg = scriptStudio.resolveFfmpegExecutable() != null;
+            sendJson(exchange, 200, Map.of(
+                    "ok", true,
+                    "defaultPromptTemplate", CgVideoStudioService.DEFAULT_CG_PROMPT_TEMPLATE,
+                    "ffmpegAvailable", hasFfmpeg
+            ));
+            return;
+        }
+        if (!"POST".equals(method)) {
+            sendError(exchange, 405, "Chỉ hỗ trợ POST cho endpoint video-studio");
+            return;
+        }
+        byte[] raw = exchange.getRequestBody().readAllBytes();
+        Map<String, Object> body = raw.length > 0
+                ? new LinkedHashMap<>(LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8)))
+                : new LinkedHashMap<>();
+
+        if ("/api/video-studio/analyze".equals(path)) {
+            String accId = LocalJson.getString(body, "account_id", "").trim();
+            String prxId = LocalJson.getString(body, "proxy_id", "").trim();
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+            try {
+                sendJson(exchange, 200, cgVideoStudio.analyzeToCgJson(body));
+            } catch (IllegalArgumentException e) {
+                sendError(exchange, 400, e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/validate-json".equals(path)) {
+            try {
+                String jsonText = LocalJson.getString(body, "jsonText", "");
+                Map<String, Object> normalized = cgVideoStudio.parseAndNormalizeConfig(jsonText, Map.of());
+                sendJson(exchange, 200, Map.of(
+                        "ok", true,
+                        "config", normalized,
+                        "jsonText", CgVideoStudioService.prettyPrintJson(normalized),
+                        "clipPlan", cgVideoStudio.buildClipPlan(normalized)
+                ));
+            } catch (Exception e) {
+                sendError(exchange, 400, "JSON không hợp lệ: " + e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/procedural".equals(path)) {
+            try {
+                sendJson(exchange, 200, cgVideoStudio.generateProceduralArtifacts(body));
+            } catch (Exception e) {
+                sendError(exchange, 400, e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/render-act".equals(path)) {
+            String accId = LocalJson.getString(body, "account_id", "").trim();
+            String prxId = LocalJson.getString(body, "proxy_id", "").trim();
+            Map<String, Object> cfg = body.get("config") instanceof Map<?, ?> m
+                    ? new LinkedHashMap<>((Map<String, Object>) m)
+                    : cgVideoStudio.parseAndNormalizeConfig(LocalJson.getString(body, "jsonText", ""), Map.of());
+            cfg = cgVideoStudio.normalizeConfigMap(cfg, Map.of());
+
+            java.util.List<Map<String, Object>> sbList = cfg.get("storyboard") instanceof java.util.List<?> l
+                    ? (java.util.List<Map<String, Object>>) (java.util.List<?>) l
+                    : java.util.List.of();
+            int actIndex = 0;
+            if (body.get("actIndex") instanceof Number n) actIndex = n.intValue();
+            if (actIndex < 0 || actIndex >= sbList.size()) {
+                sendError(exchange, 400, "Chỉ số hồi (actIndex) không hợp lệ.");
+                return;
+            }
+            Map<String, Object> act = new LinkedHashMap<>(sbList.get(actIndex));
+            String customDesc = LocalJson.getString(body, "descriptionOverride", "").trim();
+            if (!customDesc.isEmpty()) act.put("description", customDesc);
+
+            String promptOverride = LocalJson.getString(body, "promptOverride", "").trim();
+            String prompt = promptOverride.isEmpty()
+                    ? cgVideoStudio.buildMuseVideoPromptForAct(cfg, act, actIndex, sbList.size())
+                    : promptOverride;
+
+            int clipDur = 5;
+            if (body.get("duration") instanceof Number n) {
+                int rawDur = n.intValue();
+                clipDur = rawDur >= 9 ? 10 : (rawDur >= 7 ? 8 : 5);
+            } else if (act.get("time_range_sec") instanceof java.util.List<?> tr && tr.size() >= 2) {
+                double span = Double.parseDouble(String.valueOf(tr.get(1))) - Double.parseDouble(String.valueOf(tr.get(0)));
+                clipDur = span >= 9.0 ? 10 : (span >= 7.0 ? 8 : 5);
+            }
+            Map<String, Object> fmt = cfg.get("format_spec") instanceof Map<?, ?> fm ? (Map<String, Object>) fm : Map.of();
+            String aspectRatio = LocalJson.getString(body, "aspectRatio", LocalJson.getString(fmt, "aspect_ratio", "16:9"));
+            if (!"9:16".equals(aspectRatio) && !"1:1".equals(aspectRatio)) aspectRatio = "16:9";
+
+            java.util.List<String> refImages = new java.util.ArrayList<>();
+            if (body.get("images") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    String s = String.valueOf(o).trim();
+                    if (!s.isEmpty()) refImages.add(s);
+                }
+            }
+
+            Map<String, Object> vidReq = new LinkedHashMap<>();
+            vidReq.put("model", "muse-video");
+            vidReq.put("prompt", prompt);
+            vidReq.put("duration", clipDur);
+            vidReq.put("aspect_ratio", aspectRatio);
+            if (!refImages.isEmpty()) {
+                vidReq.put("images", refImages);
+            }
+            if (body.containsKey("startFrame")) vidReq.put("startFrame", body.get("startFrame"));
+            if (body.containsKey("originalImages")) vidReq.put("originalImages", body.get("originalImages"));
+            if (body.containsKey("lockedDna")) vidReq.put("lockedDna", body.get("lockedDna"));
+            if (body.containsKey("seed")) vidReq.put("seed", body.get("seed"));
+            if (body.containsKey("includeOriginalRefs")) vidReq.put("includeOriginalRefs", body.get("includeOriginalRefs"));
+            String vp = GoogleFlowAccountService.normalizeProvider(
+                    LocalJson.getString(body, "video_provider", LocalJson.getString(body, "provider", "muse")));
+            if (GoogleFlowAccountService.PROVIDER_FLOW.equals(vp)
+                    || GoogleFlowAccountService.PROVIDER_VEO.equals(vp)) {
+                vidReq.put("video_provider", vp);
+                if (body.containsKey("google_model")) vidReq.put("google_model", body.get("google_model"));
+                if (body.containsKey("google_mode")) vidReq.put("google_mode", body.get("google_mode"));
+                if (body.containsKey("google_account_id")) vidReq.put("google_account_id", body.get("google_account_id"));
+                if (body.containsKey("fallback_to_muse")) vidReq.put("fallback_to_muse", body.get("fallback_to_muse"));
+                boolean hadStart = !LocalJson.getString(vidReq, "startFrame", "").trim().isEmpty();
+                Map<String, Object> museBackup = new LinkedHashMap<>(vidReq);
+                cgVideoStudio.prepareChainedVideoPayload(vidReq);
+                if (hadStart) vidReq.put("has_start_frame", true);
+                boolean allowFb = Boolean.TRUE.equals(vidReq.get("fallback_to_muse"));
+                GoogleVideoTaskService.MuseFallbackBlocking fb = allowFb
+                        ? (reason -> runMuseVideoFallbackBlocking(museBackup, prxId))
+                        : null;
+                sendJson(exchange, 200, googleVideoTasks.createTask(vidReq, fb));
+                return;
+            }
+            forwardVideoGenerationWithFailover(exchange, "/v1/videos/generations", vidReq, accId, prxId);
+            return;
+        }
+
+        if ("/api/video-studio/extract-last-frame".equals(path)) {
+            try {
+                sendJson(exchange, 200, cgVideoStudio.extractLastFrame(body));
+            } catch (IllegalArgumentException e) {
+                sendError(exchange, 400, e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/refine-continuity".equals(path)) {
+            assignProxyForCapability("chat",
+                    LocalJson.getString(body, "account_id", "").trim(),
+                    LocalJson.getString(body, "proxy_id", "").trim(),
+                    java.util.Set.of());
+            try {
+                sendJson(exchange, 200, cgVideoStudio.refineContinuityDna(body));
+            } catch (IllegalArgumentException e) {
+                sendError(exchange, 400, e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/merge-seamless".equals(path)) {
+            java.util.List<String> urls = new java.util.ArrayList<>();
+            if (body.get("urls") instanceof java.util.List<?> list) {
+                for (Object o : list) urls.add(String.valueOf(o));
+            }
+            String title = LocalJson.getString(body, "title", "cg-seamless");
+            double trimSec = 0.08;
+            if (body.get("trimJoinSec") instanceof Number n) {
+                trimSec = n.doubleValue();
+            }
+            try {
+                sendJson(exchange, 200, cgVideoStudio.mergeSeamlessClips(urls, title, trimSec));
+            } catch (IllegalArgumentException e) {
+                sendError(exchange, 400, e.getMessage());
+            }
+            return;
+        }
+
+        if ("/api/video-studio/merge".equals(path)) {
+            java.util.List<String> urls = new java.util.ArrayList<>();
+            if (body.get("urls") instanceof java.util.List<?> list) {
+                for (Object o : list) urls.add(String.valueOf(o));
+            }
+            String title = LocalJson.getString(body, "title", "cg-procedural");
+            sendJson(exchange, 200, scriptStudio.mergeScenesFfmpeg(urls, title));
+            return;
+        }
+
+        sendError(exchange, 404, "Không tìm thấy endpoint video-studio: " + path);
+    }
+
+    @SuppressWarnings("unchecked")
     private void handleScriptVideo(HttpExchange exchange, String method, String path) throws Exception {
         if ("/api/script-video/saved".equals(path) && "GET".equals(method)) {
             sendJson(exchange, 200, scriptStudio.listSavedScripts());
@@ -1277,13 +1762,32 @@ public final class MuseApiProxy {
             sendJson(exchange, 200, scriptStudio.generatePlan(body, resolveApiKey()));
             return;
         }
-        if ("/api/script-video/render-scene".equals(path)) {
+        if ("/api/script-video/rewrite-scene".equals(path)) {
             String accId = LocalJson.getString(body, "account_id", "");
             String prxId = LocalJson.getString(body, "proxy_id", "");
-            assignProxyForCapability("video", accId, prxId, java.util.Set.of());
+            assignProxyForCapability("chat", accId, prxId, java.util.Set.of());
+            sendJson(exchange, 200, scriptStudio.rewriteScene(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/script-video/regen-char-image".equals(path)) {
+            assignProxyForCapability("image", "", "", java.util.Set.of());
+            sendJson(exchange, 200, scriptStudio.regenerateCharacterImage(body, resolveApiKey()));
+            return;
+        }
+        if ("/api/script-video/render-scene".equals(path)) {
+            String accId = LocalJson.getString(body, "account_id", "").trim();
+            String prxId = LocalJson.getString(body, "proxy_id", "").trim();
+            String videoProvider = GoogleFlowAccountService.normalizeProvider(
+                    LocalJson.getString(body, "video_provider", LocalJson.getString(body, "provider", "muse")));
+            boolean isGoogleProv = GoogleFlowAccountService.PROVIDER_FLOW.equals(videoProvider)
+                    || GoogleFlowAccountService.PROVIDER_VEO.equals(videoProvider);
 
             String prompt = scriptStudio.buildSceneVideoPrompt(body);
-            String aspectRatio = LocalJson.getString(body, "aspectRatio", "9:16");
+            String aspectRatio = LocalJson.getString(body, "aspectRatio", LocalJson.getString(body, "aspect_ratio", "9:16"));
+            int durationSec = ScriptStudioService.normalizeSceneDuration(
+                    getInt(body, "durationSec", getInt(body, "duration", 10)));
+            String startFrame = LocalJson.getString(body, "startFrame", "").trim();
+
             java.util.List<String> refImages = new java.util.ArrayList<>();
             if (body.get("referenceImages") instanceof java.util.List<?> list) {
                 for (Object o : list) {
@@ -1315,18 +1819,59 @@ public final class MuseApiProxy {
                 }
             }
 
+            java.util.List<String> mergedImages = new java.util.ArrayList<>();
+            if (!startFrame.isEmpty()) {
+                mergedImages.add(startFrame);
+            }
+            for (String img : refImages) {
+                if (mergedImages.size() >= 4) break;
+                if (!mergedImages.contains(img)) mergedImages.add(img);
+            }
+
             Map<String, Object> vidReq = new LinkedHashMap<>();
             vidReq.put("model", "muse-video");
             vidReq.put("prompt", prompt);
-            vidReq.put("duration", 10);
+            vidReq.put("duration", durationSec);
             vidReq.put("aspect_ratio", aspectRatio);
-            if (!refImages.isEmpty()) {
-                vidReq.put("images", refImages);
+            if (!mergedImages.isEmpty()) {
+                vidReq.put("images", mergedImages);
+            }
+            boolean autoDeleteChat = body.containsKey("auto_delete_chat")
+                    ? !Boolean.FALSE.equals(body.get("auto_delete_chat"))
+                    : (googleAccounts == null || googleAccounts.isAutoDeleteVideoChat());
+            vidReq.put("auto_delete_chat", autoDeleteChat);
+
+            if (isGoogleProv) {
+                vidReq.put("video_provider", videoProvider);
+                if (body.containsKey("google_model")) vidReq.put("google_model", body.get("google_model"));
+                if (body.containsKey("google_mode")) vidReq.put("google_mode", body.get("google_mode"));
+                if (body.containsKey("google_account_id")) vidReq.put("google_account_id", body.get("google_account_id"));
+                if (body.containsKey("google_cdp_port")) vidReq.put("google_cdp_port", body.get("google_cdp_port"));
+                if (!startFrame.isEmpty()) vidReq.put("has_start_frame", true);
+                boolean allowFb = Boolean.TRUE.equals(body.get("fallback_to_muse"));
+                Map<String, Object> museBackup = new LinkedHashMap<>(vidReq);
+                GoogleVideoTaskService.MuseFallbackBlocking fb = allowFb
+                        ? (reason -> runMuseVideoFallbackBlocking(museBackup, prxId))
+                        : null;
+                sendJson(exchange, 200, googleVideoTasks.createTask(vidReq, fb));
+                return;
+            }
+
+            Map<String, String> pick = assignProxyForCapability("video", accId, prxId, java.util.Set.of());
+            if ("true".equals(pick.get("shieldBlocked"))) {
+                sendShieldBlocked(exchange, pick.getOrDefault("shieldError",
+                        "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo video bằng Cookie để chống rò IP gốc VN."));
+                return;
+            }
+            String assignedInfo = pick.getOrDefault("info", "");
+            String shieldSummary = pick.getOrDefault("shieldSummary", "");
+            if (!accId.isEmpty()) {
+                vidReq.put("account_id", accId);
             }
 
             HttpRequest.Builder reqB = HttpRequest.newBuilder()
                     .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/generations"))
-                    .timeout(Duration.ofMinutes(3))
+                    .timeout(Duration.ofSeconds(210))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(vidReq)));
             String apiKey = resolveApiKey();
@@ -1334,6 +1879,8 @@ public final class MuseApiProxy {
 
             HttpResponse<byte[]> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
             addCorsHeaders(exchange.getResponseHeaders());
+            if (!assignedInfo.isEmpty()) exchange.getResponseHeaders().set("X-Auto-Proxy", assignedInfo);
+            if (!shieldSummary.isEmpty()) exchange.getResponseHeaders().set("X-Proxy-Shield", shieldSummary);
             exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
             byte[] outBytes = resp.body();
             exchange.sendResponseHeaders(resp.statusCode(), outBytes.length == 0 ? -1 : outBytes.length);
@@ -1362,7 +1909,18 @@ public final class MuseApiProxy {
                 for (Object o : list) urls.add(String.valueOf(o));
             }
             String title = LocalJson.getString(body, "title", "tap-phim");
-            sendJson(exchange, 200, scriptStudio.mergeScenesFfmpeg(urls, title));
+            double trimJoin = 0.0;
+            if (body.get("trimJoinSec") instanceof Number n) {
+                trimJoin = n.doubleValue();
+            } else if (Boolean.TRUE.equals(body.get("seamless"))) {
+                trimJoin = 0.08;
+            }
+            boolean burnSub = Boolean.TRUE.equals(body.get("burnSubtitles"));
+            String srt = LocalJson.getString(body, "srt", "");
+            if (burnSub && srt.isBlank() && body.get("episode") instanceof Map<?, ?> epMap) {
+                srt = scriptStudio.generateSrt((Map<String, Object>) epMap);
+            }
+            sendJson(exchange, 200, scriptStudio.mergeScenesFfmpeg(urls, title, trimJoin, srt, burnSub));
             return;
         }
         sendError(exchange, 404, "Không tìm thấy endpoint script-video: " + path);
@@ -1600,7 +2158,14 @@ public final class MuseApiProxy {
 
             String accId = LocalJson.getString(body, "account_id", "");
             String prxId = LocalJson.getString(body, "proxy_id", "");
-            assignProxyForCapability("video", accId, prxId, java.util.Set.of());
+            Map<String, String> pick = assignProxyForCapability("video", accId, prxId, java.util.Set.of());
+            if ("true".equals(pick.get("shieldBlocked"))) {
+                sendShieldBlocked(exchange, pick.getOrDefault("shieldError",
+                        "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo video bằng Cookie để chống rò IP gốc VN."));
+                return;
+            }
+            String assignedInfo = pick.getOrDefault("info", "");
+            String shieldSummary = pick.getOrDefault("shieldSummary", "");
 
             String prompt = skillKnowledge.buildVideoPrompt(skills, topic, extraNotes);
             Map<String, Object> vidReq = new LinkedHashMap<>();
@@ -1611,7 +2176,7 @@ public final class MuseApiProxy {
 
             HttpRequest.Builder reqB = HttpRequest.newBuilder()
                     .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/generations"))
-                    .timeout(Duration.ofMinutes(3))
+                    .timeout(Duration.ofSeconds(210))
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(vidReq)));
             String apiKey = resolveApiKey();
@@ -1619,6 +2184,8 @@ public final class MuseApiProxy {
 
             HttpResponse<byte[]> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
             addCorsHeaders(exchange.getResponseHeaders());
+            if (!assignedInfo.isEmpty()) exchange.getResponseHeaders().set("X-Auto-Proxy", assignedInfo);
+            if (!shieldSummary.isEmpty()) exchange.getResponseHeaders().set("X-Proxy-Shield", shieldSummary);
             exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
             byte[] outBytes = resp.body();
             exchange.sendResponseHeaders(resp.statusCode(), outBytes.length == 0 ? -1 : outBytes.length);
@@ -1674,114 +2241,6 @@ public final class MuseApiProxy {
             return;
         }
         sendError(exchange, 404, "Không tìm thấy endpoint knowledge: " + path);
-    }
-
-    private void handleFreeProxies(HttpExchange exchange, String method, String path, String query) throws Exception {
-        if ("/api/free-proxies".equals(path) && "GET".equals(method)) {
-            String statusFilter = "";
-            String countryFilter = "";
-            boolean onlyNew = false;
-            if (query != null) {
-                for (String part : query.split("&")) {
-                    int eq = part.indexOf('=');
-                    if (eq > 0) {
-                        String k = part.substring(0, eq);
-                        String v = java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
-                        if ("status".equals(k)) statusFilter = v;
-                        if ("country".equals(k)) countryFilter = v;
-                        if ("onlyNew".equals(k)) onlyNew = "true".equalsIgnoreCase(v);
-                    }
-                }
-            }
-            sendJson(exchange, 200, freeProxyService.snapshot(statusFilter, countryFilter, onlyNew));
-            return;
-        }
-        if ("/api/free-proxies".equals(path) && "DELETE".equals(method)) {
-            freeProxyService.clearPool();
-            sendJson(exchange, 200, freeProxyService.snapshot("", "", false));
-            return;
-        }
-        if ("/api/free-proxies/clear-dead".equals(path) && "POST".equals(method)) {
-            sendJson(exchange, 200, freeProxyService.deleteDeadProxies());
-            return;
-        }
-        if ("/api/free-proxies/fetch".equals(path) && "POST".equals(method)) {
-            byte[] raw = exchange.getRequestBody().readAllBytes();
-            boolean includeOptional = true;
-            String country = "";
-            if (raw.length > 0) {
-                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-                if (body.get("includeOptional") instanceof Boolean b) includeOptional = b;
-                country = LocalJson.getString(body, "country", "");
-            }
-            sendJson(exchange, 200, freeProxyService.fetchNewProxies(includeOptional, country));
-            return;
-        }
-        if ("/api/free-proxies/load-local".equals(path) && "POST".equals(method)) {
-            byte[] raw = exchange.getRequestBody().readAllBytes();
-            String country = "";
-            boolean saveToLocal = true;
-            java.util.List<Map<String, String>> uploadedFiles = new java.util.ArrayList<>();
-            if (raw.length > 0) {
-                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-                country = LocalJson.getString(body, "country", "");
-                if (body.get("saveToLocal") instanceof Boolean b) saveToLocal = b;
-                if (body.get("files") instanceof java.util.List<?> fl) {
-                    for (Object fo : fl) {
-                        if (fo instanceof Map<?, ?> fm) {
-                            String name = fm.get("name") != null ? String.valueOf(fm.get("name")) : "local-proxies.json";
-                            String content = fm.get("content") != null ? String.valueOf(fm.get("content")) : "";
-                            if (!content.isBlank()) {
-                                uploadedFiles.add(Map.of("name", name, "content", content));
-                            }
-                        }
-                    }
-                }
-            }
-            sendJson(exchange, 200, freeProxyService.loadFromLocal(uploadedFiles, country, saveToLocal));
-            return;
-        }
-        if ("/api/free-proxies/check".equals(path) && "POST".equals(method)) {
-            sendJson(exchange, 200, freeProxyService.startCheckAll());
-            return;
-        }
-        if ("/api/free-proxies/one-for-all".equals(path) && "POST".equals(method)) {
-            byte[] raw = exchange.getRequestBody().readAllBytes();
-            boolean includeOptional = true;
-            String country = "";
-            if (raw.length > 0) {
-                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-                if (body.get("includeOptional") instanceof Boolean b) includeOptional = b;
-                country = LocalJson.getString(body, "country", "");
-            }
-            sendJson(exchange, 200, freeProxyService.startOneForAll(includeOptional, country));
-            return;
-        }
-        if ("/api/free-proxies/check-one".equals(path) && "POST".equals(method)) {
-            byte[] raw = exchange.getRequestBody().readAllBytes();
-            String proxyUrl = "";
-            if (raw.length > 0) {
-                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-                proxyUrl = LocalJson.getString(body, "proxyUrl", "");
-            }
-            sendJson(exchange, 200, freeProxyService.checkSingleProxy(proxyUrl));
-            return;
-        }
-        if ("/api/free-proxies/promote".equals(path) && "POST".equals(method)) {
-            byte[] raw = exchange.getRequestBody().readAllBytes();
-            int count = 1;
-            String specificUrl = "";
-            if (raw.length > 0) {
-                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
-                if (body.get("count") instanceof Number n) count = n.intValue();
-                specificUrl = LocalJson.getString(body, "proxyUrl", "");
-            }
-            Map<String, Object> res = freeProxyService.promoteBestProxies(count, specificUrl);
-            runtimeService.syncNowBlocking(true);
-            sendJson(exchange, 200, res);
-            return;
-        }
-        sendError(exchange, 404, "Không tìm thấy endpoint free-proxies: " + path);
     }
 
     private void handleUpdateConfig(HttpExchange exchange) throws IOException {
@@ -1873,7 +2332,7 @@ public final class MuseApiProxy {
 
         HttpRequest.Builder builder = HttpRequest.newBuilder()
                 .uri(URI.create(config.getPythonBaseUrl() + targetPathAndQuery))
-                .timeout(Duration.ofMinutes(3));
+                .timeout(Duration.ofSeconds(210));
 
         String reqContentType = exchange.getRequestHeaders().getFirst("Content-Type");
         if (forceJson) {
@@ -2148,6 +2607,22 @@ public final class MuseApiProxy {
             sendJson(exchange, 200, comicStudio.generateScript(body));
             return;
         }
+        if ("/api/comic/parse-story-file".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = raw.length > 0
+                    ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                    : Map.of();
+            sendJson(exchange, 200, comicStudio.parseStoryUpload(body));
+            return;
+        }
+        if ("/api/comic/script-job".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = raw.length > 0
+                    ? LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8))
+                    : Map.of();
+            sendJson(exchange, 200, comicStudio.startScriptJob(body));
+            return;
+        }
         if ("/api/comic/suggest-idea".equals(path) && "POST".equals(method)) {
             byte[] raw = exchange.getRequestBody().readAllBytes();
             Map<String, Object> body = raw.length > 0
@@ -2240,6 +2715,22 @@ public final class MuseApiProxy {
                         sendJson(exchange, 200, comicStudio.startJob(projectId, jobAction, body));
                         return;
                     }
+                    case "script-resume" -> {
+                        sendJson(exchange, 200, comicStudio.resumeScriptJob(projectId, body));
+                        return;
+                    }
+                    case "bible" -> {
+                        sendJson(exchange, 200, comicStudio.updateStoryBible(projectId, body));
+                        return;
+                    }
+                    case "script-redo-chunk" -> {
+                        sendJson(exchange, 200, comicStudio.redoScriptChunk(projectId, body));
+                        return;
+                    }
+                    case "script-rewrite-page" -> {
+                        sendJson(exchange, 200, comicStudio.rewriteScriptPage(projectId, body));
+                        return;
+                    }
                     case "upload" -> {
                         sendJson(exchange, 200, comicStudio.uploadAsset(
                                 projectId,
@@ -2322,6 +2813,27 @@ public final class MuseApiProxy {
                         sendJson(exchange, 200, comicStudio.mergeAnimationEpisode(projectId, body));
                         return;
                     }
+                    case "anim/extract-frame" -> {
+                        sendJson(exchange, 200, comicStudio.extractSceneLastFrame(
+                                projectId, LocalJson.getString(body, "sceneId", "")));
+                        return;
+                    }
+                    case "anim/refine-dna" -> {
+                        assignProxyForCapability("chat",
+                                LocalJson.getString(body, "account_id", "").trim(),
+                                LocalJson.getString(body, "proxy_id", "").trim(),
+                                java.util.Set.of());
+                        sendJson(exchange, 200, comicStudio.refineAnimContinuityDna(projectId, body));
+                        return;
+                    }
+                    case "anim/preview-prompt" -> {
+                        sendJson(exchange, 200, comicStudio.previewAnimationScenePrompt(projectId, body));
+                        return;
+                    }
+                    case "anim/upload-bgm" -> {
+                        sendJson(exchange, 200, comicStudio.uploadAnimationBgm(projectId, body));
+                        return;
+                    }
                     default -> {
                     }
                 }
@@ -2340,6 +2852,530 @@ public final class MuseApiProxy {
         sendError(exchange, 404, "Endpoint Comic Studio không tồn tại: " + path);
     }
 
+    @SuppressWarnings("unchecked")
+    private void handleGoogleAccounts(HttpExchange exchange, String method, String path) throws Exception {
+        if ("/api/google/accounts".equals(path) && "GET".equals(method)) {
+            sendJson(exchange, 200, googleAccounts.listStateForUi());
+            return;
+        }
+        if ("/api/google/accounts/flow".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            GoogleFlowAccountService.FlowProfile created = googleAccounts.addFlowProfile(body);
+            sendJson(exchange, 200, Map.of("ok", true, "profile", googleAccounts.flowProfileToUiMap(created)));
+            return;
+        }
+        if ("/api/google/accounts/veo".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            GoogleFlowAccountService.GeminiKey created = googleAccounts.addGeminiKey(body);
+            sendJson(exchange, 200, Map.of("ok", true, "key", googleAccounts.geminiKeyToUiMap(created)));
+            return;
+        }
+        String prefix = "/api/google/accounts/";
+        if (path.startsWith(prefix)) {
+            String rest = path.substring(prefix.length());
+            String[] parts = rest.split("/");
+            if (parts.length >= 2) {
+                String kind = parts[0];
+                String id = parts[1];
+                if (parts.length == 2 && "PATCH".equals(method)) {
+                    Map<String, Object> body = readJsonBody(exchange);
+                    Map<String, Object> updated = googleAccounts.updateAccount(kind, id, body);
+                    sendJson(exchange, 200, Map.of("ok", true, "account", updated));
+                    return;
+                }
+                if (parts.length == 2 && "DELETE".equals(method)) {
+                    boolean removed = googleAccounts.deleteAccount(kind, id);
+                    sendJson(exchange, removed ? 200 : 404, Map.of("ok", removed));
+                    return;
+                }
+                if (parts.length == 3 && "POST".equals(method)) {
+                    String action = parts[2];
+                    if ("flow".equalsIgnoreCase(kind) && "launch".equalsIgnoreCase(action)) {
+                        GoogleFlowAccountService.FlowProfile p = googleAccounts.getFlowProfile(id);
+                        if (p == null) {
+                            sendError(exchange, 404, "Không tìm thấy Google Flow profile: " + id);
+                            return;
+                        }
+                        sendJson(exchange, 200, googleFlowCdp.launchProfile(p));
+                        return;
+                    }
+                    if ("flow".equalsIgnoreCase(kind) && "test".equalsIgnoreCase(action)) {
+                        GoogleFlowAccountService.FlowProfile p = googleAccounts.getFlowProfile(id);
+                        if (p == null) {
+                            sendError(exchange, 404, "Không tìm thấy Google Flow profile: " + id);
+                            return;
+                        }
+                        sendJson(exchange, 200, googleFlowCdp.checkProfileSession(p));
+                        return;
+                    }
+                    if ("veo".equalsIgnoreCase(kind) && "test".equalsIgnoreCase(action)) {
+                        GoogleFlowAccountService.GeminiKey k = googleAccounts.getGeminiKey(id);
+                        if (k == null) {
+                            sendError(exchange, 404, "Không tìm thấy Gemini Veo API Key: " + id);
+                            return;
+                        }
+                        Map<String, Object> check = googleVeoClient.testApiKey(k.apiKey);
+                        boolean ok = Boolean.TRUE.equals(check.get("ok"));
+                        String st = LocalJson.getString(check, "status", ok ? "ready" : "error");
+                        String msg = LocalJson.getString(check, "message", "");
+                        googleAccounts.updateRuntimeStatus("veo", k.id, st, ok ? "" : msg);
+                        sendJson(exchange, 200, check);
+                        return;
+                    }
+                }
+            }
+        }
+        sendError(exchange, 404, "Endpoint Google Flow/Veo không tồn tại: " + path);
+    }
+
+    private void handleGoogleMedia(HttpExchange exchange, String filename) throws IOException {
+        java.nio.file.Path file = googleVideoTasks.resolveMediaFile(filename);
+        if (file == null) {
+            sendError(exchange, 404, "Không tìm thấy tệp video Google Media.");
+            return;
+        }
+        long totalLen = java.nio.file.Files.size(file);
+        Headers h = exchange.getResponseHeaders();
+        addCorsHeaders(h);
+        h.set("Content-Type", "video/mp4");
+        h.set("Accept-Ranges", "bytes");
+        h.set("Cache-Control", "no-cache");
+
+        String rangeHeader = exchange.getRequestHeaders().getFirst("Range");
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
+            String spec = rangeHeader.substring("bytes=".length()).split(",")[0].trim();
+            int dash = spec.indexOf('-');
+            if (dash >= 0) {
+                try {
+                    long start;
+                    long end;
+                    String sPart = spec.substring(0, dash).trim();
+                    String ePart = spec.substring(dash + 1).trim();
+                    if (sPart.isEmpty()) {
+                        long suffix = Long.parseLong(ePart);
+                        start = Math.max(0, totalLen - suffix);
+                        end = totalLen - 1;
+                    } else {
+                        start = Long.parseLong(sPart);
+                        end = ePart.isEmpty() ? (totalLen - 1) : Math.min(totalLen - 1, Long.parseLong(ePart));
+                    }
+                    if (start < 0 || start >= totalLen || end < start) {
+                        h.set("Content-Range", "bytes */" + totalLen);
+                        exchange.sendResponseHeaders(416, -1);
+                        return;
+                    }
+                    long chunkLen = (end - start) + 1;
+                    h.set("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                    exchange.sendResponseHeaders(206, chunkLen);
+                    try (var ch = java.nio.file.Files.newByteChannel(file, java.nio.file.StandardOpenOption.READ);
+                         OutputStream out = exchange.getResponseBody()) {
+                        ch.position(start);
+                        byte[] buf = new byte[65536];
+                        var bb = java.nio.ByteBuffer.wrap(buf);
+                        long rem = chunkLen;
+                        while (rem > 0) {
+                            bb.clear();
+                            if (rem < buf.length) bb.limit((int) rem);
+                            int read = ch.read(bb);
+                            if (read <= 0) break;
+                            out.write(buf, 0, read);
+                            rem -= read;
+                        }
+                    }
+                    return;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
+        exchange.sendResponseHeaders(200, totalLen);
+        try (InputStream in = java.nio.file.Files.newInputStream(file);
+             OutputStream out = exchange.getResponseBody()) {
+            byte[] buf = new byte[65536];
+            int r;
+            while ((r = in.read(buf)) > 0) {
+                out.write(buf, 0, r);
+            }
+        }
+    }
+
+    private GoogleVideoTaskService.VideoGenResult runMuseVideoFallbackBlocking(
+            Map<String, Object> rawBody, String preferredProxyId) throws Exception {
+        long t0 = System.currentTimeMillis();
+        Map<String, Object> body = new LinkedHashMap<>(rawBody);
+        body.remove("video_provider");
+        body.remove("google_model");
+        body.remove("google_mode");
+        body.remove("google_account_id");
+        body.remove("fallback_to_muse");
+        body.remove("account_id");
+        body.remove("proxy_id");
+        body.put("model", "muse-video");
+        if (!body.containsKey("auto_delete_chat") && googleAccounts != null) {
+            body.put("auto_delete_chat", googleAccounts.isAutoDeleteVideoChat());
+        }
+        cgVideoStudio.prepareChainedVideoPayload(body);
+
+        Map<String, String> pick = assignProxyForCapability("video", "", preferredProxyId != null ? preferredProxyId : "", java.util.Set.of());
+        if ("true".equals(pick.get("shieldBlocked"))) {
+            return new GoogleVideoTaskService.VideoGenResult(false, "", "", null, "muse", "muse-video", "fallback",
+                    "", "Muse AI (Fallback)", System.currentTimeMillis() - t0,
+                    pick.getOrDefault("shieldError", "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn fallback Muse Video do không có proxy sạch."), false);
+        }
+
+        String apiKey = resolveApiKey();
+        HttpRequest.Builder reqB = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos"))
+                .timeout(Duration.ofSeconds(180))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(body)));
+        if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
+
+        HttpResponse<String> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofString());
+        if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
+            return new GoogleVideoTaskService.VideoGenResult(false, "", "", null, "muse", "muse-video", "fallback",
+                    "", "Muse AI (Fallback)", System.currentTimeMillis() - t0,
+                    "Muse AI HTTP " + resp.statusCode() + ": " + resp.body(), false);
+        }
+        Map<String, Object> created = LocalJson.parseObject(resp.body());
+        String museTaskId = LocalJson.getString(created, "id", LocalJson.getString(created, "task_id", ""));
+        String url = LocalJson.getString(created, "url", "");
+        Boolean fbChatDeleted = null;
+        String fbChatDeleteNote = "";
+        if (url.isEmpty() && !museTaskId.isEmpty()) {
+            for (int poll = 0; poll < 160; poll++) {
+                Thread.sleep(2500);
+                HttpRequest.Builder gb = HttpRequest.newBuilder()
+                        .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/" + museTaskId))
+                        .timeout(Duration.ofSeconds(30))
+                        .GET();
+                if (!apiKey.isEmpty()) gb.header("Authorization", "Bearer " + apiKey);
+                HttpResponse<String> gResp = httpClient.send(gb.build(), HttpResponse.BodyHandlers.ofString());
+                if (gResp.statusCode() >= 200 && gResp.statusCode() < 300) {
+                    Map<String, Object> st = LocalJson.parseObject(gResp.body());
+                    String s = LocalJson.getString(st, "status", "");
+                    if (st.get("chat_deleted") instanceof Boolean b) fbChatDeleted = b;
+                    String dn = LocalJson.getString(st, "chat_delete_note", "");
+                    if (!dn.isEmpty()) fbChatDeleteNote = dn;
+                    if ("completed".equals(s) || "succeeded".equals(s)) {
+                        url = LocalJson.getString(st, "url", "");
+                        break;
+                    }
+                    if ("failed".equals(s) || "error".equals(s)) {
+                        return new GoogleVideoTaskService.VideoGenResult(false, "", "", null, "muse", "muse-video", "fallback",
+                                "", "Muse AI (Fallback)", System.currentTimeMillis() - t0,
+                                LocalJson.getString(st, "error", "Muse AI fallback thất bại."), false,
+                                fbChatDeleted, fbChatDeleteNote);
+                    }
+                }
+            }
+        }
+        if (url.isEmpty()) {
+            return new GoogleVideoTaskService.VideoGenResult(false, "", "", null, "muse", "muse-video", "fallback",
+                    "", "Muse AI (Fallback)", System.currentTimeMillis() - t0,
+                    "Muse AI fallback không trả về URL video.", false,
+                    fbChatDeleted, fbChatDeleteNote);
+        }
+        return new GoogleVideoTaskService.VideoGenResult(true, url, "", null, "muse", "muse-video", "fallback",
+                "", "Muse AI (Fallback)", System.currentTimeMillis() - t0, "", false,
+                fbChatDeleted, fbChatDeleteNote);
+    }
+
+    private void handleVideoChatCleanupSetting(HttpExchange exchange, String method) throws IOException {
+        if ("GET".equals(method)) {
+            boolean enabled = googleAccounts != null ? googleAccounts.isAutoDeleteVideoChat() : true;
+            sendJson(exchange, 200, Map.of(
+                    "ok", true,
+                    "enabled", enabled,
+                    "auto_delete_video_chat", enabled
+            ));
+            return;
+        }
+        if ("POST".equals(method) || "PATCH".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            Object rawVal = body.containsKey("enabled")
+                    ? body.get("enabled")
+                    : body.get("auto_delete_video_chat");
+            boolean enabled = !Boolean.FALSE.equals(rawVal);
+            if (googleAccounts != null) {
+                googleAccounts.setAutoDeleteVideoChat(enabled);
+            }
+            boolean museSynced = false;
+            try {
+                Map<String, Object> patch = Map.of("auto_delete_video_chat", Map.of("enabled", enabled));
+                HttpRequest req = HttpRequest.newBuilder()
+                        .uri(URI.create(config.getPythonBaseUrl() + "/admin/settings"))
+                        .timeout(Duration.ofSeconds(8))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(LocalJson.stringify(patch)))
+                        .build();
+                HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+                museSynced = resp.statusCode() >= 200 && resp.statusCode() < 300;
+            } catch (Exception ignored) {
+            }
+            sendJson(exchange, 200, Map.of(
+                    "ok", true,
+                    "enabled", enabled,
+                    "auto_delete_video_chat", enabled,
+                    "muse_synced", museSynced
+            ));
+            return;
+        }
+        sendError(exchange, 405, "Method not allowed");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> enrichProxiesPayload(Map<String, Object> root) {
+        if (root == null) return Map.of("proxies", java.util.List.of());
+        Map<String, Object> out = new LinkedHashMap<>(root);
+        if (!(root.get("proxies") instanceof java.util.List<?> list)) {
+            return out;
+        }
+        Map<String, String> rawUrls = fetchRawProxyUrlMap();
+        java.util.List<Map<String, Object>> enriched = new java.util.ArrayList<>(list.size());
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> m)) continue;
+            Map<String, Object> pm = (Map<String, Object>) m;
+            String pid = LocalJson.getString(pm, "id", "");
+            String rawUrl = rawUrls.getOrDefault(pid, LocalJson.getString(pm, "proxy_url", ""));
+            enriched.add(proxyShield.enrichProxyMap(pm, rawUrl));
+        }
+        out.put("proxies", enriched);
+        return out;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, String> fetchRawProxyUrlMap() {
+        Map<String, String> map = new LinkedHashMap<>(runtimeService.getCachedRawProxyUrlMap());
+        try {
+            Map<String, Object> exp = fetchAdminJson("/admin/proxies/export");
+            if (exp.get("proxies") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> m)) continue;
+                    Map<String, Object> pm = (Map<String, Object>) m;
+                    String id = LocalJson.getString(pm, "id", "");
+                    String raw = LocalJson.getString(pm, "proxy_url", "").trim();
+                    if (!id.isEmpty() && !raw.isEmpty()) {
+                        map.put(id, raw);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return map;
+    }
+
+    private String resolveRawProxyUrlById(String proxyId) {
+        if (proxyId == null || proxyId.isBlank()) return "";
+        String id = proxyId.trim();
+        try {
+            Map<String, Object> rawObj = fetchAdminJson("/admin/proxies/" + id + "/raw");
+            String url = LocalJson.getString(rawObj, "proxy_url", "").trim();
+            if (!url.isEmpty()) return url;
+        } catch (Exception ignored) {
+        }
+        return runtimeService.getCachedRawProxyUrlMap().getOrDefault(id, "");
+    }
+
+    private static String parseQueryParam(String query, String name) {
+        if (query == null || query.isBlank() || name == null) return "";
+        for (String part : query.split("&")) {
+            int eq = part.indexOf('=');
+            if (eq > 0 && name.equals(part.substring(0, eq))) {
+                return java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+            }
+        }
+        return "";
+    }
+
+    private void handleProxyShield(HttpExchange exchange, String method, String path, String query) throws Exception {
+        if ("/api/proxy-shield/echo".equals(path)) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            for (Map.Entry<String, java.util.List<String>> e : exchange.getRequestHeaders().entrySet()) {
+                if (e.getKey() != null && e.getValue() != null && !e.getValue().isEmpty()) {
+                    headers.put(e.getKey(), String.join(", ", e.getValue()));
+                }
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("method", method);
+            resp.put("remoteAddress", exchange.getRemoteAddress() != null ? exchange.getRemoteAddress().toString() : "");
+            resp.put("headers", headers);
+            sendJson(exchange, 200, resp);
+            return;
+        }
+
+        if ("/api/proxy-shield/status".equals(path) && "GET".equals(method)) {
+            Map<String, Object> snap = new LinkedHashMap<>(proxyShield.getStatusSnapshot());
+            snap.put("sessions", browserLauncher.listProtectedSessions());
+            snap.put("cookieVideoShield", computeCookieVideoShieldStatus());
+            sendJson(exchange, 200, snap);
+            return;
+        }
+
+        if ("/api/proxy-shield/settings".equals(path) && ("PUT".equals(method) || "POST".equals(method))) {
+            Map<String, Object> body = readJsonBody(exchange);
+            ProxyShieldService.Settings updated = proxyShield.updateSettings(body);
+            browserLauncher.propagateSettingsToActiveSessions(updated);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("settings", updated.toMap());
+            out.put("sessions", browserLauncher.listProtectedSessions());
+            out.put("message", "Đã lưu cấu hình Proxy Shield & đồng bộ tới các trình duyệt đang mở.");
+            sendJson(exchange, 200, out);
+            return;
+        }
+
+        if ("/api/proxy-shield/scan".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String proxyId = LocalJson.getString(body, "proxyId", "").trim();
+            String proxyUrl = LocalJson.getString(body, "proxyUrl", "").trim();
+            boolean force = !Boolean.FALSE.equals(body.get("force"));
+            if (proxyUrl.isEmpty() && !proxyId.isEmpty()) {
+                proxyUrl = resolveRawProxyUrlById(proxyId);
+            }
+            if (proxyUrl.isEmpty()) {
+                sendError(exchange, 400, "Thiếu proxyId hoặc proxyUrl để quét sâu.");
+                return;
+            }
+            ProxyShieldService.ScanRecord rec = proxyShield.scanProxy(proxyUrl, force);
+            ProxyGatekeeper.GatekeeperResult gate = proxyShield.evaluateRecord(rec);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", rec.ok());
+            out.put("proxyId", proxyId);
+            out.put("scan", rec.toMap(gate));
+            out.put("gatekeeper", gate.toMap());
+            out.put("geo", rec.geo() != null ? rec.geo().toMap() : null);
+            out.put("error", rec.error());
+            runtimeService.broadcast("proxies_changed", Map.of("action", "shield_scan", "proxyId", proxyId));
+            sendJson(exchange, 200, out);
+            return;
+        }
+
+        if ("/api/proxy-shield/scan-all".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            boolean force = Boolean.TRUE.equals(body.get("force"));
+            java.util.List<String> urls = new java.util.ArrayList<>(fetchRawProxyUrlMap().values());
+            sendJson(exchange, 200, proxyShield.startBatchScan(urls, force));
+            return;
+        }
+
+        if ("/api/proxy-shield/sessions".equals(path) && "GET".equals(method)) {
+            String profile = parseQueryParam(query, "profile");
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("settings", proxyShield.getSettings().toMap());
+            out.put("sessions", browserLauncher.listProtectedSessions());
+            out.put("session", browserLauncher.getProtectedSessionStatus(profile));
+            sendJson(exchange, 200, out);
+            return;
+        }
+
+        if ("/api/proxy-shield/sessions/check-tab".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String profile = LocalJson.getString(body, "profile", "").trim();
+            sendJson(exchange, 200, browserLauncher.openLeakCheckTab(profile, config.getPort()));
+            return;
+        }
+
+        if ("/api/proxy-shield/sessions/refresh-geo".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String profile = LocalJson.getString(body, "profile", "").trim();
+            Map<String, Object> res = browserLauncher.refreshSessionGeo(profile);
+            runtimeService.broadcast("proxy_shield_changed", Map.of("action", "refresh_geo", "profile", profile));
+            sendJson(exchange, 200, res);
+            return;
+        }
+
+        if ("/api/proxy-shield/sessions/deactivate".equals(path) && "POST".equals(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String profile = LocalJson.getString(body, "profile", "").trim();
+            boolean reloadTabs = !Boolean.FALSE.equals(body.get("reloadTabs"));
+            Map<String, Object> res = browserLauncher.deactivateProtection(profile, reloadTabs);
+            runtimeService.broadcast("proxy_shield_changed", Map.of("action", "deactivate", "profile", profile));
+            sendJson(exchange, 200, res);
+            return;
+        }
+
+        sendError(exchange, 404, "Không tìm thấy endpoint proxy-shield: " + path);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleRuntimeBrowserFailover(String profileKey, String errorReason) {
+        if (profileKey == null || profileKey.isBlank()) return;
+        ProxyShieldService.Settings cfg = proxyShield.getSettings();
+        if (!cfg.autoFailover) return;
+
+        long now = System.currentTimeMillis();
+        Long lastTs = failoverCooldownByProfile.get(profileKey);
+        if (lastTs != null && (now - lastTs) < 8_000L) {
+            return;
+        }
+        failoverCooldownByProfile.put(profileKey, now);
+
+        try {
+            String currentRaw = ProxyShieldService.normalizeProxyKey(browserLauncher.getRawProxyForSession(profileKey));
+            Map<String, String> rawById = fetchRawProxyUrlMap();
+            Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
+            java.util.List<Map<String, Object>> candidates = new java.util.ArrayList<>();
+            if (proxiesRoot.get("proxies") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> m)) continue;
+                    Map<String, Object> p = (Map<String, Object>) m;
+                    if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
+                    String pid = LocalJson.getString(p, "id", "");
+                    String rawUrl = ProxyShieldService.normalizeProxyKey(rawById.getOrDefault(pid, ""));
+                    if (rawUrl.isEmpty() || rawUrl.equals(currentRaw)) continue;
+                    Map<String, Object> item = new LinkedHashMap<>(p);
+                    item.put("_rawUrl", rawUrl);
+                    ProxyShieldService.ScanRecord cached = proxyShield.getCachedScan(rawUrl);
+                    ProxyGatekeeper.GatekeeperResult gate = cached != null
+                            ? proxyShield.evaluateRecord(cached)
+                            : ProxyGatekeeper.evaluateBasicMetadata(true,
+                            LocalJson.getString(p, "country", ""), getInt(p, "latency_ms", 0), "",
+                            cfg.gatekeeperMode, cfg.allowedCountries, cfg.maxLatencyMs);
+                    item.put("_passed", gate.passed());
+                    item.put("_score", gate.qualityScore());
+                    candidates.add(item);
+                }
+            }
+            candidates.sort((a, b) -> {
+                boolean pa = Boolean.TRUE.equals(a.get("_passed"));
+                boolean pb = Boolean.TRUE.equals(b.get("_passed"));
+                if (pa != pb) return pa ? -1 : 1;
+                int sa = getInt(a, "_score", 0);
+                int sb = getInt(b, "_score", 0);
+                if (sa != sb) return Integer.compare(sb, sa);
+                return Integer.compare(getInt(a, "latency_ms", Integer.MAX_VALUE), getInt(b, "latency_ms", Integer.MAX_VALUE));
+            });
+
+            int checked = 0;
+            for (Map<String, Object> cand : candidates) {
+                if (checked >= 4) break;
+                checked++;
+                String candUrl = LocalJson.getString(cand, "_rawUrl", "");
+                ProxyShieldService.ScanRecord rec = proxyShield.scanProxy(candUrl, false);
+                ProxyGatekeeper.GatekeeperResult gate = proxyShield.evaluateRecord(rec);
+                if (rec.ok() && (gate.passed() || ProxyGatekeeper.MODE_OFF.equals(cfg.gatekeeperMode))) {
+                    browserLauncher.applyHotFailover(profileKey, candUrl, rec, errorReason);
+                    runtimeService.broadcast("proxy_shield_changed", Map.of(
+                            "action", "auto_failover",
+                            "profile", profileKey,
+                            "proxy", ProxyShieldService.maskProxyUrl(candUrl)
+                    ));
+                    return;
+                }
+            }
+            // No clean backup proxy available -> keep Fail-Closed 502 and notify UI
+            runtimeService.broadcast("proxy_shield_changed", Map.of(
+                    "action", "failover_exhausted",
+                    "profile", profileKey,
+                    "error", errorReason != null ? errorReason : "Upstream proxy failed"
+            ));
+        } catch (Exception ignored) {
+        }
+    }
+
     public static void sendJson(HttpExchange exchange, int status, Object data) throws IOException {
         byte[] bytes = LocalJson.stringify(data).getBytes(StandardCharsets.UTF_8);
         Headers headers = exchange.getResponseHeaders();
@@ -2349,6 +3385,110 @@ public final class MuseApiProxy {
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
         }
+    }
+
+    private static Map<String, Object> readJsonBody(HttpExchange exchange) throws IOException {
+        byte[] raw = exchange.getRequestBody().readAllBytes();
+        if (raw.length == 0) return new LinkedHashMap<>();
+        return new LinkedHashMap<>(LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> computeCookieVideoShieldStatus() {
+        ProxyShieldService.Settings cfg = proxyShield.getSettings();
+        boolean enforceGatekeeper = !ProxyGatekeeper.MODE_OFF.equals(cfg.gatekeeperMode);
+        int totalAliveProxies = 0;
+        int cleanAliveProxies = 0;
+        int deepScannedAlive = 0;
+        int videoAccountsTotal = 0;
+        int videoAccountsProtected = 0;
+        int videoAccountsAutoSwapReady = 0;
+        int videoAccountsUnprotected = 0;
+
+        Map<String, String> rawProxyUrls = fetchRawProxyUrlMap();
+        Map<String, Boolean> proxyCleanById = new LinkedHashMap<>();
+        try {
+            Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");
+            if (proxiesRoot.isEmpty()) proxiesRoot = runtimeService.getCachedProxiesResponse();
+            if (proxiesRoot.get("proxies") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> raw)) continue;
+                    Map<String, Object> p = (Map<String, Object>) raw;
+                    String pid = LocalJson.getString(p, "id", "");
+                    String status = LocalJson.getString(p, "status", "");
+                    String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
+                    if (pid.isEmpty() || !"alive".equals(status) || !isSupportedProxyScheme(scheme)) continue;
+                    totalAliveProxies++;
+                    String rawUrl = rawProxyUrls.getOrDefault(pid, "");
+                    if (!rawUrl.isEmpty() && proxyShield.getCachedScan(rawUrl) != null) {
+                        deepScannedAlive++;
+                    }
+                    ProxyGatekeeper.GatekeeperResult gate = proxyShield.evaluateForAutoAssign(
+                            rawUrl, LocalJson.getString(p, "country", ""), getInt(p, "latency_ms", 0));
+                    boolean clean = !enforceGatekeeper || gate.passed();
+                    proxyCleanById.put(pid, clean);
+                    if (clean) cleanAliveProxies++;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            Map<String, Object> accountsRoot = fetchAdminJson("/admin/accounts");
+            if (accountsRoot.isEmpty()) accountsRoot = runtimeService.getCachedAccountsResponse();
+            if (accountsRoot.get("accounts") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> raw)) continue;
+                    Map<String, Object> acc = (Map<String, Object>) raw;
+                    if (!Boolean.TRUE.equals(acc.get("enabled"))) continue;
+                    String st = LocalJson.getString(acc, "status", "");
+                    if ("expired".equals(st) || "resetting".equals(st)) continue;
+                    if (!supportsCapability(acc, "video")) continue;
+                    videoAccountsTotal++;
+                    String pid = LocalJson.getString(acc, "proxy_id", "").trim();
+                    if (!pid.isEmpty() && Boolean.TRUE.equals(proxyCleanById.get(pid))) {
+                        videoAccountsProtected++;
+                    } else if (cleanAliveProxies > 0) {
+                        videoAccountsAutoSwapReady++;
+                    } else {
+                        videoAccountsUnprotected++;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        boolean readyForVideo = cleanAliveProxies > 0 || !cfg.killSwitch;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("active", true);
+        out.put("layers", readyForVideo ? "6/6" : "0/6");
+        out.put("readyForVideo", readyForVideo);
+        out.put("killSwitch", cfg.killSwitch);
+        out.put("gatekeeperMode", cfg.gatekeeperMode);
+        out.put("allowedCountries", cfg.allowedCountries);
+        out.put("remoteDns", true);
+        out.put("alignedHeaders", cfg.spoofLanguage);
+        out.put("webrtcZeroUdp", true);
+        out.put("totalAliveProxies", totalAliveProxies);
+        out.put("cleanAliveProxies", cleanAliveProxies);
+        out.put("deepScannedAlive", deepScannedAlive);
+        out.put("videoAccountsTotal", videoAccountsTotal);
+        out.put("videoAccountsProtected", videoAccountsProtected);
+        out.put("videoAccountsAutoSwapReady", videoAccountsAutoSwapReady);
+        out.put("videoAccountsUnprotected", videoAccountsUnprotected);
+        return out;
+    }
+
+    public static void sendShieldBlocked(HttpExchange exchange, String message) throws IOException {
+        String msg = (message != null && !message.isBlank())
+                ? message
+                : "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo video bằng Cookie để chống rò IP gốc VN.";
+        Map<String, Object> err = new LinkedHashMap<>();
+        err.put("ok", false);
+        err.put("shieldBlocked", true);
+        err.put("error", msg);
+        err.put("detail", Map.of("error", Map.of("message", msg, "type", "proxy_shield_blocked")));
+        sendJson(exchange, 409, err);
     }
 
     public static void sendError(HttpExchange exchange, int status, String message) throws IOException {
@@ -2362,5 +3502,6 @@ public final class MuseApiProxy {
         headers.set("Access-Control-Allow-Origin", "*");
         headers.set("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
         headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Range");
+        headers.set("Access-Control-Expose-Headers", "X-Auto-Proxy, X-Proxy-Shield");
     }
 }

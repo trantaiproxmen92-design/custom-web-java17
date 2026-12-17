@@ -1,0 +1,866 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kiểm tra Rò rỉ Proxy &amp; Fingerprint — MusePortal Shield</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --surface: #121826;
+      --surface-2: #192234;
+      --surface-hover: #212c42;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --primary: #6366f1;
+      --blue: #06b6d4;
+      --green: #10b981;
+      --green-soft: rgba(16, 185, 129, 0.14);
+      --green-border: rgba(16, 185, 129, 0.36);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --red: #f43f5e;
+      --red-soft: rgba(244, 63, 94, 0.14);
+      --red-border: rgba(244, 63, 94, 0.36);
+      --blue-soft: rgba(6, 182, 212, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, rgba(99, 102, 241, 0.12), transparent 42%), var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.5;
+    }
+
+    .check-page { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    .mono { font-family: var(--mono); }
+    .hidden { display: none !important; }
+    .muted { color: var(--text-muted); }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 13px; border-radius: 9px; font-size: 13px; font-weight: 600;
+      cursor: pointer; border: 1px solid var(--border-strong);
+      background: var(--surface-2); color: var(--text); text-decoration: none;
+      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-hover); }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-sm { padding: 6px 10px; font-size: 12px; }
+    .btn-primary { background: linear-gradient(135deg, var(--primary), #4f46e5); border-color: transparent; color: #fff; }
+    .btn-primary:hover:not(:disabled) { filter: brightness(1.08); background: linear-gradient(135deg, var(--primary), #4f46e5); }
+    .btn-danger-outline { background: var(--red-soft); border-color: var(--red-border); color: #fda4af; }
+    .btn-danger-outline:hover:not(:disabled) { background: rgba(244, 63, 94, 0.24); }
+    select.btn { padding-right: 26px; }
+
+    .check-topbar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
+    }
+    .check-brand { display: flex; align-items: center; gap: 12px; }
+    .check-brand-icon {
+      width: 40px; height: 40px; border-radius: 11px;
+      background: linear-gradient(135deg, var(--primary), var(--blue));
+      color: #fff; display: grid; place-items: center; flex-shrink: 0;
+      box-shadow: 0 4px 16px rgba(99, 102, 241, 0.35);
+    }
+    .check-brand-icon svg { width: 21px; height: 21px; }
+    .check-brand h1 { margin: 0; font-size: 17px; font-weight: 700; }
+    .check-brand p { margin: 2px 0 0; font-size: 12.2px; color: var(--text-muted); }
+    .check-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+    .score-hero {
+      padding: 22px 24px; margin-bottom: 18px;
+      display: grid; grid-template-columns: 152px 1fr; gap: 24px; align-items: center;
+      transition: border-color 0.25s ease, background 0.25s ease;
+    }
+    .score-hero.state-perfect { border-color: var(--green-border); background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), var(--surface)); }
+    .score-hero.state-warn { border-color: rgba(245, 158, 11, 0.42); }
+    .score-hero.state-fail { border-color: var(--red-border); }
+    @media (max-width: 720px) {
+      .score-hero { grid-template-columns: 1fr; justify-items: center; text-align: center; padding: 18px; }
+      .score-meta-row, .score-chips { justify-content: center; }
+    }
+
+    .score-ring-wrap { position: relative; width: 142px; height: 142px; display: grid; place-items: center; }
+    .score-ring-svg { width: 142px; height: 142px; transform: rotate(-90deg); }
+    .ring-track { fill: none; stroke: var(--border-strong); stroke-width: 9; }
+    .ring-progress {
+      fill: none; stroke: var(--primary); stroke-width: 9; stroke-linecap: round;
+      stroke-dasharray: 339.292; stroke-dashoffset: 339.292;
+      transition: stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.3s ease;
+    }
+    .ring-pass { stroke: var(--green); filter: drop-shadow(0 0 8px rgba(16, 185, 129, 0.42)); }
+    .ring-warn { stroke: var(--amber); filter: drop-shadow(0 0 8px rgba(245, 158, 11, 0.35)); }
+    .ring-fail { stroke: var(--red); filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.42)); }
+    .ring-off { stroke: var(--blue); opacity: 0.75; }
+
+    .score-ring-center {
+      position: absolute; inset: 0; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; pointer-events: none;
+    }
+    .score-number { font-family: var(--mono); font-size: 30px; font-weight: 800; line-height: 1.05; }
+    .score-sub { margin-top: 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--text-muted); }
+
+    .score-details { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+    .score-meta-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border);
+    }
+    .status-pill.pill-on { background: var(--green-soft); border-color: var(--green-border); color: var(--green); }
+    .status-pill.pill-warn { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--amber); }
+    .status-pill.pill-err { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+    .dot-green { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot-amber { background: var(--amber); }
+    .dot-red { background: var(--red); }
+
+    .badge {
+      display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+      font-size: 11.5px; font-family: var(--mono); background: var(--surface-2); border: 1px solid var(--border);
+      color: var(--text-secondary);
+    }
+    .score-headline { margin: 0; font-size: 20px; font-weight: 750; line-height: 1.28; }
+    .score-desc { margin: 0; font-size: 13px; color: var(--text-secondary); }
+    .score-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .summary-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 8px;
+      background: var(--surface-2); border: 1px solid var(--border); font-size: 12px; color: var(--text-secondary);
+    }
+    .summary-chip strong { color: var(--text); font-family: var(--mono); }
+    .summary-chip.chip-pass { background: var(--green-soft); border-color: var(--green-border); color: var(--green); }
+    .summary-chip.chip-pass strong { color: var(--green); }
+    .summary-chip.chip-warn { background: var(--amber-soft); border-color: rgba(245, 158, 11, 0.35); color: var(--amber); }
+    .summary-chip.chip-warn strong { color: var(--amber); }
+    .summary-chip.chip-fail { background: var(--red-soft); border-color: var(--red-border); color: var(--red); }
+    .summary-chip.chip-fail strong { color: var(--red); }
+
+    .score-tip-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 9px; background: var(--amber-soft);
+      border: 1px solid rgba(245, 158, 11, 0.32); font-size: 12.4px;
+    }
+
+    .check-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 860px) { .check-grid { grid-template-columns: 1fr; } }
+
+    .check-card {
+      padding: 16px; display: flex; flex-direction: column; gap: 12px;
+      border-left: 3px solid var(--border-strong);
+    }
+    .check-card.card-pass { border-left-color: var(--green); }
+    .check-card.card-warn { border-left-color: var(--amber); }
+    .check-card.card-fail { border-left-color: var(--red); }
+    .check-card.card-info { border-left-color: var(--blue); }
+
+    .check-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .check-card-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .cat-icon {
+      width: 32px; height: 32px; border-radius: 8px; background: var(--surface-2);
+      border: 1px solid var(--border); color: var(--primary); display: grid; place-items: center; flex-shrink: 0;
+    }
+    .check-card.card-pass .cat-icon { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+    .check-card.card-warn .cat-icon { background: var(--amber-soft); color: var(--amber); border-color: rgba(245, 158, 11, 0.34); }
+    .check-card.card-fail .cat-icon { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+    .cat-icon svg { width: 16px; height: 16px; }
+    .check-card h3 { margin: 0; font-size: 14.5px; font-weight: 700; }
+    .check-card-sub { font-size: 11.5px; color: var(--text-muted); }
+
+    .verdict {
+      font-family: var(--mono); font-size: 11px; font-weight: 700;
+      padding: 4px 9px; border-radius: 999px; white-space: nowrap; flex-shrink: 0;
+      border: 1px solid transparent;
+    }
+    .v-pass { background: var(--green-soft); color: var(--green); border-color: var(--green-border); }
+    .v-warn { background: var(--amber-soft); color: var(--amber); border-color: rgba(245, 158, 11, 0.35); }
+    .v-fail { background: var(--red-soft); color: var(--red); border-color: var(--red-border); }
+    .v-info { background: var(--blue-soft); color: var(--blue); border-color: rgba(6, 182, 212, 0.28); }
+
+    .kv-box {
+      background: rgba(11, 15, 25, 0.55); border: 1px solid var(--border);
+      border-radius: 9px; padding: 8px 11px; font-size: 12px;
+    }
+    .kv-line {
+      display: grid; grid-template-columns: minmax(145px, 43%) 1fr; gap: 8px;
+      padding: 5px 0; border-bottom: 1px dashed rgba(148, 163, 184, 0.12);
+    }
+    .kv-line:last-child { border-bottom: none; }
+    .kv-key { color: var(--text-muted); }
+    .kv-val { color: var(--text); word-break: break-word; }
+    .copy-pill { cursor: pointer; border-radius: 5px; padding: 1px 5px; margin: -1px -5px; }
+    .copy-pill:hover { background: var(--surface-hover); }
+
+    .ext-card { margin-top: 18px; padding: 16px 18px; }
+    .ext-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+    .ext-card-head h3 { margin: 0; font-size: 14.5px; font-weight: 700; }
+    .ext-links { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    .toast-container {
+      position: fixed; right: 18px; bottom: 18px; z-index: 9999;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .toast {
+      padding: 10px 14px; border-radius: 9px; font-size: 13px; font-weight: 600;
+      background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .toast-ok { border-color: var(--green-border); color: var(--green); }
+    .toast-err { border-color: var(--red-border); color: #fda4af; }
+  </style>
+</head>
+<body>
+  <div class="check-page">
+    <header class="check-topbar">
+      <div class="check-brand">
+        <div class="check-brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            <path d="m9 12 2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Kiểm tra Rò rỉ Proxy &amp; Fingerprint — MusePortal Shield</h1>
+          <p id="checkSubHeader">Đo trực tiếp trên trình duyệt hiện tại: IP Thoát, WebRTC 2 lớp, Timezone, Language, GPS &amp; Persistent CDP.</p>
+        </div>
+      </div>
+
+      <div class="check-actions">
+        <select id="profileSelect" class="btn hidden" title="Chọn phiên trình duyệt"></select>
+        <a href="/" class="btn">← Về MusePortal</a>
+        <button id="btnRefreshGeo" class="btn">↻ Quét lại GeoIP</button>
+        <button id="btnRerunCheck" class="btn btn-primary">🛡️ Quét lại 6 lớp</button>
+        <button id="btnDeactivate" class="btn btn-danger-outline hidden">⏹ Tắt bảo vệ</button>
+      </div>
+    </header>
+
+    <section id="scoreHero" class="card score-hero">
+      <div class="score-ring-wrap">
+        <svg class="score-ring-svg" viewBox="0 0 128 128" aria-hidden="true">
+          <circle class="ring-track" cx="64" cy="64" r="54"></circle>
+          <circle id="scoreRingArc" class="ring-progress" cx="64" cy="64" r="54"></circle>
+        </svg>
+        <div class="score-ring-center">
+          <div id="scoreNumber" class="score-number">...</div>
+          <div id="scoreSub" class="score-sub">ĐANG QUÉT</div>
+        </div>
+      </div>
+
+      <div class="score-details">
+        <div class="score-meta-row">
+          <span id="heroStatusPill" class="status-pill">
+            <span id="heroStatusDot" class="status-dot dot-amber"></span>
+            <span id="heroStatusText">Đang kiểm tra 6 lớp bảo vệ...</span>
+          </span>
+          <span id="heroProfileBadge" class="badge hidden"></span>
+        </div>
+
+        <h2 id="scoreHeadline" class="score-headline">Đang phân tích kết nối &amp; dấu vân tay trình duyệt...</h2>
+        <p id="scoreDesc" class="score-desc">Vui lòng chờ khoảng 2 giây để đo WebRTC STUN candidates, IP thoát thực tế, RDAP/CF Edge và khớp GeoIP.</p>
+        <div id="scoreChips" class="score-chips"></div>
+
+        <div id="outsideBrowserTip" class="score-tip-bar hidden">
+          <span>
+            <strong>Lưu ý phạm vi:</strong> Tab này đang mở ngoài trình duyệt được MusePortal bảo vệ. Hãy bấm <strong>🛡️ Kiểm tra rò rỉ</strong> trong tab Tài khoản &amp; Proxy để mở ngay trong cửa sổ Chrome Proxy và đạt 6/6.
+          </span>
+        </div>
+      </div>
+    </section>
+
+    <section class="check-grid">
+      <article id="cardIp" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            </div>
+            <div>
+              <h3>1. IP Thoát, RDAP &amp; CF Edge</h3>
+              <div class="check-card-sub">So sánh IP thực trình duyệt với IP mục tiêu &amp; Gatekeeper</div>
+            </div>
+          </div>
+          <span id="vIp" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxIp" class="kv-box mono"></div>
+      </article>
+
+      <article id="cardWebrtc" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+            </div>
+            <div>
+              <h3>2. Chống rò rỉ WebRTC (WAN + LAN)</h3>
+              <div class="check-card-sub">Kiểm tra ICE candidates STUN &amp; IP nội bộ</div>
+            </div>
+          </div>
+          <span id="vWebrtc" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxWebrtc" class="kv-box mono"></div>
+      </article>
+
+      <article id="cardTz" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            </div>
+            <div>
+              <h3>3. Múi giờ (Timezone &amp; Date)</h3>
+              <div class="check-card-sub">Đối chiếu Intl TimeZone &amp; getTimezoneOffset()</div>
+            </div>
+          </div>
+          <span id="vTz" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxTz" class="kv-box mono"></div>
+      </article>
+
+      <article id="cardLang" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+            </div>
+            <div>
+              <h3>4. Ngôn ngữ &amp; Accept-Language</h3>
+              <div class="check-card-sub">Khớp navigator.language, HTTP Header &amp; dấu vết VN</div>
+            </div>
+          </div>
+          <span id="vLang" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxLang" class="kv-box mono"></div>
+      </article>
+
+      <article id="cardGeo" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+            </div>
+            <div>
+              <h3>5. Tọa độ GPS (Geolocation)</h3>
+              <div class="check-card-sub">Kiểm tra kinh độ/vĩ độ jitter mô phỏng theo IP Proxy</div>
+            </div>
+          </div>
+          <span id="vGeo" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxGeo" class="kv-box mono"></div>
+      </article>
+
+      <article id="cardCdp" class="card check-card card-info">
+        <div class="check-card-head">
+          <div class="check-card-title">
+            <div class="cat-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
+            </div>
+            <div>
+              <h3>6. Lớp Bảo vệ CDP &amp; Kill-Switch Relay</h3>
+              <div class="check-card-sub">Persistent CDP, Zero-JS Native, Kill-Switch &amp; Auto-Failover</div>
+            </div>
+          </div>
+          <span id="vCdp" class="verdict v-info">Đang đo...</span>
+        </div>
+        <div id="boxCdp" class="kv-box mono"></div>
+      </article>
+    </section>
+
+    <section class="card ext-card">
+      <div class="ext-card-head">
+        <h3>Kiểm tra chéo trên các công cụ bên thứ ba</h3>
+        <span class="muted" style="font-size:12px;">Mở ngay trong cửa sổ Trình duyệt Proxy để đối chiếu độc lập</span>
+      </div>
+      <div class="ext-links">
+        <a class="btn btn-primary btn-sm" href="https://checkip.com/" target="_blank" rel="noopener">CheckIP.com ↗</a>
+        <a class="btn btn-sm" href="https://browserleaks.com/webrtc" target="_blank" rel="noopener">BrowserLeaks WebRTC ↗</a>
+        <a class="btn btn-sm" href="https://browserleaks.com/geo" target="_blank" rel="noopener">BrowserLeaks GPS ↗</a>
+        <a class="btn btn-sm" href="https://browserleaks.com/javascript" target="_blank" rel="noopener">BrowserLeaks Timezone/JS ↗</a>
+        <a class="btn btn-sm" href="https://ipleak.net/" target="_blank" rel="noopener">IPLeak.net ↗</a>
+        <a class="btn btn-sm" href="https://whoer.net/" target="_blank" rel="noopener">Whoer.net ↗</a>
+      </div>
+    </section>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const RING_CIRCUMFERENCE = 2 * Math.PI * 54;
+      let selectedProfile = new URLSearchParams(window.location.search).get("profile") || "";
+      let currentSession = null;
+
+      function esc(s) {
+        return String(s ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function countryFlag(code) {
+        if (!code || code.length !== 2) return "🌐";
+        const up = code.toUpperCase();
+        if (!/^[A-Z]{2}$/.test(up)) return "🌐";
+        return String.fromCodePoint(0x1F1E6 + (up.charCodeAt(0) - 65), 0x1F1E6 + (up.charCodeAt(1) - 65));
+      }
+
+      function showToast(msg, type = "info") {
+        const box = $("toastContainer");
+        const el = document.createElement("div");
+        el.className = "toast" + (type === "ok" ? " toast-ok" : type === "err" ? " toast-err" : "");
+        el.textContent = msg;
+        box.appendChild(el);
+        setTimeout(() => { el.remove(); }, 3000);
+      }
+
+      function copyText(text, label) {
+        if (!text || text === "—") return;
+        navigator.clipboard?.writeText(String(text))
+          .then(() => showToast(`Đã copy ${label || "giá trị"}: ${text}`, "ok"))
+          .catch(() => showToast("Không thể copy tự động", "err"));
+      }
+
+      function renderKv(el, rows) {
+        el.innerHTML = rows.map((r) => {
+          const valHtml = r.copy
+            ? `<span class="copy-pill" data-copy="${esc(r.copy)}" data-label="${esc(r.k)}" title="Bấm để copy">${esc(r.v)}</span>`
+            : esc(r.v);
+          return `<div class="kv-line"><span class="kv-key">${esc(r.k)}</span><span class="kv-val">${valHtml}</span></div>`;
+        }).join("");
+        el.querySelectorAll(".copy-pill").forEach((node) => {
+          node.addEventListener("click", () => copyText(node.dataset.copy, node.dataset.label));
+        });
+      }
+
+      function setCardResult(cardId, verdictId, state, text) {
+        $(cardId).className = "card check-card card-" + state;
+        const v = $(verdictId);
+        v.className = "verdict v-" + state;
+        v.textContent = text;
+      }
+
+      function updateScoreRing(ratio, ringClass, labelMain, labelSub) {
+        const arc = $("scoreRingArc");
+        const clamped = Math.max(0, Math.min(1, ratio));
+        arc.style.strokeDasharray = String(RING_CIRCUMFERENCE);
+        arc.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - clamped));
+        arc.className = "ring-progress " + (ringClass || "");
+        $("scoreNumber").textContent = labelMain;
+        $("scoreSub").textContent = labelSub;
+      }
+
+      async function checkWebRtcLive() {
+        const hasPc = typeof window.RTCPeerConnection === "function";
+        if (!hasPc) {
+          return { blocked: true, candidates: [], leakedIps: [], note: "RTCPeerConnection đã khoá hoàn toàn (Hard Block)" };
+        }
+        return new Promise((resolve) => {
+          const candidates = [];
+          const ips = new Set();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            try { pc.close(); } catch (_) {}
+            resolve({
+              blocked: false,
+              candidates,
+              leakedIps: [...ips],
+              note: candidates.length ? "Thu được ICE candidates từ STUN" : "Không có ICE candidate rò rỉ (0 IP)"
+            });
+          };
+          let pc;
+          try {
+            pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+            pc.createDataChannel("leak-test");
+            pc.onicecandidate = (ev) => {
+              if (!ev || !ev.candidate) { finish(); return; }
+              const line = ev.candidate.candidate || "";
+              candidates.push(line);
+              const m = line.match(/([0-9]{1,3}(\.[0-9]{1,3}){3}|[a-f0-9]{1,4}(:[a-f0-9]{0,4}){2,7}|[a-z0-9-]+\.local)/gi);
+              if (m) m.forEach((ip) => ips.add(ip));
+            };
+            pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => finish());
+            setTimeout(finish, 1800);
+          } catch (e) {
+            resolve({ blocked: true, candidates: [], leakedIps: [], note: "RTCPeerConnection bị chặn: " + e.message });
+          }
+        });
+      }
+
+      async function checkGeolocationLive() {
+        let permState = "unknown";
+        try {
+          if (navigator.permissions) {
+            const st = await navigator.permissions.query({ name: "geolocation" });
+            permState = st.state;
+          }
+        } catch (_) {}
+        if (!navigator.geolocation) return { ok: false, permState, error: "Geolocation API không khả dụng" };
+        if (permState === "denied") return { ok: false, permState, error: "Quyền Geolocation đang bị từ chối" };
+        const spoofActive = Boolean(window.__PROXY_SHIELD_CDP_ACTIVE__);
+        if (permState !== "granted" && !spoofActive) {
+          return { ok: false, permState, error: "Chưa cấp quyền Geolocation (" + permState + ")" };
+        }
+        return new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({ ok: true, permState, lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+            (err) => resolve({ ok: false, permState, error: err.message }),
+            { timeout: 3000 }
+          );
+        });
+      }
+
+      async function fetchJsonWithTimeout(url, ms = 5500) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), ms);
+        try {
+          const r = await fetch(url, { cache: "no-store", signal: ctrl.signal });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return await r.json();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function fetchBrowserIpWithTimeout(ms = 6500) {
+        const fastProbes = [
+          async () => {
+            const d = await fetchJsonWithTimeout("https://api.ipify.org?format=json", ms);
+            if (d && d.ip) return { ip: String(d.ip).trim(), provider: "api.ipify.org" };
+            throw new Error("ipify: no ip");
+          },
+          async () => {
+            const d = await fetchJsonWithTimeout("https://ipinfo.io/json", ms);
+            if (d && d.ip) return { ip: String(d.ip).trim(), country_code: d.country || "", city: d.city || "", provider: "ipinfo.io" };
+            throw new Error("ipinfo: " + (d?.error?.message || "no ip"));
+          }
+        ];
+        const fallbackProbes = [
+          async () => {
+            const d = await fetchJsonWithTimeout("https://ipwho.is/", ms);
+            if (d && d.success !== false && d.ip) return { ip: String(d.ip).trim(), country_code: d.country_code || "", city: d.city || "", provider: "ipwho.is" };
+            throw new Error("ipwho.is: " + (d?.message || "rate limited"));
+          },
+          async () => {
+            const d = await fetchJsonWithTimeout("https://api.seeip.org/jsonip", ms);
+            if (d && d.ip) return { ip: String(d.ip).trim(), provider: "api.seeip.org" };
+            throw new Error("seeip: no ip");
+          },
+          async () => {
+            const d = await fetchJsonWithTimeout("https://freeipapi.com/api/json", ms);
+            if (d && d.ipAddress) return { ip: String(d.ipAddress).trim(), country_code: d.countryCode || "", city: d.cityName || "", provider: "freeipapi.com" };
+            throw new Error("freeipapi: no ip");
+          }
+        ];
+
+        const errs = [];
+        try {
+          return await Promise.any(fastProbes.map((fn) => fn()));
+        } catch (agg1) {
+          if (agg1 && Array.isArray(agg1.errors)) {
+            agg1.errors.forEach((e) => errs.push(e?.message || String(e)));
+          }
+        }
+        try {
+          return await Promise.any(fallbackProbes.map((fn) => fn()));
+        } catch (agg2) {
+          if (agg2 && Array.isArray(agg2.errors)) {
+            agg2.errors.forEach((e) => errs.push(e?.message || String(e)));
+          }
+        }
+        return { error: "Không đo được IP từ trình duyệt (" + errs.slice(0, 2).join(" | ") + ")" };
+      }
+
+      async function runAllChecks() {
+        $("btnRerunCheck").disabled = true;
+        updateScoreRing(0.18, "", "...", "ĐANG QUÉT");
+        $("scoreHero").className = "card score-hero";
+        $("outsideBrowserTip").classList.add("hidden");
+
+        try {
+          const qs = selectedProfile ? `?profile=${encodeURIComponent(selectedProfile)}` : "";
+          const [sessionsRes, echoRes] = await Promise.all([
+            fetch("/api/proxy-shield/sessions" + qs, { cache: "no-store" }).then((r) => r.json()).catch(() => null),
+            fetch("/api/proxy-shield/echo", { cache: "no-store" }).then((r) => r.json()).catch(() => null)
+          ]);
+
+          const sessions = Array.isArray(sessionsRes?.sessions) ? sessionsRes.sessions : [];
+          const browserTzNow = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          const sel = $("profileSelect");
+          if (sessions.length > 0) {
+            sel.innerHTML = sessions.map((s) =>
+              `<option value="${esc(s.profile)}">${esc(s.profile)} (CDP :${s.cdpPort} · Relay :${s.relayPort || 0})</option>`
+            ).join("");
+            if (selectedProfile && sessions.some((s) => s.profile === selectedProfile)) {
+              sel.value = selectedProfile;
+            } else {
+              const matched = sessions.find((s) => s.activeProtection && s.geo && s.geo.timezone === browserTzNow && s.geo.locale === navigator.language)
+                || sessions.find((s) => s.activeProtection && s.cdpConnected)
+                || sessionsRes?.session
+                || sessions[0];
+              selectedProfile = matched.profile;
+              sel.value = selectedProfile;
+            }
+            sel.classList.remove("hidden");
+          } else {
+            sel.classList.add("hidden");
+          }
+
+          currentSession = sessions.find((s) => s.profile === selectedProfile) || sessionsRes?.session || null;
+          const settings = sessionsRes?.settings || {};
+          const proxyOn = Boolean(currentSession && currentSession.activeProtection);
+          const expectedGeo = proxyOn ? currentSession.geo : null;
+          const gate = currentSession?.gatekeeper || null;
+          const relay = currentSession?.relay || null;
+
+          $("btnDeactivate").classList.toggle("hidden", !proxyOn);
+
+          const badge = $("heroProfileBadge");
+          if (currentSession) {
+            badge.textContent = `${currentSession.profile} · CDP :${currentSession.cdpPort} · Relay :${currentSession.relayPort || "off"}`;
+            badge.classList.remove("hidden");
+          } else {
+            badge.classList.add("hidden");
+          }
+
+          const [browserIpInfo, rtc, geoRes] = await Promise.all([
+            fetchBrowserIpWithTimeout(5500),
+            checkWebRtcLive(),
+            checkGeolocationLive()
+          ]);
+
+          // 1. Exit IP + RDAP + CF Edge + Gatekeeper
+          const browserIp = browserIpInfo && browserIpInfo.ip ? browserIpInfo.ip : (browserIpInfo?.error || "Không lấy được IP trình duyệt");
+          const ipMatch = Boolean(proxyOn && expectedGeo && expectedGeo.ip && browserIp === expectedGeo.ip);
+          const riskLevel = expectedGeo?.riskLevel || "low";
+          const ipTypeMap = { residential: "Residential (ISP)", mobile: "Mobile 4G/5G", hosting: "Hosting / Datacenter", proxy: "Proxy / VPN / Exit" };
+          const ipTypeLabel = ipTypeMap[expectedGeo?.ipType] || "Chưa phân loại";
+          const browserLocSuffix = (browserIpInfo?.city || browserIpInfo?.country_code)
+            ? ` (${[browserIpInfo.city, browserIpInfo.country_code].filter(Boolean).join(", ")})`
+            : (browserIpInfo?.provider ? ` [via ${browserIpInfo.provider}]` : "");
+          setCardResult(
+            "cardIp", "vIp",
+            proxyOn ? (ipMatch ? (riskLevel === "high" ? "warn" : "pass") : "warn") : "info",
+            proxyOn ? (ipMatch ? (riskLevel === "high" ? "PASS IP · RỦI RO CAO" : "PASS · Đúng IP Proxy") : "CHƯA QUA PROXY") : "MẠNG GỐC (OFF)"
+          );
+          renderKv($("boxIp"), [
+            { k: "Proxy mục tiêu", v: currentSession?.proxy ? `${currentSession.proxy} (Relay :${currentSession.relayPort || 0})` : "Chưa bật phiên trình duyệt Proxy" },
+            { k: "IP Proxy mục tiêu", v: expectedGeo ? `${countryFlag(expectedGeo.countryCode)} ${expectedGeo.ip} (${expectedGeo.city || ""}, ${expectedGeo.countryCode || ""})` : "—", copy: expectedGeo?.ip || "" },
+            { k: "IP trình duyệt hiện tại", v: browserIpInfo?.ip ? `${countryFlag(browserIpInfo.country_code || expectedGeo?.countryCode)} ${browserIpInfo.ip}${browserLocSuffix}` : browserIp, copy: browserIpInfo?.ip || "" },
+            { k: "ASN / Nhà mạng", v: expectedGeo ? [expectedGeo.asn, expectedGeo.isp, expectedGeo.org && expectedGeo.org !== expectedGeo.isp ? expectedGeo.org : ""].filter(Boolean).join(" · ") || "—" : "—" },
+            { k: "ARIN/RIR RDAP & CF Edge", v: expectedGeo ? `RDAP: ${expectedGeo.rdapCountry || "—"} ${expectedGeo.rdapOrg ? `(${expectedGeo.rdapOrg})` : ""} · CF Edge: ${expectedGeo.edgeCountry || "—"}` : "—" },
+            { k: "Độ sạch & Gatekeeper", v: gate ? `${gate.passed ? "PASS" : "BLOCKED"} (${gate.qualityScore}/100 · ${ipTypeLabel})` : (expectedGeo ? ipTypeLabel : "—") }
+          ]);
+
+          // 2. WebRTC
+          const webrtcClean = rtc.blocked || rtc.leakedIps.length === 0;
+          setCardResult(
+            "cardWebrtc", "vWebrtc",
+            proxyOn ? (webrtcClean ? "pass" : "fail") : "info",
+            proxyOn ? (webrtcClean ? "PASS · 0 IP Rò rỉ" : "RÒ RỈ IP!") : (rtc.blocked ? "Đang chặn" : "Nguyên bản")
+          );
+          renderKv($("boxWebrtc"), [
+            { k: "Chế độ WebRTC", v: settings.webrtcMode || "native_engine" },
+            { k: "RTCPeerConnection", v: typeof window.RTCPeerConnection === "function" ? "Có sẵn (C++ disable_non_proxied_udp)" : "Đã khoá hoàn toàn (Hard Block)" },
+            { k: "ICE Candidates", v: String(rtc.candidates.length) },
+            { k: "IP phát hiện qua WebRTC", v: rtc.leakedIps.length ? rtc.leakedIps.join(", ") : "Không có (An toàn 100%)" },
+            { k: "Ghi chú", v: rtc.note }
+          ]);
+
+          // 3. Timezone
+          const now = new Date();
+          const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          const offsetMin = now.getTimezoneOffset();
+          const tzMatch = Boolean(proxyOn && expectedGeo && browserTz === expectedGeo.timezone);
+          setCardResult(
+            "cardTz", "vTz",
+            proxyOn ? (tzMatch ? "pass" : "warn") : "info",
+            proxyOn ? (tzMatch ? "PASS · Khớp Múi giờ" : "CHƯA KHỚP") : "MÚI GIỜ GỐC"
+          );
+          renderKv($("boxTz"), [
+            { k: "Intl TimeZone trình duyệt", v: browserTz, copy: browserTz },
+            { k: "Timezone của IP Proxy", v: expectedGeo ? expectedGeo.timezone : "—", copy: expectedGeo?.timezone || "" },
+            { k: "getTimezoneOffset()", v: `${offsetMin} phút` },
+            { k: "Date.toString()", v: now.toString() }
+          ]);
+
+          // 4. Language & Accept-Language
+          const acceptLangHeader = echoRes?.headers?.["Accept-Language"] || echoRes?.headers?.["Accept-language"] || "(không thấy)";
+          const intlLocales = [
+            Intl.DateTimeFormat().resolvedOptions().locale,
+            Intl.NumberFormat().resolvedOptions().locale,
+            Intl.Collator().resolvedOptions().locale
+          ];
+          const vnSignals = [];
+          if (/^vi\b|vn/i.test(navigator.language || "")) vnSignals.push("navigator.language");
+          if ((navigator.languages || []).some((l) => /^vi\b/i.test(l))) vnSignals.push("navigator.languages");
+          if (/\bvi\b/i.test(acceptLangHeader)) vnSignals.push("Accept-Language");
+          if (intlLocales.some((l) => /^vi\b/i.test(l || ""))) vnSignals.push("Intl");
+          if (/ho_chi_minh|saigon|indochina|\+0700/i.test(browserTz + " " + now.toString())) vnSignals.push("Timezone");
+          const langMatch = Boolean(proxyOn && expectedGeo && navigator.language === expectedGeo.locale && vnSignals.length === 0);
+          setCardResult(
+            "cardLang", "vLang",
+            proxyOn ? (langMatch ? "pass" : "warn") : "info",
+            proxyOn ? (langMatch ? "PASS · Khớp Ngôn ngữ" : "CHƯA KHỚP") : "NGÔN NGỮ GỐC"
+          );
+          renderKv($("boxLang"), [
+            { k: "navigator.language", v: navigator.language, copy: navigator.language },
+            { k: "navigator.languages", v: (navigator.languages || []).join(", ") },
+            { k: "Accept-Language Header", v: acceptLangHeader },
+            { k: "Intl (Date/Num/Collator)", v: intlLocales.join(" / ") },
+            { k: "Dấu vết máy gốc VN", v: vnSignals.length === 0 ? "0 dấu vết VN (Sạch 100%)" : `CẢNH BÁO: ${vnSignals.join(", ")}` },
+            { k: "Mục tiêu theo IP Proxy", v: expectedGeo ? `${expectedGeo.locale} (${expectedGeo.acceptLanguage})` : "—" }
+          ]);
+
+          // 5. GPS Geolocation
+          const geoOk = Boolean(
+            proxyOn && geoRes.ok && expectedGeo &&
+            Math.abs(geoRes.lat - expectedGeo.latitude) < 0.05 &&
+            Math.abs(geoRes.lon - expectedGeo.longitude) < 0.05
+          );
+          setCardResult(
+            "cardGeo", "vGeo",
+            proxyOn ? (geoOk ? "pass" : "warn") : "info",
+            proxyOn ? (geoOk ? "PASS · Khớp GPS" : "CHƯA KHỚP") : "GPS GỐC"
+          );
+          const actualCoord = geoRes.ok ? `${geoRes.lat.toFixed(6)}, ${geoRes.lon.toFixed(6)}` : "";
+          const targetCoord = expectedGeo ? `${Number(expectedGeo.latitude).toFixed(6)}, ${Number(expectedGeo.longitude).toFixed(6)}` : "";
+          renderKv($("boxGeo"), [
+            { k: "Permissions (geolocation)", v: geoRes.permState },
+            { k: "GPS trình duyệt trả về", v: geoRes.ok ? `${actualCoord} (±${Math.round(geoRes.accuracy)}m)` : geoRes.error, copy: actualCoord },
+            { k: "GPS mục tiêu (jitter)", v: targetCoord || "—", copy: targetCoord }
+          ]);
+
+          // 6. Persistent CDP & Kill-Switch Relay
+          const cdpInjected = Boolean(window.__PROXY_SHIELD_CDP_ACTIVE__);
+          const cdpOn = Boolean(currentSession?.cdpConnected);
+          const nativeCdpMatched = Boolean(cdpOn && tzMatch && langMatch && geoRes.permState === "granted" && geoOk);
+          const protectedTab = cdpInjected || nativeCdpMatched || (cdpOn && ipMatch && webrtcClean);
+          setCardResult(
+            "cardCdp", "vCdp",
+            proxyOn ? (protectedTab ? "pass" : "warn") : "info",
+            proxyOn ? (protectedTab ? "PASS · Persistent CDP" : "TAB NGOÀI PROXY") : "CHƯA KÍCH HOẠT"
+          );
+          renderKv($("boxCdp"), [
+            { k: "Trình duyệt & CDP", v: currentSession ? `${currentSession.browserName || "Chrome"} (CDP :${currentSession.cdpPort} · ${currentSession.attachedTabs || 0} tab · ${cdpInjected ? "Marker OK" : (nativeCdpMatched ? "Native CDP Verified" : "Chưa gắn")})` : "Chưa có phiên nào" },
+            { k: "Chế độ JS / Noise", v: settings.fingerprintNoise ? `Persistent CDP + Seeded Noise (${currentSession?.fingerprintSeed || "—"})` : "Zero-JS Native C++ (0 JS hook trên site ngoài)" },
+            { k: "Kill-Switch Relay", v: relay ? `${relay.killSwitch ? "Fail-Closed BẬT" : "Tắt"}${relay.strictKillSwitch ? " + Strict" : ""} · ${relay.totalTunnels} tunnels · ${relay.blockedByKillSwitch} chặn` : "—" },
+            { k: "Runtime Auto-Failover", v: currentSession?.failoverCount ? `Đã chuyển ${currentSession.failoverCount} lần (${currentSession.lastFailoverMessage || ""})` : (settings.autoFailover ? `Sẵn sàng (ngưỡng ${settings.failoverThreshold || 3} lỗi)` : "Đang tắt") }
+          ]);
+
+          // Scorecard
+          const checks = [ipMatch, webrtcClean, tzMatch, langMatch, geoOk, protectedTab];
+          const passedCount = checks.filter(Boolean).length;
+          const hero = $("scoreHero");
+          const pill = $("heroStatusPill");
+          const dot = $("heroStatusDot");
+
+          if (!proxyOn) {
+            hero.className = "card score-hero";
+            updateScoreRing(1, "ring-off", "GỐC", "CHƯA BẬT");
+            pill.className = "status-pill";
+            dot.className = "status-dot";
+            $("heroStatusText").textContent = "Chưa có phiên trình duyệt Proxy đang bảo vệ";
+            $("scoreHeadline").textContent = "Trình duyệt hiện tại đang dùng mạng gốc";
+            $("scoreDesc").textContent = "Hãy mở trình duyệt Muse từ tab Tài khoản & Proxy, sau đó bấm nút 🛡️ Kiểm tra rò rỉ trên phiên đang chạy.";
+          } else if (passedCount === 6) {
+            hero.className = "card score-hero state-perfect";
+            updateScoreRing(1, "ring-pass", "6/6", "100% AN TOÀN");
+            pill.className = "status-pill pill-on";
+            dot.className = "status-dot dot-green";
+            $("heroStatusText").textContent = "Đang bảo vệ toàn diện 4 lớp — 0 dấu vết rò rỉ";
+            $("scoreHeadline").textContent = `Hoàn hảo 6/6 — Khớp 100% với ${countryFlag(expectedGeo?.countryCode)} ${expectedGeo?.city || expectedGeo?.countryCode || "IP Proxy"}`;
+            $("scoreDesc").textContent = `Exit IP, WebRTC (0 rò rỉ), Timezone (${expectedGeo?.timezone || "—"}), Language (${expectedGeo?.locale || "—"}), GPS và Persistent CDP đều khớp hoàn toàn.`;
+          } else {
+            const hasHardFail = !webrtcClean;
+            hero.className = "card score-hero " + (hasHardFail ? "state-fail" : "state-warn");
+            updateScoreRing(passedCount / 6, hasHardFail ? "ring-fail" : "ring-warn", `${passedCount}/6`, `${Math.round((passedCount / 6) * 100)}% ĐẠT`);
+            pill.className = hasHardFail ? "status-pill pill-err" : "status-pill pill-warn";
+            dot.className = hasHardFail ? "status-dot dot-red" : "status-dot dot-amber";
+            $("heroStatusText").textContent = hasHardFail ? "Cảnh báo: Phát hiện rò rỉ WebRTC!" : `Đạt ${passedCount}/6 tiêu chí trên tab này`;
+            if (!protectedTab) {
+              $("scoreHeadline").textContent = `Phiên ${currentSession.profile} đang bật bảo vệ, nhưng tab này mở ngoài cửa sổ Chrome Proxy`;
+              $("scoreDesc").textContent = "Mỗi cửa sổ trình duyệt Muse chạy cô lập qua Relay Port riêng. Hãy mở trang này ngay trong cửa sổ Chrome Proxy để đạt 6/6.";
+              $("outsideBrowserTip").classList.remove("hidden");
+            } else {
+              $("scoreHeadline").textContent = `Đạt ${passedCount}/6 tiêu chí — Xem chi tiết các thẻ bên dưới`;
+              $("scoreDesc").textContent = "Bấm Quét lại GeoIP hoặc Quét lại 6 lớp nếu bạn vừa chuyển proxy nóng (Auto-Failover).";
+            }
+          }
+
+          const chips = [
+            { cls: proxyOn ? (ipMatch ? "chip-pass" : "chip-warn") : "", label: "Exit IP", val: `${countryFlag(browserIpInfo?.country_code || expectedGeo?.countryCode)} ${browserIpInfo?.ip || expectedGeo?.ip || "—"}`, copy: browserIpInfo?.ip || "" },
+            { cls: proxyOn ? (webrtcClean ? "chip-pass" : "chip-fail") : "", label: "WebRTC", val: webrtcClean ? "0 IP Rò rỉ" : `${rtc.leakedIps.length} IP Lộ` },
+            { cls: proxyOn ? (tzMatch ? "chip-pass" : "chip-warn") : "", label: "Timezone", val: browserTz },
+            { cls: proxyOn ? (langMatch ? "chip-pass" : "chip-warn") : "", label: "Lang", val: navigator.language },
+            { cls: proxyOn ? (geoOk ? "chip-pass" : "chip-warn") : "", label: "GPS", val: geoRes.ok ? `${geoRes.lat.toFixed(2)}, ${geoRes.lon.toFixed(2)}` : "Chưa khớp" }
+          ];
+          if (gate) {
+            chips.push({ cls: gate.passed ? "chip-pass" : "chip-fail", label: "Gatekeeper", val: `${gate.passed ? "PASS" : "BLOCK"} ${gate.qualityScore}/100` });
+          }
+          const chipsEl = $("scoreChips");
+          chipsEl.innerHTML = chips.map((c) => `
+            <span class="summary-chip ${c.cls} ${c.copy ? "copy-pill" : ""}" ${c.copy ? `data-copy="${esc(c.copy)}" data-label="${esc(c.label)}"` : ""}>
+              <span>${esc(c.label)}:</span><strong>${esc(c.val)}</strong>
+            </span>
+          `).join("");
+          chipsEl.querySelectorAll("[data-copy]").forEach((n) => n.addEventListener("click", () => copyText(n.dataset.copy, n.dataset.label)));
+        } finally {
+          $("btnRerunCheck").disabled = false;
+        }
+      }
+
+      $("profileSelect").addEventListener("change", (e) => {
+        selectedProfile = e.target.value;
+        runAllChecks();
+      });
+      $("btnRerunCheck").addEventListener("click", runAllChecks);
+      $("btnRefreshGeo").addEventListener("click", async () => {
+        if (!selectedProfile) { showToast("Chưa có phiên trình duyệt nào đang hoạt động.", "err"); return; }
+        $("btnRefreshGeo").disabled = true;
+        try {
+          const r = await fetch("/api/proxy-shield/sessions/refresh-geo", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: selectedProfile })
+          });
+          const d = await r.json();
+          showToast(d.ok ? "Đã quét lại GeoIP và đồng bộ CDP!" : (d.error || "Quét lại GeoIP thất bại"), d.ok ? "ok" : "err");
+          await runAllChecks();
+        } finally {
+          $("btnRefreshGeo").disabled = false;
+        }
+      });
+      $("btnDeactivate").addEventListener("click", async () => {
+        if (!selectedProfile) return;
+        $("btnDeactivate").disabled = true;
+        try {
+          await fetch("/api/proxy-shield/sessions/deactivate", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ profile: selectedProfile, reloadTabs: false })
+          });
+          showToast("Đã tắt bảo vệ CDP & khôi phục mạng gốc!", "ok");
+          setTimeout(() => location.reload(), 400);
+        } finally {
+          $("btnDeactivate").disabled = false;
+        }
+      });
+
+      runAllChecks();
+    })();
+  </script>
+</body>
+</html>

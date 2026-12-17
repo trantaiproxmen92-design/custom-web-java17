@@ -10,7 +10,7 @@ from typing import Any
 
 from config import Config
 from db import Database
-from muse_wss import MuseAuthError, check_auth_session_http, one_tap_relogin_http, renew_session_http
+from muse_wss import MuseAuthError, check_auth_session_http, format_exc_message, one_tap_relogin_http, renew_session_http
 
 logger = logging.getLogger(__name__)
 
@@ -255,14 +255,15 @@ class KeepAliveService:
                 self.db.add_keepalive_log(account_id, "expired", message=str(orig_exc))
                 return {"ok": False, "account_id": account_id, "status": "expired", "error": str(orig_exc)}
             except Exception as exc:
+                err_msg = format_exc_message(exc)
                 self.db.update_account(
                     account_id,
                     status="cooldown",
                     last_keepalive_at=time.time(),
-                    last_error=str(exc),
+                    last_error=err_msg,
                 )
-                self.db.add_keepalive_log(account_id, "error", message=str(exc))
-                return {"ok": False, "account_id": account_id, "status": "cooldown", "error": str(exc)}
+                self.db.add_keepalive_log(account_id, "error", message=err_msg)
+                return {"ok": False, "account_id": account_id, "status": "cooldown", "error": err_msg}
 
     def run_all(self) -> list[dict[str, Any]]:
         enabled = [acc for acc in self.db.list_accounts() if acc["enabled"]]

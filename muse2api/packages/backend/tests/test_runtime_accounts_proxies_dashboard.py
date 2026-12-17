@@ -424,6 +424,122 @@ class TestRuntimeAccountsProxiesDashboard(unittest.TestCase):
             self.assertEqual(len(data_items), 18)
             self.pool.close_all()
 
+    def test_wss_proxy_timeout_scaling_socks5h_and_pinned_retry_errors(self):
+        import muse_wss
+        from services.wss_pool import _chat_stream_timeout, _format_transport_error
+
+        # 1. websocket_proxy_kwargs keeps socks5h remote DNS & timeout
+        kw = muse_wss.websocket_proxy_kwargs("socks5h://u%401:p%232@1.2.3.4:1080", timeout=35.0)
+        self.assertEqual(kw["proxy_type"], "socks5h")
+        self.assertEqual(kw["http_proxy_host"], "1.2.3.4")
+        self.assertEqual(kw["http_proxy_port"], 1080)
+        self.assertEqual(kw["http_proxy_auth"], ("u@1", "p#2"))
+        self.assertGreaterEqual(kw["http_proxy_timeout"], 15.0)
+
+        # 2. RPC Timeout raises descriptive TimeoutError (never blank queue.Empty)
+        c = muse_wss.MuseWSSClient({"hatch_sess": "x"}, proxy_url="http://u:p@103.116.39.156:8297")
+        c._connected = True
+
+        class _FakeWs:
+            def send(self, *_args, **_kwargs):
+                pass
+            def close(self):
+                pass
+
+        c.ws = _FakeWs()
+        import cryptography.hazmat.primitives.ciphers.aead as _aead
+
+        class _DummyCS:
+            def encrypt_with_ad(self, _ad, pt):
+                return pt
+
+        c.send_cs = _DummyCS()
+        with self.assertRaises(TimeoutError) as ctx:
+            c.request("POST", "/chat/stream", {"items": []}, timeout=0.05)
+        self.assertIn("timed out", str(ctx.exception))
+
+        # 3. Dynamic chat/stream timeout scales above 30s for large base64 payloads through proxy
+        heavy_items = [{"type": "image", "data_base64": "A" * (6 * 1024 * 1024)}]
+        t_heavy = _chat_stream_timeout(heavy_items, has_proxy=True, remaining=300.0)
+        self.assertGreater(t_heavy, 120.0)
+
+        # 4. Empty exception string formats cleanly with proxy tag
+        err_msg = _format_transport_error(TimeoutError(), "http://u:p@103.116.39.156:8297")
+        self.assertIn("TimeoutError", err_msg)
+        self.assertIn("103.116.39.156:8297", err_msg)
+        self.assertNotIn("u:p@", err_msg)
+
+        # 5. Reused client reconnects when account proxy changes, and generate_media retries WSS once on pinned proxy
+        attempts = {"connects": 0, "streams": 0}
+
+        class _FlakyWSSClient:
+            def __init__(self, cookies, proxy_url=""):
+                self.cookies = cookies
+                self.proxy_url = proxy_url
+                self.is_connected = False
+                self.vm_name = "vm-pinned"
+
+            def connect(self, timeout=35.0):
+                attempts["connects"] += 1
+                self.is_connected = True
+
+            def close(self):
+                self.is_connected = False
+
+            def request(self, method, path, payload=None, timeout=30.0):
+                if path == "/chat/stream":
+                    attempts["streams"] += 1
+                    if attempts["streams"] == 1:
+                        raise muse_wss.MuseWSSError("WSS send failed: ConnectionResetError")
+                    return 200, b"{}"
+                if path.startswith("/chat/history"):
+                    return 200, json.dumps({
+                        "result": {
+                            "chat_events": [{
+                                "role": "assistant",
+                                "event_name": "message.assistant",
+                                "resources": [{"kind": "video", "mime_type": "video/mp4", "metadata": {"path": "/workspace/v.mp4"}}],
+                            }]
+                        }
+                    }).encode()
+                if path.startswith("/media/raw/"):
+                    return 200, b"FTYPMP4"
+                return 200, b"{}"
+
+            def stream_rpc(self, method, path, payload=None, timeout=30.0, idle_timeout=None):
+                yield 200, json.dumps({"event": "task.status", "payload": {"status": "completed"}}).encode()
+
+        with patch("services.wss_pool.MuseWSSClient", _FlakyWSSClient):
+            res = self.pool.generate_media("video prompt", expect_kind="video", preferred_account_id="acc_on")
+            self.assertEqual(res["account_id"], "acc_on")
+            self.assertEqual(attempts["connects"], 2)
+            self.assertEqual(attempts["streams"], 2)
+
+            # Updating account proxy_id invalidates old connected client
+            self.db.create_proxy("prx_new", "socks5h://u2:p2@9.9.9.9:1080", "socks5h")
+            self.db.update_proxy("prx_new", status="alive", latency_ms=90)
+            self.db.update_account("acc_on", proxy_id="prx_new")
+            c_rebound = self.pool.get_client("acc_on")
+            self.assertEqual(c_rebound.proxy_url, "socks5h://u2:p2@9.9.9.9:1080")
+            self.pool.close_all()
+
+    def test_video_task_status_includes_account_and_latency_telemetry(self):
+        async def _run():
+            raw_k = self.db.get_api_key().get("raw_key") or "m2a_rt_key"
+            self.db.create_task("vid_tele_1", "video", status="running", model="muse-video", prompt_preview="p")
+            self.db.update_task("vid_tele_1", account_id="acc_on", session_id="sess_tele_9", latency_ms=14250)
+            headers = [(b"authorization", f"Bearer {raw_k}".encode("ascii"))]
+            st, _, raw = await call_asgi(app, "GET", "/v1/videos/vid_tele_1", headers=headers)
+            self.assertEqual(st, 200, raw.decode(errors="replace"))
+            body = json.loads(raw)
+            self.assertEqual(body["status"], "running")
+            self.assertEqual(body["account_id"], "acc_on")
+            self.assertEqual(body["account_label"], "Enabled Acc")
+            self.assertEqual(body["session_id"], "sess_tele_9")
+            self.assertEqual(body["latency_ms"], 14250)
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

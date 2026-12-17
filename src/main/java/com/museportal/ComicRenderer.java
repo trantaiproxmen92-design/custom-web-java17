@@ -1,6 +1,10 @@
 package com.museportal;
 
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import java.awt.AlphaComposite;
 import java.awt.Color;
 import java.awt.Font;
@@ -22,6 +26,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +103,85 @@ public final class ComicRenderer {
             deleteQuietly(tmpOut);
         }
         return raw;
+    }
+
+    /**
+     * Compact oversized raster images into bounded JPEGs for AI reference data URLs.
+     * Small files (<= targetMaxBytes) and unreadable payloads pass through untouched.
+     */
+    public static String encodeCompactRefDataUrl(Path file, int maxEdge, long targetMaxBytes) throws IOException {
+        byte[] raw = Files.readAllBytes(file);
+        String name = file.getFileName().toString().toLowerCase();
+        String fallback = name.endsWith(".jpg") || name.endsWith(".jpeg") ? "image/jpeg"
+                : name.endsWith(".webp") ? "image/webp" : "image/png";
+        String origMime = detectImageMime(raw, fallback);
+        if (raw.length <= targetMaxBytes && !"image/webp".equals(origMime)) {
+            return "data:" + origMime + ";base64," + Base64.getEncoder().encodeToString(raw);
+        }
+        try {
+            BufferedImage src = readImage(file);
+            if (src != null) {
+                int w = Math.max(1, src.getWidth());
+                int h = Math.max(1, src.getHeight());
+                int safeEdge = Math.max(256, maxEdge);
+                byte[] bestBytes = null;
+                int[][] passes = {
+                        {safeEdge, 85},
+                        {Math.min(safeEdge, 1024), 76},
+                        {Math.min(safeEdge, 896), 70},
+                        {Math.min(safeEdge, 768), 60}
+                };
+                for (int[] pass : passes) {
+                    int edgeCap = pass[0];
+                    float quality = pass[1] / 100.0f;
+                    double scale = Math.min(1.0, (double) edgeCap / Math.max(w, h));
+                    int nw = Math.max(1, (int) Math.round(w * scale));
+                    int nh = Math.max(1, (int) Math.round(h * scale));
+                    BufferedImage rgb = new BufferedImage(nw, nh, BufferedImage.TYPE_INT_RGB);
+                    Graphics2D g = rgb.createGraphics();
+                    g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                    g.setColor(Color.WHITE);
+                    g.fillRect(0, 0, nw, nh);
+                    g.drawImage(src, 0, 0, nw, nh, null);
+                    g.dispose();
+
+                    byte[] encoded = writeJpegBytes(rgb, quality);
+                    if (encoded.length > 0 && (bestBytes == null || encoded.length < bestBytes.length)) {
+                        bestBytes = encoded;
+                    }
+                    if (bestBytes != null && bestBytes.length <= targetMaxBytes) {
+                        break;
+                    }
+                }
+                if (bestBytes != null && bestBytes.length > 0 && bestBytes.length < raw.length) {
+                    return "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(bestBytes);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "data:" + origMime + ";base64," + Base64.getEncoder().encodeToString(raw);
+    }
+
+    private static byte[] writeJpegBytes(BufferedImage rgb, float quality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        if (!writers.hasNext()) {
+            ImageIO.write(rgb, "jpg", baos);
+            return baos.toByteArray();
+        }
+        ImageWriter iw = writers.next();
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(baos)) {
+            ImageWriteParam param = iw.getDefaultWriteParam();
+            if (param.canWriteCompressed()) {
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(Math.max(0.1f, Math.min(1.0f, quality)));
+            }
+            iw.setOutput(ios);
+            iw.write(null, new IIOImage(rgb, null, null), param);
+        } finally {
+            iw.dispose();
+        }
+        return baos.toByteArray();
     }
 
     public static BufferedImage readImage(Path imgPath) throws IOException {
@@ -862,41 +947,126 @@ public final class ComicRenderer {
             int w,
             int h,
             double fallbackDurSec) throws IOException, InterruptedException {
+        return normalizeAnimatedSceneClip(ffmpeg, rawVideo, ttsAudioOrNull, keepVideoAudio, outClip, w, h, fallbackDurSec, 0.0);
+    }
+
+    /** startTrimSec > 0: cat bo phan dau clip (frame trung voi frame cuoi canh truoc) khi noi canh lien mach. */
+    public static double normalizeAnimatedSceneClip(
+            String ffmpeg,
+            Path rawVideo,
+            Path ttsAudioOrNull,
+            boolean keepVideoAudio,
+            Path outClip,
+            int w,
+            int h,
+            double fallbackDurSec,
+            double startTrimSec) throws IOException, InterruptedException {
+        return normalizeAnimatedSceneClip(
+                ffmpeg, rawVideo, ttsAudioOrNull, keepVideoAudio, false, -14.0, outClip, w, h, fallbackDurSec, startTrimSec);
+    }
+
+    /**
+     * Chuan hoa clip hoat hinh:
+     * - Tu dong co nhip thong minh tranh dong bang khung cuoi (atempo <= 1.22x; neu van dai thi lam cham muot video setpts <= 1.25x).
+     * - Ho tro tron nhe SFX goc tu clip AI Video (-14dB) cung giong doc TTS.
+     */
+    public static double normalizeAnimatedSceneClip(
+            String ffmpeg,
+            Path rawVideo,
+            Path ttsAudioOrNull,
+            boolean keepVideoAudio,
+            boolean mixNativeWithTts,
+            double nativeSfxDb,
+            Path outClip,
+            int w,
+            int h,
+            double fallbackDurSec,
+            double startTrimSec) throws IOException, InterruptedException {
         MediaInfo vInfo = probeMediaInfo(ffmpeg, rawVideo);
-        double vidDur = vInfo.durationSec() > 0.4 ? vInfo.durationSec() : Math.max(1.0, fallbackDurSec);
+        double trim = Math.max(0.0, Math.min(0.4, startTrimSec));
+        double rawDur = vInfo.durationSec() > 0.4 ? vInfo.durationSec() : Math.max(1.0, fallbackDurSec);
+        double vidDur = Math.max(0.5, rawDur - trim);
         boolean hasTts = ttsAudioOrNull != null && Files.isRegularFile(ttsAudioOrNull);
         double ttsDur = hasTts ? probeDurationSeconds(ffmpeg, ttsAudioOrNull) : 0.0;
-        double finalDur = hasTts && ttsDur > 0.3 ? Math.max(vidDur, ttsDur + 0.35) : vidDur;
 
-        String vf = "scale=" + w + ":" + h + ":force_original_aspect_ratio=decrease,"
-                + "pad=" + w + ":" + h + ":(ow-iw)/2:(oh-ih)/2:color=#0b0d13,"
-                + "fps=30,setsar=1,format=yuv420p";
-        if (hasTts && finalDur > vidDur + 0.15) {
-            vf += ",tpad=stop_mode=clone:stop_duration=" + String.format(java.util.Locale.US, "%.2f", Math.min(30.0, finalDur - vidDur + 0.5));
+        double ttsTempo = 1.0;
+        double videoSlowFactor = 1.0;
+        double effectiveTtsDur = ttsDur;
+        if (hasTts && ttsDur > vidDur - 0.08) {
+            double ratio = (ttsDur + 0.14) / vidDur;
+            if (ratio <= 1.25) {
+                ttsTempo = Math.min(1.22, Math.max(1.0, ratio));
+                effectiveTtsDur = ttsDur / ttsTempo;
+            } else {
+                ttsTempo = 1.22;
+                effectiveTtsDur = ttsDur / ttsTempo;
+                videoSlowFactor = Math.min(1.25, Math.max(1.0, (effectiveTtsDur + 0.14) / vidDur));
+            }
+        }
+        double stretchedVidDur = vidDur * videoSlowFactor;
+        double finalDur = hasTts && effectiveTtsDur > 0.3
+                ? Math.max(stretchedVidDur, effectiveTtsDur + 0.16)
+                : stretchedVidDur;
+
+        StringBuilder vf = new StringBuilder();
+        vf.append("scale=").append(w).append(':').append(h).append(":force_original_aspect_ratio=decrease,")
+                .append("pad=").append(w).append(':').append(h).append(":(ow-iw)/2:(oh-ih)/2:color=#0b0d13");
+        if (videoSlowFactor > 1.01) {
+            vf.append(",setpts=").append(String.format(java.util.Locale.US, "%.4f*PTS", videoSlowFactor));
+        }
+        vf.append(",fps=30,setsar=1,format=yuv420p");
+        if (hasTts && finalDur > stretchedVidDur + 0.15) {
+            vf.append(",tpad=stop_mode=clone:stop_duration=")
+                    .append(String.format(java.util.Locale.US, "%.2f", Math.min(20.0, finalDur - stretchedVidDur + 0.4)));
         }
 
         List<String> cmd = new ArrayList<>();
         cmd.add(ffmpeg);
         cmd.add("-y");
+        if (trim > 0.0) {
+            cmd.add("-ss");
+            cmd.add(String.format(java.util.Locale.US, "%.3f", trim));
+        }
         cmd.add("-i");
         cmd.add(rawVideo.toAbsolutePath().toString());
 
         if (hasTts) {
             cmd.add("-i");
             cmd.add(ttsAudioOrNull.toAbsolutePath().toString());
-            cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf, "-af", "apad"));
+            String ttsChain = (ttsTempo > 1.01
+                    ? "atempo=" + String.format(java.util.Locale.US, "%.3f", ttsTempo) + ","
+                    : "")
+                    + "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad";
+            if (mixNativeWithTts && vInfo.hasAudio()) {
+                double clampedDb = Math.max(-30.0, Math.min(-4.0, nativeSfxDb));
+                String nativeAt = videoSlowFactor > 1.01
+                        ? "atempo=" + String.format(java.util.Locale.US, "%.3f", 1.0 / videoSlowFactor) + ","
+                        : "";
+                String fc = "[0:v]" + vf + "[vout];"
+                        + "[0:a]" + nativeAt + "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+                        + "volume=" + String.format(java.util.Locale.US, "%.1fdB", clampedDb) + ",apad[sfx];"
+                        + "[1:a]" + ttsChain + "[tts];"
+                        + "[sfx][tts]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]";
+                cmd.addAll(List.of("-filter_complex", fc, "-map", "[vout]", "-map", "[aout]"));
+            } else {
+                cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf.toString(), "-af", ttsChain));
+            }
         } else if (keepVideoAudio && vInfo.hasAudio()) {
-            cmd.addAll(List.of("-map", "0:v:0", "-map", "0:a:0", "-vf", vf));
+            cmd.addAll(List.of(
+                    "-map", "0:v:0", "-map", "0:a:0",
+                    "-vf", vf.toString(),
+                    "-af", "aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,apad"
+            ));
         } else {
             cmd.add("-f");
             cmd.add("lavfi");
             cmd.add("-i");
             cmd.add("anullsrc=channel_layout=stereo:sample_rate=44100");
-            cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf));
+            cmd.addAll(List.of("-map", "0:v:0", "-map", "1:a:0", "-vf", vf.toString()));
         }
 
         cmd.add("-t");
-        cmd.add(String.format(java.util.Locale.US, "%.2f", finalDur));
+        cmd.add(String.format(java.util.Locale.US, "%.3f", finalDur));
         cmd.addAll(List.of(
                 "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
@@ -967,7 +1137,11 @@ public final class ComicRenderer {
             throw new IllegalStateException("Không có phân đoạn video nào để ghép.");
         }
         Files.createDirectories(outMp4.getParent());
-        Path listFile = workDir.resolve("concat.txt");
+        if (clips.size() == 1) {
+            Files.copy(clips.get(0), outMp4, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+        Path listFile = workDir.resolve("concat_" + System.nanoTime() + ".txt");
         StringBuilder sb = new StringBuilder();
         for (Path c : clips) {
             sb.append("file '").append(c.toAbsolutePath().toString().replace("'", "'\\''")).append("'\n");
@@ -978,6 +1152,209 @@ public final class ComicRenderer {
                 "-c", "copy", "-movflags", "+faststart", outMp4.toAbsolutePath().toString()
         );
         runFfmpegCmd(cmd, null, 180);
+    }
+
+    public record ConcatTimelineResult(List<Double> clipStartSec, double totalDurationSec) {}
+
+    /**
+     * Ghep danh sach clip theo ranh gioi chuyen canh thong minh:
+     * - Nhom cac canh noi lien mach (crossfadeBefore=false) bang concat -c copy (khong bong mo, khong lech A/V).
+     * - Tai diem doi boi canh (crossfadeBefore=true) chen xfade + acrossfade dong bo (0.30s) theo tung lo nho.
+     * Tra ve moc bat dau chinh xac (giay) cho tung clip de dong bo phu de .SRT.
+     */
+    public static ConcatTimelineResult concatAnimatedClipsWithTransitions(
+            String ffmpeg,
+            Path workDir,
+            List<Path> clips,
+            List<Double> clipDurations,
+            List<Boolean> crossfadeBefore,
+            double crossfadeSec,
+            Path outMp4) throws IOException, InterruptedException {
+        if (clips == null || clips.isEmpty()) {
+            throw new IllegalStateException("Không có phân đoạn video nào để ghép.");
+        }
+        Files.createDirectories(outMp4.getParent());
+        double fade = Math.max(0.0, Math.min(0.6, crossfadeSec));
+
+        // Gom cac clip lien mach thanh chuoi (chain) de chi xfade o ranh gioi doi boi canh
+        List<List<Integer>> chains = new ArrayList<>();
+        for (int i = 0; i < clips.size(); i++) {
+            boolean doFade = i > 0 && fade >= 0.08
+                    && crossfadeBefore != null && i < crossfadeBefore.size()
+                    && Boolean.TRUE.equals(crossfadeBefore.get(i));
+            if (chains.isEmpty() || doFade) {
+                chains.add(new ArrayList<>(List.of(i)));
+            } else {
+                chains.get(chains.size() - 1).add(i);
+            }
+        }
+
+        // Khong co diem xfade nao -> concat -c copy thang cuc nhanh
+        if (chains.size() <= 1) {
+            concatVideoClips(ffmpeg, workDir, clips, outMp4);
+            List<Double> starts = new ArrayList<>();
+            double cur = 0.0;
+            for (int i = 0; i < clips.size(); i++) {
+                starts.add(cur);
+                cur += Math.max(0.1, clipDurations.get(i));
+            }
+            return new ConcatTimelineResult(starts, cur);
+        }
+
+        List<Path> chainFiles = new ArrayList<>();
+        List<Double> chainDurs = new ArrayList<>();
+        List<List<Double>> localOffsets = new ArrayList<>();
+        for (int ci = 0; ci < chains.size(); ci++) {
+            List<Integer> idxs = chains.get(ci);
+            List<Path> subClips = new ArrayList<>();
+            List<Double> offsets = new ArrayList<>();
+            double sum = 0.0;
+            for (int idx : idxs) {
+                offsets.add(sum);
+                subClips.add(clips.get(idx));
+                sum += Math.max(0.1, clipDurations.get(idx));
+            }
+            Path chainFile = workDir.resolve("chain_" + ci + ".mp4");
+            concatVideoClips(ffmpeg, workDir, subClips, chainFile);
+            double measured = probeDurationSeconds(ffmpeg, chainFile);
+            chainFiles.add(chainFile);
+            chainDurs.add(measured > 0.3 ? measured : sum);
+            localOffsets.add(offsets);
+        }
+
+        // Tinh toan moc thoi gian + xfade tung cap/lo (toi da 6 chain/lenh de nhe RAM)
+        List<Double> chainStartTimes = new ArrayList<>();
+        double accDur = 0.0;
+        List<Double> overlaps = new ArrayList<>();
+        for (int ci = 0; ci < chainFiles.size(); ci++) {
+            double d = chainDurs.get(ci);
+            if (ci == 0) {
+                chainStartTimes.add(0.0);
+                accDur = d;
+            } else {
+                double ov = Math.min(fade, Math.min(chainDurs.get(ci - 1), d) / 3.0);
+                if (ov < 0.08) ov = 0.0;
+                overlaps.add(ov);
+                chainStartTimes.add(Math.max(0.0, accDur - ov));
+                accDur = accDur + d - ov;
+            }
+        }
+
+        Path curMerged = chainFiles.get(0);
+        double curMergedDur = chainDurs.get(0);
+        int ci = 1;
+        int batchIdx = 0;
+        while (ci < chainFiles.size()) {
+            int end = Math.min(chainFiles.size(), ci + 5); // 1 prev + toi da 5 chain moi = 6 inputs
+            List<Path> inputs = new ArrayList<>();
+            List<Double> inDurs = new ArrayList<>();
+            List<Double> inOvs = new ArrayList<>();
+            inputs.add(curMerged);
+            inDurs.add(curMergedDur);
+            for (int k = ci; k < end; k++) {
+                inputs.add(chainFiles.get(k));
+                inDurs.add(chainDurs.get(k));
+                inOvs.add(overlaps.get(k - 1));
+            }
+            Path nextOut = (end == chainFiles.size()) ? outMp4 : workDir.resolve("xfade_batch_" + (batchIdx++) + ".mp4");
+            runXfadeBatch(ffmpeg, inputs, inDurs, inOvs, nextOut);
+            curMerged = nextOut;
+            double m = probeDurationSeconds(ffmpeg, nextOut);
+            double expected = curMergedDur;
+            for (int k = 1; k < inDurs.size(); k++) expected += inDurs.get(k) - inOvs.get(k - 1);
+            curMergedDur = m > 0.3 ? m : expected;
+            ci = end;
+        }
+
+        List<Double> clipStarts = new ArrayList<>(java.util.Collections.nCopies(clips.size(), 0.0));
+        for (int c = 0; c < chains.size(); c++) {
+            double base = chainStartTimes.get(c);
+            List<Integer> idxs = chains.get(c);
+            List<Double> offs = localOffsets.get(c);
+            for (int j = 0; j < idxs.size(); j++) {
+                clipStarts.set(idxs.get(j), base + offs.get(j));
+            }
+        }
+        return new ConcatTimelineResult(clipStarts, curMergedDur);
+    }
+
+    private static void runXfadeBatch(
+            String ffmpeg, List<Path> inputs, List<Double> durs, List<Double> overlaps, Path outMp4)
+            throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        for (Path p : inputs) {
+            cmd.add("-i");
+            cmd.add(p.toAbsolutePath().toString());
+        }
+        StringBuilder fc = new StringBuilder();
+        for (int i = 0; i < inputs.size(); i++) {
+            fc.append("[").append(i).append(":v]settb=AVTB,fps=30,format=yuv420p[v").append(i).append("];");
+            fc.append("[").append(i).append(":a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a").append(i).append("];");
+        }
+        String prevV = "v0";
+        String prevA = "a0";
+        double running = durs.get(0);
+        for (int i = 1; i < inputs.size(); i++) {
+            double ov = overlaps.get(i - 1);
+            String outV = (i == inputs.size() - 1) ? "vout" : ("vx" + i);
+            String outA = (i == inputs.size() - 1) ? "aout" : ("ax" + i);
+            if (ov >= 0.08) {
+                double offset = Math.max(0.05, running - ov);
+                fc.append("[").append(prevV).append("][v").append(i).append("]xfade=transition=fade:duration=")
+                        .append(String.format(java.util.Locale.US, "%.3f", ov))
+                        .append(":offset=").append(String.format(java.util.Locale.US, "%.3f", offset))
+                        .append("[").append(outV).append("];");
+                fc.append("[").append(prevA).append("][a").append(i).append("]acrossfade=d=")
+                        .append(String.format(java.util.Locale.US, "%.3f", ov))
+                        .append(":c1=tri:c2=tri[").append(outA).append("];");
+                running = running + durs.get(i) - ov;
+            } else {
+                fc.append("[").append(prevV).append("][v").append(i).append("]concat=n=2:v=1:a=0[").append(outV).append("];");
+                fc.append("[").append(prevA).append("][a").append(i).append("]concat=n=2:v=0:a=1[").append(outA).append("];");
+                running += durs.get(i);
+            }
+            prevV = outV;
+            prevA = outA;
+        }
+        String fcStr = fc.toString();
+        if (fcStr.endsWith(";")) fcStr = fcStr.substring(0, fcStr.length() - 1);
+        cmd.addAll(List.of(
+                "-filter_complex", fcStr,
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+                "-movflags", "+faststart",
+                outMp4.toAbsolutePath().toString()
+        ));
+        runFfmpegCmd(cmd, null, 300);
+    }
+
+    /**
+     * Tron nhac nen BGM co auto-ducking (-16dB khi co giong noi) giu nguyen luong hinh (-c:v copy).
+     */
+    public static void mixBgmWithDucking(
+            String ffmpeg, Path inVideoMp4, Path bgmFile, double bgmVolumeDb, Path outMp4)
+            throws IOException, InterruptedException {
+        double clampedBgm = Math.max(-32.0, Math.min(-4.0, bgmVolumeDb));
+        String fc = "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asplit=2[voc][sc];"
+                + "[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume="
+                + String.format(java.util.Locale.US, "%.1fdB", clampedBgm) + "[bgm];"
+                + "[bgm][sc]sidechaincompress=threshold=0.025:ratio=8:attack=50:release=420:makeup=1[bgmd];"
+                + "[voc][bgmd]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95[aout]";
+        List<String> cmd = List.of(
+                ffmpeg, "-y",
+                "-i", inVideoMp4.toAbsolutePath().toString(),
+                "-stream_loop", "-1", "-i", bgmFile.toAbsolutePath().toString(),
+                "-filter_complex", fc,
+                "-map", "0:v:0", "-map", "[aout]",
+                "-c:v", "copy",
+                "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-ac", "2",
+                "-shortest", "-movflags", "+faststart",
+                outMp4.toAbsolutePath().toString()
+        );
+        runFfmpegCmd(cmd, null, 240);
     }
 
     public static void burnSubtitlesOnMp4(String ffmpeg, Path workDir, Path inMp4, String relativeSrtName, Path outMp4)
@@ -1008,6 +1385,191 @@ public final class ComicRenderer {
 
     private static void writeAscii(ByteArrayOutputStream out, String s) throws IOException {
         out.write(s.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    public record FrameQuality(double meanLuma, double sharpness, boolean darkWarning, boolean blurWarning, String label) {}
+
+    /**
+     * Chot bao ve Auto-Quality Guard: frame qua toi den (<14) hoac qua nhoe (<4.0) khong duoc lam Start Frame
+     * de tranh lam hong day chuyen ca cac canh phia sau.
+     */
+    public static boolean isSeverelyDegradedStartFrame(FrameQuality q) {
+        if (q == null) return true;
+        return q.meanLuma() < 14.0 || q.sharpness() < 4.0;
+    }
+
+    /**
+     * Uoc luong do sang trung binh (0-255) cua anh frame; anh fade-den thuong < 16.
+     */
+    public static double estimateMeanLuma(Path imgPath) {
+        if (imgPath == null || !Files.isRegularFile(imgPath)) return 0.0;
+        try {
+            BufferedImage img = ImageIO.read(imgPath.toFile());
+            return estimateMeanLuma(img);
+        } catch (Exception ignored) {
+            return 0.0;
+        }
+    }
+
+    private static double estimateMeanLuma(BufferedImage img) {
+        if (img == null || img.getWidth() <= 0 || img.getHeight() <= 0) return 0.0;
+        int w = img.getWidth(), h = img.getHeight();
+        int stepX = Math.max(1, w / 32);
+        int stepY = Math.max(1, h / 32);
+        double sum = 0.0;
+        int cnt = 0;
+        for (int y = 0; y < h; y += stepY) {
+            for (int x = 0; x < w; x += stepX) {
+                int rgb = img.getRGB(x, y);
+                sum += lumaOf(rgb);
+                cnt++;
+            }
+        }
+        return cnt > 0 ? sum / cnt : 0.0;
+    }
+
+    private static double lumaOf(int rgb) {
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+
+    /**
+     * Uoc luong do sac net canh (mean gradient / Laplacian) tren anh frame de phat hien motion blur.
+     * Frame nhòe whip-pan / phang thuong < 5.5; frame sac net thuong >= 8.0.
+     */
+    public static double estimateSharpness(Path imgPath) {
+        if (imgPath == null || !Files.isRegularFile(imgPath)) return 0.0;
+        try {
+            BufferedImage img = ImageIO.read(imgPath.toFile());
+            return estimateSharpness(img);
+        } catch (Exception ignored) {
+            return 0.0;
+        }
+    }
+
+    private static double estimateSharpness(BufferedImage img) {
+        if (img == null || img.getWidth() < 4 || img.getHeight() < 4) return 0.0;
+        int w = img.getWidth(), h = img.getHeight();
+        int gridW = Math.min(144, w);
+        int gridH = Math.min(144, h);
+        double[][] lum = new double[gridH][gridW];
+        for (int gy = 0; gy < gridH; gy++) {
+            int sy = (int) ((long) gy * (h - 1) / Math.max(1, gridH - 1));
+            for (int gx = 0; gx < gridW; gx++) {
+                int sx = (int) ((long) gx * (w - 1) / Math.max(1, gridW - 1));
+                lum[gy][gx] = lumaOf(img.getRGB(sx, sy));
+            }
+        }
+        double sum = 0.0;
+        int cnt = 0;
+        for (int y = 1; y < gridH - 1; y++) {
+            for (int x = 1; x < gridW - 1; x++) {
+                double lap = Math.abs(4.0 * lum[y][x] - lum[y - 1][x] - lum[y + 1][x] - lum[y][x - 1] - lum[y][x + 1]);
+                sum += lap;
+                cnt++;
+            }
+        }
+        return cnt > 0 ? sum / cnt : 0.0;
+    }
+
+    public static FrameQuality assessFrameQuality(Path imgPath) {
+        if (imgPath == null || !Files.isRegularFile(imgPath)) {
+            return new FrameQuality(0.0, 0.0, true, true, "missing");
+        }
+        try {
+            BufferedImage img = ImageIO.read(imgPath.toFile());
+            double luma = Math.round(estimateMeanLuma(img) * 10.0) / 10.0;
+            double sharp = Math.round(estimateSharpness(img) * 10.0) / 10.0;
+            boolean dark = luma < 18.0;
+            boolean blur = sharp < 5.5;
+            String label = dark && blur ? "Tối & nhòe"
+                    : (dark ? "Frame tối" : (blur ? "Frame hơi nhòe" : "Sắc nét"));
+            return new FrameQuality(luma, sharp, dark, blur, label);
+        } catch (Exception ignored) {
+            return new FrameQuality(0.0, 0.0, true, true, "error");
+        }
+    }
+
+    private static double scoreTailFrame(double luma, double sharp, int idx) {
+        double lumaPart = luma >= 18.0 ? 50.0 + Math.min(10.0, (luma - 18.0) * 0.2) : luma * 2.5;
+        double sharpPart = Math.min(60.0, sharp * 3.0);
+        double recencyPenalty = idx * 1.6;
+        return lumaPart + sharpPart - recencyPenalty;
+    }
+
+    /**
+     * Trich xuat frame cuoi sac net va tranh dinh khung den (fade-out) hoac nhòe chuyen dong (whip-pan)
+     * bang cach cham diem ket hop do sang (luma) va do net canh (sharpness).
+     */
+    public static boolean extractCrispLastFrameJpg(String ffmpeg, Path mp4, Path outJpg)
+            throws IOException, InterruptedException {
+        if (ffmpeg == null || mp4 == null || !Files.isRegularFile(mp4)) return false;
+        Files.createDirectories(outJpg.getParent());
+        String[] fastOffsets = {"-0.06", "-0.16", "-0.32", "-0.55"};
+        Path probeJpg = Files.createTempFile(outJpg.getParent(), "probe_lf_", ".jpg");
+        boolean haveBest = false;
+        double bestScore = -1e9;
+        double bestLuma = 0.0;
+        double bestSharp = 0.0;
+        try {
+            for (int i = 0; i < fastOffsets.length; i++) {
+                if (!runSingleFrameExtract(ffmpeg, mp4, fastOffsets[i], probeJpg)) continue;
+                FrameQuality q = assessFrameQuality(probeJpg);
+                double sc = scoreTailFrame(q.meanLuma(), q.sharpness(), i);
+                if (!haveBest || sc > bestScore) {
+                    Files.copy(probeJpg, outJpg, StandardCopyOption.REPLACE_EXISTING);
+                    haveBest = true;
+                    bestScore = sc;
+                    bestLuma = q.meanLuma();
+                    bestSharp = q.sharpness();
+                }
+                if (i == 0 && !q.darkWarning() && q.sharpness() >= 10.0) {
+                    return true;
+                }
+            }
+            if (!haveBest || bestLuma < 18.0 || bestSharp < 5.5) {
+                String[] deeperOffsets = {"-0.85", "-1.25", "-1.75", "-2.20"};
+                for (int j = 0; j < deeperOffsets.length; j++) {
+                    if (!runSingleFrameExtract(ffmpeg, mp4, deeperOffsets[j], probeJpg)) continue;
+                    FrameQuality q = assessFrameQuality(probeJpg);
+                    double sc = scoreTailFrame(q.meanLuma(), q.sharpness(), fastOffsets.length + j);
+                    if (!haveBest || sc > bestScore + 2.0) {
+                        Files.copy(probeJpg, outJpg, StandardCopyOption.REPLACE_EXISTING);
+                        haveBest = true;
+                        bestScore = sc;
+                        bestLuma = q.meanLuma();
+                        bestSharp = q.sharpness();
+                    }
+                    if (bestLuma >= 18.0 && bestSharp >= 8.5) break;
+                }
+            }
+            if (!haveBest && runSingleFrameExtract(ffmpeg, mp4, null, outJpg)) {
+                haveBest = true;
+            }
+        } finally {
+            deleteQuietly(probeJpg);
+        }
+        return haveBest && Files.isRegularFile(outJpg) && Files.size(outJpg) > 0;
+    }
+
+    private static boolean runSingleFrameExtract(String ffmpeg, Path mp4, String sseof, Path dstJpg)
+            throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>();
+        cmd.add(ffmpeg);
+        cmd.add("-y");
+        if (sseof != null && !sseof.isBlank()) {
+            cmd.add("-sseof");
+            cmd.add(sseof);
+        }
+        cmd.addAll(List.of("-i", mp4.toAbsolutePath().toString(), "-update", "1", "-frames:v", "1", "-q:v", "2",
+                dstJpg.toAbsolutePath().toString()));
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        p.getInputStream().readAllBytes();
+        return p.waitFor() == 0 && Files.isRegularFile(dstJpg) && Files.size(dstJpg) > 0;
     }
 
     private static double round3(double v) {

@@ -37,6 +37,8 @@ public final class StaticAssetHandler {
         String rawPath = exchange.getRequestURI().getPath();
         if (rawPath == null || "/".equals(rawPath) || rawPath.isEmpty()) {
             rawPath = "/index.html";
+        } else if ("/proxy-check".equals(rawPath) || "/proxy-check/".equals(rawPath)) {
+            rawPath = "/proxy-check.html";
         }
 
         // Chong path traversal

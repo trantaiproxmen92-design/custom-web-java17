@@ -148,30 +148,160 @@ public final class SelfTest {
         testHttpProxyRelay();
         testSocks5ProxyRelay();
 
-        // 11. Test FreeProxyService local JSON array + TXT parsing (pure in-memory)
-        testFreeProxyLocalLoad();
+        // 11. Test CgVideoStudioService JSON parsing, normalization & procedural code generation
+        testCgVideoStudio();
+
+        // 13. Test ScenePromptComposer 4-part prompt structure & 4 transition techniques
+        testScenePromptComposer();
+
+        // 14. Test LocalProxyRelay fixed-port upstream switch + 502 gateway errors + CDP cookies & scheme routing
+        testRelayFixedPortSwitchAnd502Error();
+        testBrowserCdpCookiesAndPinnedSchemeRouting();
+
+        // 15. Test Comic Step 5 anim_auto stop-on-error vs anim_render continue behavior
+        testComicStep5AnimAutoStopOnError();
 
         System.out.println("ALL_SELF_TESTS_PASSED");
     }
 
-    private static void testFreeProxyLocalLoad() {
-        String sampleArrayJson = """
-                [
-                  {"ip_address": "116.212.140.129", "port": 8080, "protocols": ["HTTP", "HTTPS"], "country_code": "KH"},
-                  {"ip_address": "203.189.151.98", "port": 1080, "protocols": ["SOCKS5"], "country_code": "KH"}
-                ]
-                """;
-        String sampleTxt = "http://1.2.3.4:8080\nsocks5://5.6.7.8:1080\n";
-        var listJson = FreeProxyService.parseLocalFile("proxy5.json", sampleArrayJson);
-        var listTxt = FreeProxyService.parseLocalFile("extra.txt", sampleTxt);
-        if (listJson.size() != 3 || listTxt.size() != 2) {
-            throw new AssertionError("Expected 3 JSON + 2 TXT proxies, got " + listJson.size() + " + " + listTxt.size());
+    private static void testScenePromptComposer() {
+        if (!ScenePromptComposer.MATCH_CUT.equals(ScenePromptComposer.resolve("auto", true, 0))) {
+            throw new AssertionError("Expected MATCH_CUT when next continues previous");
         }
-        if (!FreeProxyService.isValidMuseSessionProbe(401, "{\"error\":\"Authentication required\"}")
-                || !FreeProxyService.isValidMuseSessionProbe(200, "{\"status\":\"assigned\"}")
-                || FreeProxyService.isValidMuseSessionProbe(403, "<html>Just a moment</html>")
-                || FreeProxyService.isValidMuseSessionProbe(502, "")) {
-            throw new AssertionError("FreeProxyService.isValidMuseSessionProbe contract failed");
+        if (!ScenePromptComposer.WHIP_PAN.equals(ScenePromptComposer.resolve("Whip Pan", false, 0))) {
+            throw new AssertionError("Expected normalize/resolve Whip Pan");
+        }
+        if (!ScenePromptComposer.OBJECT_WIPE.equals(ScenePromptComposer.resolve("object-wipe", false, 0))) {
+            throw new AssertionError("Expected normalize/resolve Object Wipe");
+        }
+        if (!ScenePromptComposer.PUSH_PULL.equals(ScenePromptComposer.resolve("push_pull", false, 0))) {
+            throw new AssertionError("Expected normalize/resolve Push/Pull");
+        }
+        String outroPush = ScenePromptComposer.outro(ScenePromptComposer.PUSH_PULL, "character eyes");
+        String introPush = ScenePromptComposer.intro(ScenePromptComposer.PUSH_PULL, "character eyes");
+        if (!outroPush.contains("push into character eyes") || !introPush.contains("pulling back from character eyes")) {
+            throw new AssertionError("Unexpected push_pull outro/intro: " + outroPush + " / " + introPush);
+        }
+        String composed = ScenePromptComposer.compose(
+                "30yo man, navy hoodie",
+                "He lifts the teacup sharply",
+                "Medium close-up pan right",
+                "35mm lens, golden hour",
+                ScenePromptComposer.intro(ScenePromptComposer.WHIP_PAN, ""),
+                ScenePromptComposer.outro(ScenePromptComposer.WHIP_PAN, ""),
+                1500);
+        int iLock = composed.indexOf("30yo man");
+        int iIntro = composed.indexOf("whip pan from the left");
+        int iAct = composed.indexOf("teacup");
+        int iCam = composed.indexOf("Medium close-up");
+        int iOut = composed.indexOf("fast whip pan to the right");
+        int iVis = composed.indexOf("35mm lens");
+        if (!(iLock >= 0 && iLock < iIntro && iIntro < iAct && iAct < iCam && iCam < iOut && iOut < iVis)) {
+            throw new AssertionError("Unexpected 4-part + transition order in composed prompt: " + composed);
+        }
+    }
+
+    private static void testCgVideoStudio() {
+        PortalConfig cfg = PortalConfig.load();
+        CgVideoStudioService cg = new CgVideoStudioService(cfg, null, () -> "");
+        String messyAiReply = """
+                ```json
+                {
+                  "project_title": "Phượng Hoàng Lửa",
+                  "format_spec": {
+                    "duration_seconds": 20,
+                    "fps": 60,
+                    "aspect_ratio": "9:16",
+                    "resolution": {"label": "4K"}
+                  },
+                  "visual_style": {
+                    "palette": {
+                      "obsidian_bg": "#0A0710",
+                      "ember_gold": "#fbbf24", // edge fire accent
+                      "crimson_flame": "e11d48",
+                      "core_white": "#fff",
+                    },
+                    "aesthetic": "Procedural phoenix embers with volumetric glow"
+                  },
+                  "storyboard": [
+                    {
+                      "act": 1,
+                      "name": "Thức tỉnh tro tàn",
+                      "time_range_sec": [0.0, 10.0],
+                      "description": "Ember vortex rises in dark void // URL safe http://example.com"
+                    },
+                    {
+                      "act": 2,
+                      "name": "Tung cánh rực cháy",
+                      "time_range_sec": [10.0, 20.0],
+                      "description": "Wings unfold with glowing trail"
+                    },
+                  ],
+                }
+                ```
+                """;
+        Map<String, Object> normalized = cg.parseAndNormalizeConfig(messyAiReply, Map.of("aspectRatio", "9:16"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fmt = (Map<String, Object>) normalized.get("format_spec");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> resObj = (Map<String, Object>) fmt.get("resolution");
+        if (!Integer.valueOf(2160).equals(resObj.get("width")) || !Integer.valueOf(3840).equals(resObj.get("height"))) {
+            throw new AssertionError("Expected 9:16 4K dimensions 2160x3840, got " + resObj);
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> vs = (Map<String, Object>) normalized.get("visual_style");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> pal = (Map<String, Object>) vs.get("palette");
+        if (!"#E11D48".equals(pal.get("crimson_flame")) || !"#FFFFFF".equals(pal.get("core_white"))) {
+            throw new AssertionError("Palette hex normalization failed: " + pal);
+        }
+
+        var plan = cg.buildClipPlan(normalized);
+        if (plan.size() != 2 || !Integer.valueOf(10).equals(plan.get(0).get("museDurationSec"))) {
+            throw new AssertionError("Clip plan split failed: " + plan);
+        }
+
+        @SuppressWarnings("unchecked")
+        var acts = (List<Map<String, Object>>) normalized.get("storyboard");
+        String vidPrompt = cg.buildMuseVideoPromptForAct(normalized, acts.get(0), 0, acts.size());
+        if (!vidPrompt.contains("Phượng Hoàng Lửa") || !vidPrompt.contains("#FB") && !vidPrompt.contains("#FBBF24")) {
+            throw new AssertionError("Muse video prompt missing expected tokens: " + vidPrompt);
+        }
+
+        Map<String, Object> proc = cg.generateProceduralArtifacts(Map.of("config", normalized, "target", "both"));
+        String html = LocalJson.getString(proc, "threejsHtml", "");
+        String py = LocalJson.getString(proc, "blenderPy", "");
+        if (!html.contains("<!DOCTYPE html>") || !html.contains("#0A0710") || !html.contains("Thức tỉnh tro tàn")) {
+            throw new AssertionError("Generated WebGL2 HTML invalid");
+        }
+        if (!py.contains("import bpy") || !py.contains("WIDTH = 2160") || !py.contains("TOTAL_FRAMES = 1200")) {
+            throw new AssertionError("Generated Blender Python script invalid");
+        }
+
+        // Test prepareChainedVideoPayload ordering, DNA lock, seed, and stripping helper fields
+        Map<String, Object> chainedReq = new java.util.LinkedHashMap<>();
+        chainedReq.put("prompt", "He steps onto the wet rooftop");
+        chainedReq.put("startFrame", "data:image/jpeg;base64,LASTFRAME");
+        chainedReq.put("originalImages", List.of("data:image/png;base64,HERO", "data:image/jpeg;base64,LASTFRAME"));
+        chainedReq.put("lockedDna", "30yo man, messy black hair, navy hoodie");
+        chainedReq.put("seed", "482910");
+        chainedReq.put("includeOriginalRefs", true);
+        cg.prepareChainedVideoPayload(chainedReq);
+        @SuppressWarnings("unchecked")
+        List<Object> outImgs = (List<Object>) chainedReq.get("images");
+        if (outImgs == null || outImgs.size() != 2
+                || !"data:image/jpeg;base64,LASTFRAME".equals(outImgs.get(0))
+                || !"data:image/png;base64,HERO".equals(outImgs.get(1))) {
+            throw new AssertionError("StartFrame must be placed first & deduplicated: " + outImgs);
+        }
+        String enrichedPrompt = LocalJson.getString(chainedReq, "prompt", "");
+        if (!enrichedPrompt.contains("[CONTINUITY START FRAME]")
+                || !enrichedPrompt.contains("30yo man, messy black hair, navy hoodie")
+                || !enrichedPrompt.contains("#482910")) {
+            throw new AssertionError("Enriched continuity prompt missing expected blocks: " + enrichedPrompt);
+        }
+        if (chainedReq.containsKey("startFrame") || chainedReq.containsKey("lockedDna") || chainedReq.containsKey("seed")) {
+            throw new AssertionError("Frontend continuity helper keys were not stripped");
         }
     }
 
@@ -273,6 +403,132 @@ public final class SelfTest {
                     throw new AssertionError("Unexpected SOCKS5 relay response: " + resp);
                 }
             }
+        }
+    }
+
+    private static void testRelayFixedPortSwitchAnd502Error() throws Exception {
+        int chosenPort = 39100 + (int) (System.nanoTime() % 500);
+        try (java.net.ServerSocket upA = new java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress());
+             java.net.ServerSocket upB = new java.net.ServerSocket(0, 8, java.net.InetAddress.getLoopbackAddress())) {
+            Thread tA = new Thread(() -> {
+                try (java.net.Socket s = upA.accept()) {
+                    s.getInputStream().readNBytes(10);
+                    s.getOutputStream().write("HTTP/1.1 200 Connection Established\r\n\r\nFROM_A".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                    s.getOutputStream().flush();
+                } catch (Exception ignored) {}
+            }, "relay-a");
+            tA.setDaemon(true);
+            tA.start();
+
+            Thread tB = new Thread(() -> {
+                try (java.net.Socket s = upB.accept()) {
+                    s.getInputStream().readNBytes(10);
+                    s.getOutputStream().write("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                    s.getOutputStream().flush();
+                } catch (Exception ignored) {}
+            }, "relay-b");
+            tB.setDaemon(true);
+            tB.start();
+
+            try (LocalProxyRelay relay = LocalProxyRelay.startOnPort("http://127.0.0.1:" + upA.getLocalPort(), chosenPort)) {
+                int port1 = relay.getLocalPort();
+                if (port1 != chosenPort) {
+                    throw new AssertionError("Expected deterministic port " + chosenPort + ", got " + port1);
+                }
+                try (java.net.Socket c1 = new java.net.Socket("127.0.0.1", port1)) {
+                    c1.setSoTimeout(3000);
+                    c1.getOutputStream().write("CONNECT muse.ai:443 HTTP/1.1\r\nHost: muse.ai:443\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                    c1.getOutputStream().flush();
+                    String r1 = new String(c1.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                    if (!r1.contains("FROM_A")) throw new AssertionError("Missing FROM_A: " + r1);
+                }
+
+                // Swap upstream without closing listening port
+                relay.updateUpstream("http://bad:wrong@127.0.0.1:" + upB.getLocalPort());
+                try (java.net.Socket c2 = new java.net.Socket("127.0.0.1", port1)) {
+                    c2.setSoTimeout(3000);
+                    c2.getOutputStream().write("CONNECT muse.ai:443 HTTP/1.1\r\nHost: muse.ai:443\r\n\r\n".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1));
+                    c2.getOutputStream().flush();
+                    String r2 = new String(c2.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.ISO_8859_1);
+                    if (!r2.startsWith("HTTP/1.1 502") || !r2.contains("407")) {
+                        throw new AssertionError("Expected clean 502 error on rejected 407 upstream, got: " + r2);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void testBrowserCdpCookiesAndPinnedSchemeRouting() {
+        Map<String, String> cookies = new java.util.LinkedHashMap<>();
+        cookies.put("__Host-hatch_one_tap", "tok_host");
+        cookies.put("hatch_sess", "tok_sess");
+        List<Map<String, Object>> cdpCookies = BrowserLauncherService.buildCdpCookiesList(cookies);
+        if (cdpCookies.size() != 2) throw new AssertionError("Expected 2 CDP cookies");
+        for (Map<String, Object> c : cdpCookies) {
+            if ("__Host-hatch_one_tap".equals(c.get("name")) && c.containsKey("domain")) {
+                throw new AssertionError("__Host- cookie must NOT specify domain for CDP");
+            }
+            if ("hatch_sess".equals(c.get("name")) && !".muse.ai".equals(c.get("domain"))) {
+                throw new AssertionError("Expected .muse.ai domain for hatch_sess");
+            }
+        }
+        int p1 = BrowserLauncherService.deterministicRelayPort("acc_test-port-9222");
+        int p2 = BrowserLauncherService.deterministicRelayPort("acc_test-port-9222");
+        if (p1 != p2 || p1 < 31000 || p1 >= 41000) {
+            throw new AssertionError("Expected stable deterministic relay port, got " + p1 + " vs " + p2);
+        }
+
+        // Verify MuseApiProxy accepts socks5/socks5h and selects lowest-latency alive SOCKS5
+        List<Map<String, Object>> proxyPool = List.of(
+                Map.of("id", "p_http", "status", "alive", "scheme", "http", "latency_ms", 1900, "account_count", 0),
+                Map.of("id", "p_s5", "status", "alive", "scheme", "socks5h", "latency_ms", 180, "account_count", 0)
+        );
+        Map<String, Object> best = MuseApiProxy.findLowestLatencyAliveProxy(proxyPool, true, java.util.Set.of());
+        if (best == null || !"p_s5".equals(best.get("id"))) {
+            throw new AssertionError("Expected socks5h proxy to be eligible and selected, got: " + best);
+        }
+    }
+
+    private static void testComicStep5AnimAutoStopOnError() {
+        var autoJob = new ComicStudioService.ComicJob("proj_1", "anim_auto");
+        List<String> executedAuto = new java.util.ArrayList<>();
+        boolean completedAuto = ComicStudioService.runAnimSceneSequence(
+                autoJob,
+                List.of("sc_1", "sc_2", "sc_3"),
+                true,
+                sid -> {
+                    executedAuto.add(sid);
+                    if ("sc_2".equals(sid)) {
+                        autoJob.markFailed(sid, "Muse Video timeout (36.2s · TK: acc_demo)");
+                        return false;
+                    }
+                    autoJob.markDone(sid);
+                    return true;
+                });
+        if (completedAuto || !autoJob.abortOnError.get() || !executedAuto.equals(List.of("sc_1", "sc_2"))) {
+            throw new AssertionError("Expected anim_auto to stop right after sc_2 error, executed=" + executedAuto);
+        }
+        if (!autoJob.stopReason.contains("sc_2") || !autoJob.stopReason.contains("Muse Video timeout")) {
+            throw new AssertionError("Expected stopReason to capture failing scene details, got: " + autoJob.stopReason);
+        }
+
+        var manualJob = new ComicStudioService.ComicJob("proj_1", "anim_render");
+        List<String> executedManual = new java.util.ArrayList<>();
+        boolean completedManual = ComicStudioService.runAnimSceneSequence(
+                manualJob,
+                List.of("sc_1", "sc_2", "sc_3"),
+                false,
+                sid -> {
+                    executedManual.add(sid);
+                    if ("sc_2".equals(sid)) {
+                        manualJob.markFailed(sid, "err2");
+                        return false;
+                    }
+                    manualJob.markDone(sid);
+                    return true;
+                });
+        if (!completedManual || manualJob.abortOnError.get() || !executedManual.equals(List.of("sc_1", "sc_2", "sc_3"))) {
+            throw new AssertionError("Expected manual anim_render to continue after sc_2 error, executed=" + executedManual);
         }
     }
 }

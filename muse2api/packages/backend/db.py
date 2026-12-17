@@ -673,6 +673,10 @@ class Database:
             task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
             if "input_request_json" not in task_cols:
                 conn.execute("ALTER TABLE tasks ADD COLUMN input_request_json TEXT DEFAULT ''")
+            if "chat_deleted" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN chat_deleted INTEGER DEFAULT NULL")
+            if "chat_delete_note" not in task_cols:
+                conn.execute("ALTER TABLE tasks ADD COLUMN chat_delete_note TEXT DEFAULT ''")
             now = time.time()
             row = conn.execute("SELECT raw_key FROM api_keys WHERE id = 1").fetchone()
             if not row:
@@ -700,6 +704,9 @@ class Database:
                 "auto_reset": {
                     "enabled": False,
                     "interval_minutes": 1440,
+                },
+                "auto_delete_video_chat": {
+                    "enabled": bool(self.cfg.auto_delete_video_chat),
                 },
             }
             for k, val in defaults.items():
@@ -742,6 +749,8 @@ class Database:
                 data["voice_languages"] = {"enabled": False, "languages": []}
             if "auto_reset" not in data:
                 data["auto_reset"] = {"enabled": False, "interval_minutes": 1440}
+            if "auto_delete_video_chat" not in data:
+                data["auto_delete_video_chat"] = {"enabled": bool(self.cfg.auto_delete_video_chat)}
             return data
 
         return self._run(_op)
@@ -1073,8 +1082,18 @@ class Database:
         return self._run(_op)
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"status", "account_id", "session_id", "media_filename", "error_message", "latency_ms"}
-        updates = {k: v for k, v in fields.items() if k in allowed}
+        allowed = {
+            "status", "account_id", "session_id", "media_filename",
+            "error_message", "latency_ms", "chat_deleted", "chat_delete_note",
+        }
+        updates: dict[str, Any] = {}
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k == "chat_deleted":
+                updates[k] = None if v is None else (1 if bool(v) else 0)
+            else:
+                updates[k] = v
         if not updates:
             return self.get_task(task_id)
         updates["updated_at"] = time.time()
@@ -1099,6 +1118,9 @@ class Database:
             if not row:
                 return None
             d = dict(row)
+            if d.get("chat_deleted") is not None:
+                d["chat_deleted"] = bool(d["chat_deleted"])
+            d["chat_delete_note"] = d.get("chat_delete_note") or ""
             raw = d.get("input_request_json") or ""
             if raw:
                 try:
@@ -1166,6 +1188,7 @@ class Database:
             rows = conn.execute(
                 "SELECT t.id, t.type, t.status, t.account_id, t.model, t.prompt_preview, "
                 "t.input_request_json, t.session_id, t.media_filename, t.error_message, t.latency_ms, "
+                "t.chat_deleted, t.chat_delete_note, "
                 "t.created_at, t.updated_at, a.label as account_label FROM tasks t "
                 f"LEFT JOIN accounts a ON t.account_id = a.id {where} "
                 f"ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
@@ -1174,6 +1197,9 @@ class Database:
             out: list[dict[str, Any]] = []
             for r in rows:
                 d = dict(r)
+                if d.get("chat_deleted") is not None:
+                    d["chat_deleted"] = bool(d["chat_deleted"])
+                d["chat_delete_note"] = d.get("chat_delete_note") or ""
                 raw_ir = d.pop("input_request_json", "") or ""
                 d["input_preview"] = extract_task_input_preview(
                     d.get("type", ""),

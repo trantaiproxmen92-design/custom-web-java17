@@ -301,75 +301,286 @@
 
         <!-- TAB 4: TẠO VIDEO AI -->
         <section class="tab-panel" id="tab-video">
-          <div class="stack-layout">
-            <div class="card">
-              <h3>Thông số tạo Video</h3>
-              <form id="videoForm">
-                <div class="param-bar-video">
-                  <div class="form-group">
-                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                      <label for="vidPrompt" style="margin:0;">Mô tả cảnh quay (Prompt)</label>
-                      <button class="btn btn-secondary btn-sm" id="btnVidSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
+          <div class="vid-studio-grid">
+            <!-- CỘT TRÁI: COMPOSER GỌN THÔNG MINH -->
+            <div class="card vid-composer-card">
+              <div class="vid-composer-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">🎬 Tạo Video AI</h3>
+                  <span class="badge badge-ok" id="vidShieldTopBadge" title="Trạng thái bảo vệ 6 lớp cho Tạo Video Cookie">🛡️ 6/6 Shield</span>
+                </div>
+                <span class="muted" style="font-size:11.5px;">Ctrl+Enter gửi nhanh</span>
+              </div>
+
+              <div class="comic-alerts-box hidden" id="vidRoleWarningBanner" style="margin-bottom:10px;">
+                <div>⚠️ <strong>Chưa có TK Muse bật quyền <code>video</code>:</strong> chuyển nguồn sang <strong>Google Flow / Veo</strong> hoặc bật quyền trong <strong>Tài khoản &amp; Proxy</strong>.</div>
+              </div>
+
+              <form id="videoForm" class="vid-composer-form">
+                <div id="vidIdeaPanel" class="vid-composer-body">
+                  <!-- CHỌN NGUỒN (SEGMENTED PILLS) -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-ctrl-label">Nguồn tạo Video</div>
+                    <div class="vid-seg-group vid-seg-3" id="vidProviderPills" role="group" aria-label="Nguồn tạo Video">
+                      <button type="button" class="vid-seg-btn active" data-vid-provider="muse">🎬 Muse AI</button>
+                      <button type="button" class="vid-seg-btn" data-vid-provider="google_flow">🌐 Google Flow</button>
+                      <button type="button" class="vid-seg-btn" data-vid-provider="google_veo">⚡ Veo API</button>
                     </div>
-                    <textarea id="vidPrompt" rows="4" required placeholder="Ví dụ: Flycam bay chậm qua vịnh Hạ Long lúc bình minh, sương mù nhẹ trên mặt nước..."></textarea>
+                    <select id="vidProviderSelect" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="muse" selected>🎬 Muse AI (Mặc định)</option>
+                      <option value="google_flow">🌐 Google Flow Web (Chrome Profile)</option>
+                      <option value="google_veo">⚡ Google Veo API (Gemini Key)</option>
+                    </select>
                   </div>
-                  <div class="param-video-opts">
-                    <div class="form-group">
-                      <label for="vidDuration">Thời lượng (giây)</label>
-                      <select id="vidDuration">
-                        <option value="5">5 giây</option>
+
+                  <!-- KHỐI PROMPT + CHIP GỢI Ý NHANH -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <label for="vidPrompt" style="margin:0;">Mô tả cảnh quay / Ý tưởng</label>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="muted mono" id="vidCharCount" style="font-size:11px;">0 ký tự</span>
+                        <button class="btn btn-secondary btn-sm" id="btnVidSuggestPrompt" type="button">✨ AI gợi ý</button>
+                      </div>
+                    </div>
+                    <textarea id="vidPrompt" rows="4" required placeholder="Mô tả chủ thể, hành động, chuyển động máy quay, ánh sáng... (Ctrl+Enter để tạo ngay)"></textarea>
+                    <div class="vid-chip-row" id="vidPromptChips" aria-label="Chèn nhanh phong cách &amp; góc máy">
+                      <button type="button" class="vid-quick-chip" data-vid-chip="máy quay dolly-in chậm đến cận cảnh">+ Dolly-in</button>
+                      <button type="button" class="vid-quick-chip" data-vid-chip="máy quay tracking mượt theo chuyển động chủ thể">+ Tracking</button>
+                      <button type="button" class="vid-quick-chip" data-vid-chip="góc flycam rộng bay chậm điện ảnh">+ Flycam</button>
+                      <button type="button" class="vid-quick-chip" data-vid-chip="phong cách 3D donghua điện ảnh, ánh sáng volumetric sắc nét">+ Cinematic 3D</button>
+                      <button type="button" class="vid-quick-chip" data-vid-chip="tiên hiệp 3D huyền ảo, khí linh lung linh, Unreal Engine 5">+ Tiên hiệp 3D</button>
+                      <button type="button" class="vid-quick-chip" data-vid-chip="không chữ, không phụ đề, không khung truyện tranh">+ Không chữ</button>
+                    </div>
+                  </div>
+
+                  <!-- START FRAME KHÓA TỪ CẢNH TRƯỚC -->
+                  <div class="vid-start-frame-banner hidden" id="vidStartFrameBanner">
+                    <img id="vidStartFrameThumb" alt="Frame bắt đầu cảnh kế tiếp" />
+                    <div style="flex:1;min-width:120px;">
+                      <div style="font-size:12px;font-weight:700;color:#38bdf8;">🔗 Khóa Start Frame (#1)</div>
+                      <div class="muted" style="font-size:11px;">Bắt đầu nối tiếp từ frame cuối clip trước.</div>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" id="btnVidClearStartFrame" type="button" title="Bỏ Start Frame">✕</button>
+                  </div>
+
+                  <!-- ẢNH THAM CHIẾU (DRAG/DROP + CTRL+V, TỐI ĐA 4 ẢNH) -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <span class="vid-ctrl-label" style="margin:0;">Ảnh tham chiếu (Image-to-Video)</span>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="badge badge-ghost" id="vidRefCountBadge" style="font-size:10.5px;">0/4 ảnh</span>
+                        <button class="btn btn-ghost btn-sm hidden" id="btnVidClearImages" type="button" style="padding:2px 6px;font-size:11px;">Xóa ảnh</button>
+                      </div>
+                    </div>
+                    <input type="file" id="vidRefImagesInput" accept="image/*" multiple class="hidden" />
+                    <div class="vid-ref-dropzone-compact" id="vidRefDropzone">
+                      <button type="button" class="vid-ref-pick-btn" id="btnVidPickImages">
+                        <span>🖼️ Kéo thả, chọn ảnh hoặc nhấn <kbd>Ctrl+V</kbd> để dán</span>
+                      </button>
+                      <div class="vid-ref-thumbs-compact" id="vidRefThumbs"></div>
+                    </div>
+                  </div>
+
+                  <!-- THỜI LƯỢNG & TỈ LỆ (PILL 1 CHẠM) -->
+                  <div class="vid-param-dual">
+                    <div class="vid-ctrl-block" style="margin:0;">
+                      <div class="vid-ctrl-label">Thời lượng</div>
+                      <div class="vid-seg-group vid-seg-3" id="vidDurationPills" role="group" aria-label="Thời lượng video">
+                        <button type="button" class="vid-seg-btn active" data-vid-dur="5">5s</button>
+                        <button type="button" class="vid-seg-btn" data-vid-dur="8">8s</button>
+                        <button type="button" class="vid-seg-btn" data-vid-dur="10">10s</button>
+                      </div>
+                      <select id="vidDuration" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                        <option value="5" selected>5 giây (Nhanh)</option>
+                        <option value="8">8 giây</option>
                         <option value="10">10 giây</option>
                       </select>
                     </div>
-                    <div class="form-group">
-                      <label for="vidAspect">Tỉ lệ khung hình</label>
-                      <select id="vidAspect">
-                        <option value="16:9">Ngang (16:9)</option>
+                    <div class="vid-ctrl-block" style="margin:0;">
+                      <div class="vid-ctrl-label">Tỉ lệ khung hình</div>
+                      <div class="vid-seg-group vid-seg-3" id="vidAspectPills" role="group" aria-label="Tỉ lệ khung hình">
+                        <button type="button" class="vid-seg-btn active" data-vid-aspect="16:9">16:9</button>
+                        <button type="button" class="vid-seg-btn" data-vid-aspect="9:16">9:16</button>
+                        <button type="button" class="vid-seg-btn" data-vid-aspect="1:1">1:1</button>
+                      </div>
+                      <select id="vidAspect" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                        <option value="16:9" selected>Ngang (16:9)</option>
                         <option value="9:16">Dọc (9:16)</option>
                         <option value="1:1">Vuông (1:1)</option>
                       </select>
                     </div>
-                    <div class="form-group">
-                      <label for="vidAccountSelect">Tài khoản Muse</label>
-                      <select id="vidAccountSelect">
-                        <option value="">Tự động (chỉ TK Tạo Video)</option>
-                      </select>
-                    </div>
-                    <div class="form-group">
-                      <label for="vidProxySelect">Proxy sử dụng</label>
-                      <select id="vidProxySelect">
-                        <option value="">Tự động (rảnh + nhanh nhất)</option>
-                      </select>
-                    </div>
                   </div>
+
+                  <!-- ACCORDION CÀI ĐẶT NÂNG CAO (TÓM TẮT 1 DÒNG + ĐẦY ĐỦ CONTROL BÊN TRONG) -->
+                  <details class="vid-adv-accordion" id="vidAdvancedDetails">
+                    <summary class="vid-adv-summary">
+                      <span class="vid-adv-title">⚙️ Cài đặt nâng cao</span>
+                      <span class="vid-adv-digest" id="vidAdvancedSummary">Auto · 🛡️ Shield 6/6 · 🧹 Tự xóa chat</span>
+                    </summary>
+                    <div class="vid-adv-body">
+                      <!-- GOOGLE FLOW / VEO OPTIONS -->
+                      <div class="vid-adv-grid vid-google-only hidden" id="vidEngineBar">
+                        <div class="form-group vid-google-only hidden" id="vidGoogleModelWrap" style="margin-bottom:0;">
+                          <label for="vidGoogleModelSelect">Model Google Flow / Veo</label>
+                          <select id="vidGoogleModelSelect">
+                            <option value="omni-1.2-flash" selected>Omni 1.2 Flash (Mặc định Flow · 3–15s)</option>
+                            <option value="veo-3.1-lite-free">Veo 3.1 - Lite [Lower Priority] (Miễn phí · 4/6/8s)</option>
+                            <option value="veo-3.1-lite">Veo 3.1 - Lite (5 credit · 4/6/8s)</option>
+                            <option value="veo-3.1-fast-generate-preview">Veo 3.1 - Fast (API / Pro)</option>
+                            <option value="veo-3.1-generate-preview">Veo 3.1 - Quality (API / Ultra)</option>
+                            <option value="veo-2.0-generate-001">Veo 2</option>
+                          </select>
+                        </div>
+                        <div class="form-group vid-google-only hidden" id="vidGoogleModeWrap" style="margin-bottom:0;">
+                          <label for="vidGoogleModeSelect">Chế độ Google Flow / Veo</label>
+                          <select id="vidGoogleModeSelect">
+                            <option value="" selected>Tự động (Smart: Start Frame → Frames, Sheet → Ingredients)</option>
+                            <option value="text">Text to Video</option>
+                            <option value="frames">Frames to Video (Khóa khung đầu)</option>
+                            <option value="ingredients">Ingredients to Video (tối đa 3 ảnh)</option>
+                          </select>
+                        </div>
+                        <div class="form-group vid-google-only hidden" id="vidGoogleAccountWrap" style="margin-bottom:0;">
+                          <label for="vidGoogleAccountSelect">Tài khoản Google</label>
+                          <select id="vidGoogleAccountSelect">
+                            <option value="">Tự động (All Profile/Key rảnh song song)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <!-- PORT RIÊNG GOOGLE FLOW WEB -->
+                      <div class="vid-adv-row vid-flow-only hidden" id="vidFlowRuntimeRow">
+                        <div class="form-group" style="margin-bottom:0;width:130px;">
+                          <label for="vidGoogleFlowPort">Port Flow</label>
+                          <input type="number" id="vidGoogleFlowPort" min="1024" max="65535" placeholder="9322" title="Cổng CDP riêng cho Chrome Google Flow (tránh 9222–9299 của Muse)" />
+                        </div>
+                        <button class="btn btn-secondary btn-sm" id="btnVidOpenFlowBrowser" type="button" style="align-self:flex-end;">🌐 Mở Chrome Flow</button>
+                        <span class="badge badge-ok" id="vidGoogleNoProxyBadge" style="align-self:flex-end;margin-bottom:4px;">✓ Trực tiếp · Không Proxy</span>
+                      </div>
+
+                      <!-- MUSE AI RUNTIME (TÀI KHOẢN / PROXY / BROWSER) -->
+                      <div class="vid-adv-grid" id="vidMuseRuntimeRow">
+                        <div class="form-group" style="margin-bottom:0;">
+                          <label for="vidAccountSelect">Tài khoản Muse</label>
+                          <select id="vidAccountSelect">
+                            <option value="">Tự động (chỉ TK Tạo Video)</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0;">
+                          <label for="vidProxySelect">Proxy sử dụng</label>
+                          <select id="vidProxySelect">
+                            <option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>
+                          </select>
+                        </div>
+                        <div class="vid-adv-row" style="grid-column:1/-1;">
+                          <input type="text" id="vidBrowserPort" value="9222" style="width:86px;" title="Cổng Remote Debugging" placeholder="Port" />
+                          <button class="btn btn-secondary btn-sm" id="btnVidOpenBrowser" type="button">🌐 Mở Browser (Proxy 6 lớp)</button>
+                        </div>
+                      </div>
+
+                      <!-- CHECKBOX TÙY CHỌN -->
+                      <div class="vid-adv-checks">
+                        <label class="checkbox-inline vid-google-only hidden" id="vidFallbackMuseWrap" style="margin:0;">
+                          <input type="checkbox" id="vidFallbackMuse" checked />
+                          <span>Fallback Muse AI nếu lỗi</span>
+                        </label>
+                        <label class="checkbox-inline" id="vidAutoDeleteChatWrap" style="margin:0;" title="Tự động xóa đoạn chat trên Google Flow Web &amp; Muse AI ngay sau khi tải xong MP4 hoặc khi lỗi/timeout">
+                          <input type="checkbox" id="vidAutoDeleteChat" checked />
+                          <span>🧹 Tự xóa chat sau khi nhận video</span>
+                        </label>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-                <div class="param-video-actions">
-                  <button class="btn btn-primary" id="vidSubmitBtn" type="submit" style="min-width:190px;">🎬 Bắt đầu tạo Video</button>
-                  <input type="text" id="vidBrowserPort" value="9222" style="width:90px;" title="Cổng Remote Debugging" placeholder="Port" />
-                  <button class="btn btn-secondary" id="btnVidOpenBrowser" type="button">🌐 Browser (Proxy + Antidetect)</button>
+
+                <!-- CTA TẠO VIDEO Ở ĐÁY COMPOSER (KHÔNG KHÓA KHI CHẠY SONG SONG) -->
+                <div class="vid-composer-footer">
+                  <button class="btn btn-primary vid-submit-cta" id="vidSubmitBtn" type="submit">
+                    🎬 Bắt đầu tạo Video (5s · 16:9)
+                  </button>
                 </div>
               </form>
-              <div class="progress-box hidden" id="vidProgressBox">
-                <div class="progress-label">
-                  <span id="vidProgressText">Đang xử lý...</span>
-                  <span id="vidProgressPct">0%</span>
-                </div>
-                <div class="progress-track">
-                  <div class="progress-fill" id="vidProgressFill" style="width: 0%"></div>
-                </div>
-              </div>
             </div>
-            <div class="card">
-              <div class="card-header">
-                <h3>Trình phát Video</h3>
-                <div class="btn-group hidden" id="vidSessionActions">
-                  <button class="btn btn-secondary btn-sm" id="btnVidOpenChatSession" type="button">🌐 Mở đoạn chat trên Browser</button>
-                  <button class="btn btn-primary btn-sm" id="btnVidRetry" type="button">↻ Tạo lại (Retry)</button>
+
+            <!-- CỘT PHẢI: TRÌNH PHÁT STAGE + CHUỖI NỐI CẢNH + HÀNG ĐỢI SONG SONG -->
+            <div class="vid-stage-column">
+              <!-- CARD TRÌNH PHÁT VIDEO THEATER -->
+              <div class="card vid-player-card">
+                <div class="vid-player-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+                    <h3 style="margin:0;">Trình phát Video</h3>
+                    <span class="badge badge-java hidden" id="vidActiveJobPill">⏳ Đang render...</span>
+                    <span id="vidChatCleanupBadge" class="hidden"></span>
+                  </div>
+                  <div class="btn-group">
+                    <input type="file" id="vidUploadBaseVideoInput" accept="video/mp4,video/webm,video/*" class="hidden" />
+                    <button class="btn btn-secondary btn-sm" id="btnVidUploadBaseVideo" type="button" title="Nạp file MP4 có sẵn để trích frame cuối nối cảnh">📤 Upload MP4 gốc</button>
+                    <span class="btn-group hidden" id="vidSessionActions">
+                      <button class="btn btn-secondary btn-sm" id="btnVidOpenChatSession" type="button" title="Mở đoạn chat Muse trên trình duyệt">🌐 Mở chat</button>
+                      <button class="btn btn-ghost btn-sm" id="btnVidRetry" type="button" title="Gửi lại prompt hiện tại">↻ Thử lại</button>
+                    </span>
+                  </div>
+                </div>
+
+                <div class="video-stage vid-theater-stage" id="vidStage">
+                  <div class="empty-state">
+                    <div style="font-size:28px;margin-bottom:6px;opacity:0.75;">🎬</div>
+                    <div>Nhập ý tưởng ở cột trái và bấm <strong>Bắt đầu tạo Video</strong> (hoặc <code>Ctrl+Enter</code>).</div>
+                    <div class="muted" style="font-size:12px;margin-top:4px;">Hỗ trợ gửi nhiều video song song trên toàn bộ tài khoản Muse / Google Flow.</div>
+                  </div>
+                </div>
+
+                <!-- THANH METADATA + HÀNH ĐỘNG 1 CHẠM NGAY DƯỚI PLAYER -->
+                <div class="vid-player-toolbar">
+                  <div class="vid-player-meta-line">
+                    <span class="muted hidden" id="vidSessionMeta"></span>
+                    <span class="badge badge-ok hidden" id="vidPlayerShieldBadge"></span>
+                  </div>
+                  <div class="btn-group">
+                    <a class="btn btn-secondary btn-sm hidden" id="btnVidDownloadCurrent" href="#" download="muse-video.mp4">⬇️ Tải MP4</a>
+                    <button class="btn btn-primary btn-sm hidden" id="btnVidCaptureLastFrame" type="button">📸 Nối cảnh sau (Frame cuối)</button>
+                  </div>
+                </div>
+
+                <!-- THANH TIẾN ĐỘ TÁC VỤ ĐANG CHỌN / MỚI NHẤT -->
+                <div class="progress-box hidden" id="vidProgressBox" style="margin-top:10px;">
+                  <div class="progress-label">
+                    <span id="vidProgressText">Đang xử lý...</span>
+                    <span id="vidProgressPct">0%</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" id="vidProgressFill" style="width: 0%"></div>
+                  </div>
+                </div>
+
+                <!-- TIMELINE CHUỖI VIDEO LIỀN MẠCH (CHAIN REEL) -->
+                <div class="vid-chain-box hidden" id="vidChainBox">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <strong>🔗 Chuỗi Video Liền Mạch (<span id="vidChainCount">0</span> đoạn)</strong>
+                    <div class="btn-group">
+                      <button class="btn btn-primary btn-sm" id="btnVidMergeChain" type="button">🎞️ Ghép chuỗi MP4 mượt</button>
+                      <button class="btn btn-ghost btn-sm" id="btnVidClearChain" type="button">🗑️ Xóa chuỗi</button>
+                    </div>
+                  </div>
+                  <div class="vid-chain-strip" id="vidChainList"></div>
                 </div>
               </div>
-              <div class="muted hidden" id="vidSessionMeta" style="margin-bottom:10px;"></div>
-              <div class="video-stage" id="vidStage">
-                <div class="empty-state">Video sau khi hoàn tất sẽ tự động phát tại đây.</div>
+
+              <!-- CARD HÀNG ĐỢI SONG SONG & LỊCH SỬ CLIP NGAY TRONG TAB -->
+              <div class="card vid-queue-card" id="vidQueueCard">
+                <div class="vid-player-head" style="margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h3 style="margin:0;">Hàng đợi &amp; Clip gần đây</h3>
+                    <span class="badge badge-java" id="vidQueueActiveBadge">0 đang chạy</span>
+                    <span class="badge badge-ghost" id="vidQueueCountBadge">0 clip</span>
+                  </div>
+                  <div class="btn-group">
+                    <button class="btn btn-ghost btn-sm hidden" id="btnVidClearFinished" type="button" title="Xóa các clip đã xong/lỗi khỏi danh sách">🧹 Dọn đã xong</button>
+                  </div>
+                </div>
+                <div class="vid-queue-list" id="vidQueueList">
+                  <div class="empty-state" style="padding:18px;">Chưa có video nào trong hàng đợi. Bạn có thể gửi liên tiếp nhiều prompt để chạy song song.</div>
+                </div>
               </div>
             </div>
           </div>
@@ -458,158 +669,377 @@
 
         <!-- TAB 4c: TẠO VIDEO BẰNG KỊCH BẢN -->
         <section class="tab-panel" id="tab-script-video">
-          <div class="card">
-            <div class="card-header">
-              <h3>Kịch bản đã lưu</h3>
-              <button class="btn btn-ghost btn-sm" id="btnSvReloadSaved" type="button">↻ Làm mới</button>
+          <!-- TOP BAR DỰ ÁN & STEPPER 3 BƯỚC -->
+          <div class="card sv-topbar-card">
+            <div class="sv-project-bar">
+              <div class="sv-project-left">
+                <span class="sv-bar-title">🎬 Video Kịch Bản</span>
+                <select id="svSavedSelect" class="sv-saved-select" title="Chọn dự án kịch bản đã lưu">
+                  <option value="">-- Chọn kịch bản đã lưu (0) --</option>
+                </select>
+                <span class="badge badge-ok hidden" id="svAutoSaveBadge">✓ Đã tự lưu</span>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnSvNewProject" type="button">+ Dự án mới</button>
+                <button class="btn btn-secondary btn-sm" id="btnSvSaveScript" type="button">💾 Lưu dự án</button>
+                <button class="btn btn-ghost btn-sm" id="btnSvReloadSaved" type="button" title="Làm mới danh sách dự án">↻</button>
+                <button class="btn btn-ghost btn-sm hidden" id="btnSvDeleteSaved" type="button" title="Xóa dự án đang chọn">🗑️</button>
+              </div>
             </div>
-            <div class="tag-picker" id="svSavedList">
-              <span class="muted">Chưa có kịch bản nào được lưu.</span>
+            <div class="hidden" id="svSavedList"></div>
+
+            <div class="sv-stepper" id="svStepper" role="tablist">
+              <button type="button" class="sv-step-btn active" data-sv-step="1">
+                <span class="sv-step-num">1</span>
+                <span>Ý tưởng &amp; Nhân vật</span>
+              </button>
+              <button type="button" class="sv-step-btn" data-sv-step="2">
+                <span class="sv-step-num">2</span>
+                <span>Duyệt Kịch bản &amp; Render</span>
+                <span class="badge badge-ghost" id="svStep2Badge">0 cảnh</span>
+              </button>
+              <button type="button" class="sv-step-btn" data-sv-step="3">
+                <span class="sv-step-num">3</span>
+                <span>Ghép tập &amp; Xuất bản</span>
+                <span class="badge badge-ghost" id="svStep3Badge">0 xong</span>
+              </button>
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-header">
-              <h3>Thiết lập Kịch bản Phim Ngắn</h3>
-              <span class="muted">Muse AI tự lên kịch bản 6 cảnh × 10s, tạo ảnh nhân vật thiếu &amp; chờ bạn duyệt</span>
-            </div>
-            <form id="scriptVideoForm">
+          <!-- BƯỚC 1: Ý TƯỞNG, NHÂN VẬT & NGUỒN RENDER (2 CỘT GỌN) -->
+          <div id="svStepPanel1" class="sv-step-panel">
+            <form id="scriptVideoForm" class="sv-step1-grid">
               <input type="hidden" id="svSavedId" />
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="svMovieTitle">TÊN PHIM</label>
-                  <input type="text" id="svMovieTitle" required placeholder="Ví dụ: Chuyến Xe Cuối Ngày" />
-                </div>
-                <div class="form-group">
-                  <label for="svGenre">Thể loại kịch bản</label>
-                  <select id="svGenre">
-                    <option value="Chính kịch (Đời thường)" selected>Chính kịch (Đời thường)</option>
-                    <option value="Hài hước">Hài hước</option>
-                    <option value="Kinh dị / Tâm linh">Kinh dị / Tâm linh</option>
-                    <option value="Lịch sử / Cổ trang">Lịch sử / Cổ trang</option>
-                    <option value="Hoạt hình 3D / Anime">Hoạt hình 3D / Anime</option>
-                    <option value="Tình cảm / Lãng mạn">Tình cảm / Lãng mạn</option>
-                    <option value="Hành động / Kịch tính">Hành động / Kịch tính</option>
-                    <option value="Trinh thám / Bí ẩn">Trinh thám / Bí ẩn</option>
-                    <option value="Khoa học viễn tưởng (Sci-Fi)">Khoa học viễn tưởng (Sci-Fi)</option>
-                    <option value="Gia đình / Chữa lành">Gia đình / Chữa lành</option>
-                    <option value="Phiêu lưu / Kỳ ảo">Phiêu lưu / Kỳ ảo</option>
-                    <option value="Tài liệu / Truyền cảm hứng">Tài liệu / Truyền cảm hứng</option>
-                    <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
-                      <option value="3D Tiên hiệp (Cân bằng 3D &amp; Tiên hiệp)">Cân bằng giữa 3D và chất Tiên hiệp</option>
-                      <option value="3D Huyền huyễn / Chiến đấu kịch tính">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
-                      <option value="3D Tiên hiệp / Thanh thoát, lung linh">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
-                      <option value="Hệ thống Cổ trang / Tu tiên / Huyền huyễn">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
-                      <option value="Hệ thống Đô thị / Thần hào / Siêu năng lực">Hệ thống Đô thị / Thần hào / Siêu năng lực hiện đại</option>
-                      <option value="Hệ thống Mạt thế / Khoa huyễn / Tiến hóa">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa (Sci-fi)</option>
-                    </optgroup>
-                  </select>
-                </div>
-              </div>
+              <input type="hidden" id="svEpDuration" value="1p" />
 
-              <div class="form-row">
+              <!-- CỘT TRÁI BƯỚC 1: THÔNG TIN PHIM & THÔNG SỐ NHANH -->
+              <div class="card sv-col-card">
+                <div class="sv-col-head">
+                  <h3 style="margin:0;">📝 Ý tưởng &amp; Cấu trúc Tập</h3>
+                  <span class="badge badge-ok" id="svShieldTopBadge">🛡️ 6/6 Shield</span>
+                </div>
+
                 <div class="form-row">
-                  <div class="form-group">
-                    <label for="svEpisodeCount">Số lượng tập</label>
-                    <select id="svEpisodeCount">
+                  <div class="form-group" style="margin:0;">
+                    <label for="svMovieTitle">TÊN PHIM</label>
+                    <input type="text" id="svMovieTitle" required placeholder="Ví dụ: Chuyến Xe Cuối Ngày / Nghịch Thiên Tu Tiên" />
+                  </div>
+                  <div class="form-group" style="margin:0;">
+                    <label for="svGenre">Thể loại kịch bản</label>
+                    <select id="svGenre">
+                      <option value="Chính kịch (Đời thường)" selected>Chính kịch (Đời thường)</option>
+                      <option value="Hài hước">Hài hước</option>
+                      <option value="Kinh dị / Tâm linh">Kinh dị / Tâm linh</option>
+                      <option value="Lịch sử / Cổ trang">Lịch sử / Cổ trang</option>
+                      <option value="Hoạt hình 3D / Anime">Hoạt hình 3D / Anime</option>
+                      <option value="Tình cảm / Lãng mạn">Tình cảm / Lãng mạn</option>
+                      <option value="Hành động / Kịch tính">Hành động / Kịch tính</option>
+                      <option value="Trinh thám / Bí ẩn">Trinh thám / Bí ẩn</option>
+                      <option value="Khoa học viễn tưởng (Sci-Fi)">Khoa học viễn tưởng (Sci-Fi)</option>
+                      <option value="Gia đình / Chữa lành">Gia đình / Chữa lành</option>
+                      <option value="Phiêu lưu / Kỳ ảo">Phiêu lưu / Kỳ ảo</option>
+                      <option value="Tài liệu / Truyền cảm hứng">Tài liệu / Truyền cảm hứng</option>
+                      <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                        <option value="3D Tiên hiệp (Cân bằng 3D &amp; Tiên hiệp)">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                        <option value="3D Huyền huyễn / Chiến đấu kịch tính">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                        <option value="3D Tiên hiệp / Thanh thoát, lung linh">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                        <option value="Hệ thống Cổ trang / Tu tiên / Huyền huyễn">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                        <option value="Hệ thống Đô thị / Thần hào / Siêu năng lực">Hệ thống Đô thị / Thần hào / Siêu năng lực hiện đại</option>
+                        <option value="Hệ thống Mạt thế / Khoa huyễn / Tiến hóa">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa (Sci-fi)</option>
+                      </optgroup>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="form-group" style="margin:0;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <label for="svMessage" style="margin:0;">Thông điệp / Cốt truyện ngắn</label>
+                    <button class="btn btn-secondary btn-sm" id="btnSvSuggestMsg" type="button">✨ AI viết thông điệp</button>
+                  </div>
+                  <textarea id="svMessage" rows="3" placeholder="Ví dụ: Mỗi chuyến xe chở một người, nhưng người chạy xe cũng đang trên đường về nhà. Phim ấm, đời thường, không bi lụy..."></textarea>
+                </div>
+
+                <!-- PILLS CHỌN NHANH SỐ TẬP / SỐ CẢNH / THỜI LƯỢNG / TỈ LỆ -->
+                <div class="sv-pills-grid">
+                  <div class="vid-ctrl-block" style="margin:0;">
+                    <div class="vid-ctrl-label">Số lượng tập</div>
+                    <div class="vid-seg-group sv-seg-4" id="svEpisodeCountPills">
+                      <button type="button" class="vid-seg-btn active" data-sv-ep="1">1 tập</button>
+                      <button type="button" class="vid-seg-btn" data-sv-ep="2">2 tập</button>
+                      <button type="button" class="vid-seg-btn" data-sv-ep="3">3 tập</button>
+                      <button type="button" class="vid-seg-btn" data-sv-ep="5">5 tập</button>
+                    </div>
+                    <select id="svEpisodeCount" class="sr-only-select" aria-hidden="true" tabindex="-1">
                       <option value="1" selected>1 tập</option>
                       <option value="2">2 tập</option>
                       <option value="3">3 tập</option>
                       <option value="5">5 tập</option>
                     </select>
                   </div>
-                  <div class="form-group">
-                    <label for="svEpDuration">Thời lượng / tập</label>
-                    <select id="svEpDuration">
-                      <option value="20s">20 giây (2 cảnh × 10s)</option>
-                      <option value="30s">30 giây (3 cảnh × 10s)</option>
-                      <option value="1p" selected>1 phút (6 cảnh × 10s)</option>
-                      <option value="2p">2 phút (12 cảnh × 10s)</option>
+
+                  <div class="vid-ctrl-block" style="margin:0;">
+                    <div class="vid-ctrl-label">Số cảnh / tập</div>
+                    <div class="vid-seg-group sv-seg-4" id="svScenesPerEpPills">
+                      <button type="button" class="vid-seg-btn" data-sv-sc="3">3 cảnh</button>
+                      <button type="button" class="vid-seg-btn active" data-sv-sc="6">6 cảnh</button>
+                      <button type="button" class="vid-seg-btn" data-sv-sc="9">9 cảnh</button>
+                      <button type="button" class="vid-seg-btn" data-sv-sc="12">12 cảnh</button>
+                    </div>
+                    <select id="svScenesPerEp" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="3">3</option>
+                      <option value="6" selected>6</option>
+                      <option value="9">9</option>
+                      <option value="12">12</option>
+                    </select>
+                  </div>
+
+                  <div class="vid-ctrl-block" style="margin:0;">
+                    <div class="vid-ctrl-label">Thời lượng / cảnh</div>
+                    <div class="vid-seg-group vid-seg-3" id="svSceneDurPills">
+                      <button type="button" class="vid-seg-btn" data-sv-dur="5">5s</button>
+                      <button type="button" class="vid-seg-btn active" data-sv-dur="8">8s</button>
+                      <button type="button" class="vid-seg-btn" data-sv-dur="10">10s</button>
+                    </div>
+                    <select id="svSceneDur" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="5">5s</option>
+                      <option value="8" selected>8s</option>
+                      <option value="10">10s</option>
+                    </select>
+                  </div>
+
+                  <div class="vid-ctrl-block" style="margin:0;">
+                    <div class="vid-ctrl-label">Tỉ lệ khung hình</div>
+                    <div class="vid-seg-group vid-seg-3" id="svAspectPills">
+                      <button type="button" class="vid-seg-btn active" data-sv-ar="9:16">9:16</button>
+                      <button type="button" class="vid-seg-btn" data-sv-ar="16:9">16:9</button>
+                      <button type="button" class="vid-seg-btn" data-sv-ar="1:1">1:1</button>
+                    </div>
+                    <select id="svAspectRatio" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="9:16" selected>9:16</option>
+                      <option value="16:9">16:9</option>
+                      <option value="1:1">1:1</option>
                     </select>
                   </div>
                 </div>
-                <div class="form-group">
-                  <label for="svAspectRatio">Tỉ lệ khung hình</label>
-                  <select id="svAspectRatio">
-                    <option value="9:16" selected>Dọc (9:16 — TikTok/Reels/Shorts)</option>
-                    <option value="16:9">Ngang (16:9 — YouTube)</option>
-                    <option value="1:1">Vuông (1:1)</option>
-                  </select>
-                </div>
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="svAccountSelect">Tài khoản Muse</label>
-                    <select id="svAccountSelect">
-                      <option value="">Tự động (khuyên dùng)</option>
-                    </select>
+
+                <div class="muted" id="svTotalEstHint" style="font-size:11.5px;">Dự kiến: 1 tập × 6 cảnh × 8s ≈ 48 giây/tập · Video sạch 100% không chữ rác + .srt chuẩn dấu.</div>
+
+                <!-- ACCORDION NGUỒN RENDER & BẢO VỆ -->
+                <details class="vid-adv-accordion" id="svEngineDetails">
+                  <summary class="vid-adv-summary">
+                    <span class="vid-adv-title">⚙️ Nguồn Render &amp; Bảo vệ</span>
+                    <span class="vid-adv-digest" id="svEngineSummary">Muse AI · Shield 6/6 · 🧹 Tự xóa chat</span>
+                  </summary>
+                  <div class="vid-adv-body">
+                    <div class="vid-ctrl-block" style="margin:0;">
+                      <div class="vid-ctrl-label">Nguồn tạo Video</div>
+                      <div class="vid-seg-group vid-seg-3" id="svProviderPills">
+                        <button type="button" class="vid-seg-btn active" data-sv-prov="muse">🎬 Muse AI</button>
+                        <button type="button" class="vid-seg-btn" data-sv-prov="google_flow">🌐 Google Flow</button>
+                        <button type="button" class="vid-seg-btn" data-sv-prov="google_veo">⚡ Veo API</button>
+                      </div>
+                      <select id="svProviderSelect" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                        <option value="muse" selected>Muse AI</option>
+                        <option value="google_flow">Google Flow</option>
+                        <option value="google_veo">Google Veo API</option>
+                      </select>
+                    </div>
+
+                    <div class="form-row" id="svMuseRuntimeRow">
+                      <div class="form-group" style="margin:0;">
+                        <label for="svAccountSelect">Tài khoản Muse</label>
+                        <select id="svAccountSelect">
+                          <option value="">Tự động (All TK Video song song)</option>
+                        </select>
+                      </div>
+                      <div class="form-group" style="margin:0;">
+                        <label for="svProxySelect">Proxy sử dụng</label>
+                        <select id="svProxySelect">
+                          <option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="vid-adv-grid hidden" id="svGoogleRuntimeRow">
+                      <div class="form-row">
+                        <div class="form-group" style="margin:0;">
+                          <label for="svGoogleModelSelect">Model Google Flow / Veo</label>
+                          <select id="svGoogleModelSelect">
+                            <option value="omni-1.2-flash" selected>Omni 1.2 Flash (3–15s)</option>
+                            <option value="veo-3.1-lite-free">Veo 3.1 Lite (Miễn phí · 4/6/8s)</option>
+                            <option value="veo-3.1-lite">Veo 3.1 Lite (5 credit · 4/6/8s)</option>
+                            <option value="veo-3.1-fast-generate-preview">Veo 3.1 Fast (API / Pro)</option>
+                            <option value="veo-3.1-generate-preview">Veo 3.1 Quality (API / Ultra)</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                          <label for="svGoogleAccountSelect">Tài khoản Google</label>
+                          <select id="svGoogleAccountSelect">
+                            <option value="">Tự động (Profile/Key rảnh)</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div class="vid-adv-row" id="svFlowPortRow">
+                        <div class="form-group" style="margin:0;width:125px;">
+                          <label for="svGoogleFlowPort">Port Flow</label>
+                          <input type="number" id="svGoogleFlowPort" min="1024" max="65535" placeholder="9322" />
+                        </div>
+                        <span class="badge badge-ok" style="align-self:flex-end;margin-bottom:4px;">✓ Trực tiếp · Không Proxy</span>
+                      </div>
+                    </div>
+
+                    <div class="vid-adv-checks">
+                      <label class="checkbox-inline hidden" id="svFallbackMuseWrap" style="margin:0;">
+                        <input type="checkbox" id="svFallbackMuse" checked />
+                        <span>Fallback Muse AI nếu Google Flow lỗi</span>
+                      </label>
+                      <label class="checkbox-inline" style="margin:0;">
+                        <input type="checkbox" id="svAutoDeleteChat" checked />
+                        <span>🧹 Tự xóa chat sau khi nhận video</span>
+                      </label>
+                      <label class="checkbox-inline" style="margin:0;">
+                        <input type="checkbox" id="svCleanNoText" checked />
+                        <span>🚫 Khóa video sạch 100% không chữ rác / không phụ đề đè</span>
+                      </label>
+                    </div>
                   </div>
-                  <div class="form-group">
-                    <label for="svProxySelect">Proxy sử dụng</label>
-                    <select id="svProxySelect">
-                      <option value="">Tự động (rảnh + nhanh nhất)</option>
-                    </select>
+                </details>
+              </div>
+
+              <!-- CỘT PHẢI BƯỚC 1: NHÂN VẬT & ĐỒNG NHẤT -->
+              <div class="card sv-col-card">
+                <div class="sv-col-head">
+                  <h3 style="margin:0;">👤 Nhân vật &amp; Khóa Đồng Nhất</h3>
+                  <span class="muted" style="font-size:11.5px;">Chọn từ Kho hoặc để AI tự tạo</span>
+                </div>
+
+                <div class="form-group" style="margin:0;">
+                  <label>Chọn từ Kho Nhân Vật (<code>@tag</code>)</label>
+                  <div class="tag-picker sv-tag-picker-box" id="svTagPicker">
+                    <span class="muted">Đang tải Kho Nhân Vật...</span>
                   </div>
                 </div>
-              </div>
 
-              <div class="form-group">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                  <label for="svMessage" style="margin:0;">Thông điệp phim</label>
-                  <button class="btn btn-secondary btn-sm" id="btnSvSuggestMsg" type="button">✨ AI viết thông điệp</button>
+                <div class="form-group" style="margin:0;">
+                  <label for="svCustomChars">Nhân vật bổ sung (nếu chưa có trong kho)</label>
+                  <textarea id="svCustomChars" rows="2" placeholder="Bỏ trống nếu muốn AI tự sáng tạo nhân vật &amp; sinh ảnh tham chiếu phù hợp..."></textarea>
                 </div>
-                <textarea id="svMessage" rows="2" placeholder="Ví dụ: Mỗi chuyến xe chở một người, nhưng người chạy xe cũng đang trên đường về nhà. Phim ấm, đời thường, không bi lụy, không sến, không ai làm từ thiện ồn ào."></textarea>
-              </div>
 
-              <div class="form-group">
-                <label>Nhân vật (chọn 1 hoặc nhiều từ Kho Nhân Vật theo @tag)</label>
-                <div class="tag-picker" id="svTagPicker">
-                  <span class="muted">Đang tải Kho Nhân Vật...</span>
+                <div class="form-group" style="margin:0;">
+                  <label for="svConsistencyGuide">Khóa ngoại hình &amp; trang phục (tự điền theo @tag)</label>
+                  <textarea id="svConsistencyGuide" rows="3" placeholder="Tự động điền khi chọn @tag ở trên hoặc tự nhập thêm..."></textarea>
                 </div>
-              </div>
 
-              <div class="form-row">
-                <div class="form-group">
-                  <label for="svCustomChars">Tự nhập thêm nhân vật (nếu chưa có trong kho)</label>
-                  <textarea id="svCustomChars" rows="3" placeholder="Nếu bỏ trống hoặc thiếu, Muse AI sẽ tự sáng tạo thêm nhân vật &amp; ảnh phù hợp..."></textarea>
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="svAutoGenImages" checked />
+                  <span>Tự động tạo ảnh chân dung cho nhân vật mới hoặc chưa có ảnh trước khi duyệt</span>
+                </label>
+
+                <div class="sv-step1-footer">
+                  <button class="btn btn-primary vid-submit-cta" id="svPlanBtn" type="submit">✨ Lên Kịch Bản Liền Mạch &amp; Sang Bước 2</button>
                 </div>
-                <div class="form-group">
-                  <label for="svConsistencyGuide">CÁCH LÀM ĐỂ GIỮ NHÂN VẬT (tự động lấy theo @tag hoặc tự sửa)</label>
-                  <textarea id="svConsistencyGuide" rows="3" placeholder="Chọn @tag ở trên để tự động điền giới thiệu giữ đồng nhất nhân vật..."></textarea>
+
+                <div class="progress-box hidden" id="svProgressBox" style="margin-top:4px;">
+                  <div class="progress-label"><span id="svProgressText">Đang xử lý...</span><span id="svProgressPct">0%</span></div>
+                  <div class="progress-track"><div class="progress-fill" id="svProgressFill" style="width:0%"></div></div>
                 </div>
-              </div>
-
-              <label class="checkbox-row">
-                <input type="checkbox" id="svAutoGenImages" checked />
-                <span>Tự động tạo ảnh chân dung cho nhân vật mới hoặc chưa có ảnh trước khi duyệt</span>
-              </label>
-
-              <div class="btn-group">
-                <button class="btn btn-primary" id="svPlanBtn" type="submit">✨ Lên Kịch Bản &amp; Chuẩn Bị Duyệt</button>
-                <button class="btn btn-secondary" id="btnSvSaveScript" type="button">💾 Lưu kịch bản đã nhập</button>
               </div>
             </form>
-            <div class="progress-box hidden" id="svProgressBox" style="margin-top:12px;">
-              <div class="progress-label"><span id="svProgressText">Đang xử lý...</span><span id="svProgressPct">0%</span></div>
-              <div class="progress-track"><div class="progress-fill" id="svProgressFill" style="width:0%"></div></div>
+          </div>
+
+          <!-- BƯỚC 2: DUYỆT KỊCH BẢN, BIÊN TẬP CẢNH & RENDER THÔNG MINH -->
+          <div id="svStepPanel2" class="sv-step-panel hidden">
+            <div class="card" id="svReviewSection">
+              <div class="sv-review-head">
+                <div>
+                  <h3 id="svReviewTitle" style="margin:0;">Duyệt Kịch Bản &amp; Render</h3>
+                  <div class="muted" style="font-size:12px;">Chỉnh trực tiếp prompt, camera, thoại, phụ đề, thời lượng 5/8/10s hoặc để AI viết lại từng cảnh.</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="badge badge-warn" id="svReviewBadge">Chờ duyệt</span>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="window.__svGoStep(1)">← Bước 1</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="window.__svGoStep(3)">Bước 3: Ghép tập →</button>
+                </div>
+              </div>
+
+              <!-- NHÂN VẬT + KHÓA DNA / VISUAL ANCHOR / SEED -->
+              <details class="vid-adv-accordion" id="svBibleAccordion" open style="margin-bottom:12px;">
+                <summary class="vid-adv-summary">
+                  <span class="vid-adv-title">🧬 Nhân vật &amp; Khóa Đồng Nhất (Locked DNA · Visual Anchor · Seed)</span>
+                  <span class="vid-adv-digest" id="svBibleSummary">0 nhân vật</span>
+                </summary>
+                <div class="vid-adv-body">
+                  <div class="sv-char-strip" id="svReviewChars"></div>
+                  <div class="sv-dna-grid">
+                    <div class="form-group" style="margin:0;">
+                      <label for="svPlanLockedDna">Locked Character &amp; Setting DNA</label>
+                      <textarea id="svPlanLockedDna" rows="2" placeholder="Khóa ngoại hình, trang phục nhân vật..."></textarea>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                      <label for="svPlanVisualAnchor">Visual Anchor (Ánh sáng · Màu sắc · Ống kính)</label>
+                      <textarea id="svPlanVisualAnchor" rows="2" placeholder="35mm lens, golden hour, cinematic lighting..."></textarea>
+                    </div>
+                    <div class="form-group" style="margin:0;">
+                      <label for="svPlanSeed">Fixed Seed</label>
+                      <input type="text" id="svPlanSeed" placeholder="982341" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <!-- THANH CÔNG CỤ LỌC & CHẾ ĐỘ RENDER -->
+              <div class="sv-render-toolbar">
+                <div class="sv-filter-pills" id="svFilterBar">
+                  <button type="button" class="sv-filter-btn active" data-sv-filter="all">Tất cả (<span id="svCntAll">0</span>)</button>
+                  <button type="button" class="sv-filter-btn" data-sv-filter="pending">⏸ Chờ (<span id="svCntPending">0</span>)</button>
+                  <button type="button" class="sv-filter-btn" data-sv-filter="running">⏳ Chạy (<span id="svCntRunning">0</span>)</button>
+                  <button type="button" class="sv-filter-btn" data-sv-filter="done">✅ Xong (<span id="svCntDone">0</span>)</button>
+                  <button type="button" class="sv-filter-btn" data-sv-filter="error">❌ Lỗi (<span id="svCntError">0</span>)</button>
+                </div>
+                <div class="sv-toolbar-right">
+                  <div class="vid-seg-group sv-seg-2" id="svRenderModePills" title="Chế độ khi bấm Render cả tập">
+                    <button type="button" class="vid-seg-btn active" data-sv-rmode="smart_chain">🔗 Liền mạch thông minh</button>
+                    <button type="button" class="vid-seg-btn" data-sv-rmode="parallel">⚡ Song song toàn bộ</button>
+                  </div>
+                  <div class="btn-group">
+                    <span class="muted" style="font-size:11.5px;align-self:center;">Đặt nhanh:</span>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="window.__svSetAllDuration(5)">5s</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="window.__svSetAllDuration(8)">8s</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onclick="window.__svSetAllDuration(10)">10s</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="svEpisodesContainer" style="display:flex;flex-direction:column;gap:16px;">
+                <div class="empty-state" style="padding:26px;">Chưa có kịch bản nào. Hãy sang <strong>Bước 1</strong> nhập ý tưởng rồi bấm <strong>Lên Kịch Bản</strong>.</div>
+              </div>
             </div>
           </div>
 
-          <!-- Khu vực Chờ người dùng duyệt kịch bản & Tạo Video -->
-          <div class="card hidden" id="svReviewSection">
-            <div class="card-header">
-              <div>
-                <h3 id="svReviewTitle">Duyệt Kịch Bản &amp; Nhân Vật</h3>
-                <p class="muted" style="margin:0;">Bạn có thể chỉnh sửa trực tiếp lời thoại, phụ đề, mô tả cảnh trước khi bấm Tạo Video.</p>
+          <!-- BƯỚC 3: GHÉP TẬP MP4 MƯỢT & PHỤ ĐỀ SRT -->
+          <div id="svStepPanel3" class="sv-step-panel hidden">
+            <div class="card">
+              <div class="sv-review-head">
+                <div>
+                  <h3 style="margin:0;">🎞️ Ghép Tập MP4 &amp; Xuất Phụ Đề (.srt)</h3>
+                  <div class="muted" style="font-size:12px;">Cắt điểm nối mượt 0.08s và tùy chọn gắn phụ đề tiếng Việt chuẩn dấu thẳng vào video.</div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" onclick="window.__svGoStep(2)">← Quay lại Bước 2</button>
               </div>
-              <span class="badge badge-warn" id="svReviewBadge">Chờ duyệt</span>
+              <div class="sv-merge-opts-bar">
+                <label class="checkbox-inline" style="margin:0;">
+                  <input type="checkbox" id="svMergeSeamless" checked />
+                  <span>✂️ Cắt điểm nối mượt (0.08s giữa các cảnh)</span>
+                </label>
+                <label class="checkbox-inline" style="margin:0;">
+                  <input type="checkbox" id="svMergeBurnSrt" />
+                  <span>📝 Gắn phụ đề cứng (.srt) trực tiếp vào MP4</span>
+                </label>
+              </div>
+              <div id="svExportContainer" style="display:flex;flex-direction:column;gap:14px;">
+                <div class="empty-state" style="padding:26px;">Render xong các cảnh ở Bước 2 để ghép thành tập hoàn chỉnh tại đây.</div>
+              </div>
             </div>
-
-            <div class="form-group">
-              <label>Nhân vật trong phim (kèm ảnh tham chiếu)</label>
-              <div class="char-grid" id="svReviewChars"></div>
-            </div>
-
-            <div id="svEpisodesContainer" style="display:flex;flex-direction:column;gap:18px;"></div>
           </div>
         </section>
 
@@ -1139,6 +1569,32 @@
                     <option value="">🔇 Không chèn nhạc nền</option>
                   </select>
                 </div>
+                <div class="form-group">
+                  <label for="affVideoProvider">Nguồn tạo Video</label>
+                  <select id="affVideoProvider">
+                    <option value="muse" selected>🎬 Muse AI</option>
+                    <option value="google_flow">🌐 Google Flow Web</option>
+                    <option value="google_veo">⚡ Google Veo API</option>
+                  </select>
+                </div>
+                <div class="form-group hidden" id="affGoogleModelWrap">
+                  <label for="affGoogleModel">Model Google Flow / Veo</label>
+                  <select id="affGoogleModel">
+                    <option value="omni-1.2-flash" selected>Omni 1.2 Flash (Mặc định Flow · 3–15s)</option>
+                    <option value="veo-3.1-lite-free">Veo 3.1 - Lite [Lower Priority] (Miễn phí)</option>
+                    <option value="veo-3.1-lite">Veo 3.1 - Lite (5 credit)</option>
+                    <option value="veo-3.1-fast-generate-preview">Veo 3.1 - Fast (API)</option>
+                    <option value="veo-3.1-generate-preview">Veo 3.1 - Quality (API)</option>
+                    <option value="veo-2.0-generate-001">Veo 2</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="hidden" id="affFallbackMuseWrap" style="margin-top:8px;">
+                <label class="checkbox-row" style="margin:0;">
+                  <input type="checkbox" id="affFallbackMuse" checked />
+                  <span>Tự động fallback sang Muse AI nếu Google Flow / Veo lỗi hoặc hết credit</span>
+                </label>
               </div>
 
               <div class="form-row" style="margin-top:12px;">
@@ -1749,173 +2205,357 @@
             <button type="button" class="wizard-step" data-step="5">5. Tạo Hoạt Hình <span class="badge badge-ghost comic-step-badge" id="cmStepBadge5">0/0</span></button>
           </div>
 
-          <!-- BƯỚC 1: Ý TƯỞNG & KỊCH BẢN -->
+          <!-- BƯỚC 1: Ý TƯỞNG & KỊCH BẢN (Editorial Studio UX/UI) -->
           <div id="cmStep1" class="comic-step-pane">
-            <div class="comic-split">
-              <!-- Cột trái: Thiết lập gọn gàng -->
-              <div class="card">
-                <div class="card-header">
-                  <h3>Thiết lập truyện mới</h3>
-                  <span class="muted" style="font-size:12px;">100% Muse AI nội bộ</span>
-                </div>
-                <div class="form-group">
-                  <label for="cmTitle">Tên truyện</label>
-                  <input type="text" id="cmTitle" placeholder="VD: Bức Thư Dưới Gốc Bàng / Họa Bì..." />
+            <div class="comic-split cm-s1-split">
+              <!-- Cột trái: 2 tầng gọn (Chính ở trên · Cài đặt nâng cao thu gọn · Sticky CTA ở đáy) -->
+              <div class="card cm-s1-left-card">
+                <div class="cm-s1-left-scroll">
+                  <div class="card-header cm-s1-card-head">
+                    <div>
+                      <h3 style="margin:0;">Thiết lập kịch bản</h3>
+                      <div class="muted" style="font-size:11px;margin-top:2px;">Dán truyện dài hoặc kéo-thả file · lô ≤ 6 trang</div>
+                    </div>
+                    <span class="badge badge-ghost" id="cmDualEngineBadge" style="font-size:10.5px;white-space:nowrap;">⚡ Gemini → Muse</span>
+                  </div>
+
+                  <!-- TẦNG CHÍNH: Tiêu đề + Thể loại + Tỉ lệ -->
+                  <div class="cm-s1-section">
+                    <div class="form-group" style="margin-bottom:10px;">
+                      <label for="cmTitle" class="cm-s1-label">Tên truyện</label>
+                      <input type="text" id="cmTitle" placeholder="VD: Ta Có Một Thân Bị Động Kỹ / Họa Bì..." />
+                    </div>
+
+                    <div class="form-row" style="gap:8px;">
+                      <div class="form-group" style="flex:1.5;margin-bottom:0;">
+                        <label for="cmStylePreset" class="cm-s1-label">Thể loại / Phong cách vẽ</label>
+                        <select id="cmStylePreset">
+                          <optgroup label="Cơ bản (2D / 3D / Chibi)">
+                            <option value="webtoon" selected>Webtoon / Manhwa màu hiện đại</option>
+                            <option value="manga">Manga Nhật (đen trắng, screentone)</option>
+                            <option value="manhua">Manhua Cổ trang / Huyền huyễn</option>
+                            <option value="3d">Hoạt hình 3D sống động</option>
+                            <option value="chibi">Chibi / Thiếu nhi tươi sáng</option>
+                          </optgroup>
+                          <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                            <option value="donghua_xianxia_balanced">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                            <option value="donghua_xuanhuan_battle">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                            <option value="donghua_xianxia_ethereal">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                            <option value="system_xianxia">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                            <option value="system_urban">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
+                            <option value="system_apocalypse">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
+                          </optgroup>
+                          <option value="custom">Tự nhập phong cách riêng</option>
+                        </select>
+                      </div>
+                      <div class="form-group" style="flex:0.95;margin-bottom:0;">
+                        <label for="cmAspectRatio" class="cm-s1-label">Tỉ lệ trang</label>
+                        <select id="cmAspectRatio">
+                          <option value="9:16" selected>Dọc 9:16</option>
+                          <option value="3:4">Chuẩn 3:4</option>
+                          <option value="1:1">Vuông 1:1</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- TẦNG CHÍNH: Nội dung truyện + Kéo-thả file (.txt/.md/.docx) -->
+                  <div class="cm-s1-section">
+                    <div class="cm-s1-story-head">
+                      <label for="cmStoryInput" class="cm-s1-label" style="margin:0;">Nội dung truyện chữ / Ý tưởng</label>
+                      <div class="cm-s1-story-tools">
+                        <input type="file" id="cmStoryFileInput" accept=".txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" style="display:none;" />
+                        <button class="btn btn-secondary btn-xs" id="btnCmUploadStoryFile" type="button" title="Tải file .txt, .md hoặc .docx từ máy">📄 Tải file</button>
+                        <button class="btn btn-secondary btn-xs" id="btnCmDetectChapters" type="button" title="Quét và tách các Chương trong văn bản">🔎 Tách Chương</button>
+                        <button class="btn btn-ghost btn-xs" id="btnCmSuggestIdea" type="button" title="AI gợi ý ý tưởng ngắn">✨ Gợi ý</button>
+                      </div>
+                    </div>
+
+                    <div id="cmStoryDropzone" class="cm-story-dropzone">
+                      <textarea id="cmStoryInput" rows="5" placeholder="Dán nguyên 1 hoặc nhiều chương truyện chữ vào đây (hỗ trợ Chương 1, Chương 2...) hoặc KÉO-THẢ file .txt / .md / .docx thẳng vào khung này."></textarea>
+                      <div class="cm-dropzone-overlay">📄 Thả file .txt / .md / .docx để nạp truyện</div>
+                    </div>
+
+                    <div class="cm-story-stats-bar">
+                      <span id="cmStoryStats" class="muted">0 từ · 0 ký tự · ước tính ~8 trang</span>
+                      <span id="cmUploadedFileBadge" class="badge badge-ok hidden"></span>
+                    </div>
+
+                    <!-- Bảng chọn Chương tự động tách -->
+                    <div id="cmChapterPickerBox" class="cm-chapter-picker hidden">
+                      <div class="cm-chapter-picker-head">
+                        <div>
+                          <strong id="cmChapterPickerTitle">📚 Phát hiện chương truyện</strong>
+                          <div class="muted" id="cmChapterPickerSub" style="font-size:11px;">Chọn các chương muốn chuyển thể</div>
+                        </div>
+                        <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                          <button class="btn btn-ghost btn-xs" id="btnCmChSelectAll" type="button">Chọn hết</button>
+                          <button class="btn btn-ghost btn-xs" id="btnCmChClearAll" type="button">Bỏ chọn</button>
+                          <button class="btn btn-ghost btn-xs" id="btnCmChDismiss" type="button" title="Đóng bảng tách chương và dùng toàn văn bản">✕</button>
+                        </div>
+                      </div>
+                      <div class="form-group" style="margin-bottom:8px;">
+                        <label for="cmChapterSplitMode" style="font-size:11px;margin-bottom:3px;">Cách gom chương thành Phần truyện tranh</label>
+                        <select id="cmChapterSplitMode" style="font-size:12px;padding:5px 8px;">
+                          <option value="per_part" selected>Mỗi chương đã chọn = 1 Phần riêng (khuyên dùng)</option>
+                          <option value="merge_one">Gom tất cả chương đã chọn thành 1 Phần lớn</option>
+                        </select>
+                      </div>
+                      <div id="cmChapterList" class="cm-chapter-list"></div>
+                    </div>
+                  </div>
+
+                  <!-- TẦNG CHÍNH: Chế độ chuyển thể + Trang/phần + Dừng duyệt Bible -->
+                  <div class="cm-s1-section">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+                      <label for="cmFidelityMode" class="cm-s1-label" style="margin:0;">Chế độ chuyển thể</label>
+                      <span class="badge badge-ghost" id="cmFidelityAutoHint" style="font-size:10.5px;">Tự bật Bám sát khi &gt; 600 ký tự</span>
+                    </div>
+                    <div class="cm-seg-control" id="cmFidelitySeg">
+                      <button type="button" class="cm-seg-btn active" data-fidelity="faithful">🎯 Bám sát 100% nguyên tác</button>
+                      <button type="button" class="cm-seg-btn" data-fidelity="idea">✨ Sáng tạo từ ý tưởng</button>
+                    </div>
+                    <select id="cmFidelityMode" class="cm-sr-select" aria-label="Chế độ chuyển thể kịch bản">
+                      <option value="faithful" selected>Bám sát 100% nguyên tác</option>
+                      <option value="idea">Sáng tạo từ ý tưởng</option>
+                    </select>
+
+                    <div class="form-row" style="gap:8px;margin-top:10px;">
+                      <div class="form-group" style="flex:1.4;margin-bottom:0;">
+                        <label for="cmPagesPerPart" class="cm-s1-label">Trang / phần</label>
+                        <select id="cmPagesPerPart">
+                          <option value="auto" selected>Tự động (~175 từ/trang)</option>
+                          <option value="4">4 trang (nhanh)</option>
+                          <option value="6">6 trang</option>
+                          <option value="8">8 trang (chuẩn 1 bài đăng)</option>
+                          <option value="10">10 trang</option>
+                          <option value="12">12 trang</option>
+                          <option value="14">14 trang</option>
+                          <option value="15">15 trang</option>
+                          <option value="16">16 trang</option>
+                          <option value="18">18 trang</option>
+                          <option value="20">20 trang</option>
+                          <option value="21">21 trang</option>
+                          <option value="22">22 trang</option>
+                          <option value="23">23 trang</option>
+                          <option value="24">24 trang</option>
+                          <option value="25">25 trang</option>
+                          <option value="26">26 trang</option>
+                          <option value="27">27 trang</option>
+                          <option value="28">28 trang</option>
+                          <option value="30">30 trang</option>
+                          <option value="32">32 trang</option>
+                          <option value="36">36 trang</option>
+                          <option value="40">40 trang (tối đa)</option>
+                        </select>
+                      </div>
+                      <div class="form-group" style="flex:0.85;margin-bottom:0;">
+                        <label for="cmPartCount" class="cm-s1-label">Số phần</label>
+                        <select id="cmPartCount">
+                          <option value="1" selected>1 phần</option>
+                          <option value="2">2 phần</option>
+                          <option value="3">3 phần</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <label class="checkbox-row cm-s1-bible-check">
+                      <input type="checkbox" id="cmPauseAfterBible" checked />
+                      <span>⏸ Dừng duyệt <strong>Story Bible</strong> trước khi viết các lô trang</span>
+                    </label>
+                  </div>
+
+                  <!-- TẦNG PHỤ: Accordion Cài đặt nâng cao (đóng mặc định cho gọn mắt) -->
+                  <details class="cm-adv-accordion" id="cmAdvancedAccordion">
+                    <summary class="cm-adv-summary">
+                      <span>⚙️ Cài đặt nâng cao <span class="muted" style="font-weight:400;">(Nét vẽ · Kho NV · Ngôn ngữ · TK/Proxy)</span></span>
+                      <span class="badge badge-ghost" id="cmAdvSummaryBadge" style="font-size:10.5px;">Tiếng Việt</span>
+                    </summary>
+                    <div class="cm-adv-body">
+                      <div class="form-group">
+                        <label for="cmVisualStyle" class="cm-s1-label">Mô tả nét vẽ thống nhất (visualStyle)</label>
+                        <input type="text" id="cmVisualStyle" value="Modern Vietnamese manhwa/webtoon color comic art, crisp ink lines, soft cel shading, expressive faces, NOT photorealistic" />
+                        <div id="cmStyleHintsRow" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--bg-input);border:1px solid var(--border);"></div>
+                      </div>
+
+                      <div class="form-group">
+                        <label for="cmLanguage" class="cm-s1-label">Ngôn ngữ chữ thoại</label>
+                        <select id="cmLanguage">
+                          <option value="Vietnamese" selected>Tiếng Việt</option>
+                          <option value="English">English</option>
+                          <option value="Japanese">日本語</option>
+                        </select>
+                      </div>
+
+                      <div class="form-row" style="gap:8px;">
+                        <div class="form-group" style="margin-bottom:0;">
+                          <label for="cmAccountSelect" class="cm-s1-label">Tài khoản Muse</label>
+                          <select id="cmAccountSelect">
+                            <option value="">Tự động (tất cả TK rảnh)</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin-bottom:0;">
+                          <label for="cmProxySelect" class="cm-s1-label">Proxy viết kịch bản</label>
+                          <select id="cmProxySelect">
+                            <option value="">Tự động (nhanh nhất)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="form-group" style="margin-top:10px;margin-bottom:0;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                          <label class="cm-s1-label" style="margin:0;">Nhân vật sẵn từ Kho Nhân Vật (khóa mặt)</label>
+                          <button class="btn btn-ghost btn-xs" id="btnCmToVault" type="button">+ Mở Kho NV</button>
+                        </div>
+                        <div class="tag-picker" id="cmVaultPicker">
+                          <span class="muted" style="font-size:12px;">Đang tải Kho Nhân Vật...</span>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
                 </div>
 
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="cmStylePreset">Thể loại / Phong cách vẽ</label>
-                    <select id="cmStylePreset">
-                      <optgroup label="Cơ bản (2D / 3D / Chibi)">
-                        <option value="webtoon" selected>Webtoon / Manhwa màu hiện đại</option>
-                        <option value="manga">Manga Nhật (đen trắng, screentone)</option>
-                        <option value="manhua">Manhua Cổ trang / Huyền huyễn</option>
-                        <option value="3d">Hoạt hình 3D sống động</option>
-                        <option value="chibi">Chibi / Thiếu nhi tươi sáng</option>
-                      </optgroup>
-                      <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
-                        <option value="donghua_xianxia_balanced">Cân bằng giữa 3D và chất Tiên hiệp</option>
-                        <option value="donghua_xuanhuan_battle">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
-                        <option value="donghua_xianxia_ethereal">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
-                        <option value="system_xianxia">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
-                        <option value="system_urban">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
-                        <option value="system_apocalypse">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
-                      </optgroup>
-                      <option value="custom">Tự nhập phong cách riêng</option>
-                    </select>
+                <!-- Sticky Footer CTA Bar dính đáy cột trái -->
+                <div class="cm-s1-sticky-cta">
+                  <div class="cm-s1-cta-meta muted" id="cmCtaSummary">Bám sát 100% · Tự động ~8 tr · Dừng duyệt Bible</div>
+                  <div class="btn-group" style="width:100%;">
+                    <button class="btn btn-primary" id="btnCmGenerateScript" type="button" style="flex:1;">✨ AI Lên Kịch Bản comic.json</button>
+                    <button class="btn btn-secondary hidden" id="btnCmContinuePart" type="button">➕ Phần mới</button>
                   </div>
-                  <div class="form-group">
-                    <label for="cmAspectRatio">Tỉ lệ trang</label>
-                    <select id="cmAspectRatio">
-                      <option value="9:16" selected>Dọc 9:16 (Điện thoại / TikTok)</option>
-                      <option value="3:4">Dọc 3:4 (Trang truyện chuẩn)</option>
-                      <option value="1:1">Vuông 1:1 (Instagram Carousel)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="form-group">
-                  <label for="cmVisualStyle">Mô tả nét vẽ thống nhất (visualStyle)</label>
-                  <input type="text" id="cmVisualStyle" value="Modern Vietnamese manhwa/webtoon color comic art, crisp ink lines, soft cel shading, expressive faces, NOT photorealistic" />
-                  <div id="cmStyleHintsRow" class="hidden" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);"></div>
-                </div>
-
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="cmLanguage">Ngôn ngữ chữ thoại</label>
-                    <select id="cmLanguage">
-                      <option value="Vietnamese" selected>Tiếng Việt</option>
-                      <option value="English">English</option>
-                      <option value="Japanese">日本語</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label for="cmPartCount">Số phần</label>
-                    <select id="cmPartCount">
-                      <option value="1" selected>1 phần (truyện ngắn)</option>
-                      <option value="2">2 phần</option>
-                      <option value="3">3 phần</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label for="cmPagesPerPart">Trang / phần</label>
-                    <select id="cmPagesPerPart">
-                      <option value="4">4 trang (nhanh)</option>
-                      <option value="6">6 trang</option>
-                      <option value="8" selected>8 trang (chuẩn 1 bài đăng)</option>
-                      <option value="10">10 trang</option>
-                      <option value="12">12 trang</option>
-                      <option value="14">14 trang</option>
-                      <option value="15">15 trang</option>
-                      <option value="16">16 trang</option>
-                      <option value="18">18 trang</option>
-                      <option value="20">20 trang</option>
-                      <option value="21">21 trang</option>
-                      <option value="22">22 trang</option>
-                      <option value="23">23 trang</option>
-                      <option value="24">24 trang</option>
-                      <option value="25">25 trang</option>
-                      <option value="26">26 trang</option>
-                      <option value="27">27 trang</option>
-                      <option value="28">28 trang</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="form-row">
-                  <div class="form-group">
-                    <label for="cmAccountSelect">Tài khoản Muse</label>
-                    <select id="cmAccountSelect">
-                      <option value="">Tự động (tất cả TK rảnh chạy song song)</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label for="cmProxySelect">Proxy viết kịch bản (Vẽ ảnh không dùng proxy)</label>
-                    <select id="cmProxySelect">
-                      <option value="">Tự động (rảnh + nhanh nhất)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="form-group">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                    <label style="margin:0;">Lấy nhân vật sẵn từ Kho Nhân Vật (làm gốc giữ mặt)</label>
-                    <button class="btn btn-ghost btn-sm" id="btnCmToVault" type="button">+ Mở Kho NV</button>
-                  </div>
-                  <div class="tag-picker" id="cmVaultPicker">
-                    <span class="muted" style="font-size:12px;">Đang tải Kho Nhân Vật...</span>
-                  </div>
-                </div>
-
-                <div class="form-group">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
-                    <label for="cmStoryInput" style="margin:0;">Ý tưởng truyện hoặc dán nguyên kịch bản / truyện ngắn</label>
-                    <button class="btn btn-secondary btn-xs" id="btnCmSuggestIdea" type="button">✨ AI gợi ý ý tưởng</button>
-                  </div>
-                  <textarea id="cmStoryInput" rows="4" placeholder="VD: Một chàng sinh viên nghèo ở Sài Gòn nhặt được chiếc đồng hồ cũ quay ngược 5 phút trước khi trời mưa... Hoặc dán cả cốt truyện dài vào đây!"></textarea>
-                </div>
-
-                <div class="btn-group" style="flex-wrap:wrap;">
-                  <button class="btn btn-primary" id="btnCmGenerateScript" type="button" style="flex:1;">✨ AI Lên Kịch Bản comic.json</button>
-                  <button class="btn btn-secondary hidden" id="btnCmContinuePart" type="button">➕ Viết tiếp Phần mới</button>
                 </div>
               </div>
 
-              <!-- Cột phải: Danh sách tình tiết & Chỉnh sửa từng trang -->
-              <div class="card">
-                <div class="card-header">
-                  <div>
-                    <h3 style="margin:0;">Kịch bản từng trang &amp; Khung thoại</h3>
-                    <div class="muted" id="cmScriptSummary" style="font-size:12px;">Chưa có kịch bản — hãy nhập ý tưởng bên trái để AI chia trang &amp; bóng thoại</div>
+              <!-- Cột phải: Editorial Workspace 3 Tab sạch (không cuộn lồng) -->
+              <div class="card cm-s1-right-card">
+                <div class="card-header cm-s1-right-head">
+                  <div style="min-width:0;">
+                    <h3 style="margin:0;">Không gian Kịch bản &amp; Story Bible</h3>
+                    <div class="muted" id="cmScriptSummary" style="font-size:12px;margin-top:2px;">Chưa có kịch bản — dán truyện hoặc kéo-thả file bên trái để bắt đầu</div>
                   </div>
-                  <div class="btn-group">
+                  <div class="btn-group" style="flex-shrink:0;">
                     <button class="btn btn-secondary btn-sm hidden" id="btnCmAddBlankPage" type="button">+ Thêm trang</button>
-                    <button class="btn btn-primary btn-sm hidden" id="btnCmGoStep2" type="button">Bước 2: Sheet Nhân vật →</button>
+                    <button class="btn btn-primary btn-sm hidden" id="btnCmGoStep2" type="button">Bước 2: Sheet →</button>
                   </div>
                 </div>
 
-                <div id="cmStep1PartBar" class="hidden" style="margin-bottom:10px;padding:10px;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                    <div id="cmPartTabsStep1" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
-                    <button class="btn btn-danger btn-sm hidden" id="btnCmDeleteLastPart" type="button">🗑️ Xóa Phần cuối</button>
-                  </div>
-                  <div id="cmPartMetaBox" class="form-row hidden" style="gap:8px;margin-top:2px;">
-                    <div class="form-group" style="margin-bottom:0;flex:1;">
-                      <label for="cmPartTitleInput" style="font-size:11px;">Tiêu đề Phần (dùng cho Card mở phần)</label>
-                      <input type="text" id="cmPartTitleInput" style="font-size:12px;padding:5px 8px;" placeholder="Tên phần..." />
+                <!-- Dải tiến độ mỏng dính đầu (chỉ hiện khi job đang chạy / chờ duyệt Bible / dở dang) -->
+                <div id="cmStep1LiveStrip" class="cm-s1-live-strip hidden">
+                  <div class="cm-s1-live-strip-top">
+                    <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                      <span id="cmLiveStripTitle" class="cm-s1-live-title">⏳ Đang sinh kịch bản...</span>
+                      <span class="badge badge-java" id="cmLiveStripPct" style="font-size:10.5px;">0%</span>
                     </div>
-                    <div class="form-group" style="margin-bottom:0;flex:1.6;">
-                      <label for="cmPartSummaryInput" style="font-size:11px;">Tóm tắt Phần (dùng cho Card Tóm tắt)</label>
-                      <input type="text" id="cmPartSummaryInput" style="font-size:12px;padding:5px 8px;" placeholder="Tóm tắt 1-2 câu diễn biến phần này..." />
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <button class="btn btn-primary btn-xs hidden" id="btnCmLiveStripResume" type="button">▶ Xác nhận / Tiếp tục</button>
+                      <button class="btn btn-ghost btn-xs" id="btnCmLiveStripOpenChunks" type="button">Chi tiết lô →</button>
+                      <button class="btn btn-danger btn-xs hidden" id="btnCmLiveStripCancel" type="button">⏹</button>
+                    </div>
+                  </div>
+                  <div class="progress-track" style="height:4px;margin-top:6px;">
+                    <div class="progress-fill" id="cmLiveStripFill" style="width:0%"></div>
+                  </div>
+                </div>
+
+                <!-- Thanh 3 Tab con của Workspace Bước 1 -->
+                <div class="cm-ws-tabs" id="cmStep1WsTabs" role="tablist">
+                  <button type="button" class="cm-ws-tab active" data-ws-tab="pages" role="tab">
+                    <span>📄 Kịch bản trang</span>
+                    <span class="cm-ws-count" id="cmWsPagesCount">0</span>
+                  </button>
+                  <button type="button" class="cm-ws-tab" data-ws-tab="bible" role="tab">
+                    <span>📖 Story Bible</span>
+                    <span class="cm-ws-count" id="cmWsBibleCount">0</span>
+                    <span class="cm-ws-dot hidden" id="cmWsBibleDot" title="Đang chờ duyệt Story Bible"></span>
+                  </button>
+                  <button type="button" class="cm-ws-tab" data-ws-tab="chunks" role="tab">
+                    <span>⚡ Lô trang &amp; Dàn ý</span>
+                    <span class="cm-ws-count" id="cmWsChunksCount">0</span>
+                    <span class="cm-ws-dot is-err hidden" id="cmWsAlertsDot" title="Có cảnh báo hoặc lô cần xử lý"></span>
+                  </button>
+                </div>
+
+                <!-- TAB 1: KỊCH BẢN TỪNG TRANG -->
+                <div id="cmWsPanePages" class="cm-ws-pane">
+                  <div id="cmStep1PartBar" class="cm-s1-part-bar hidden">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <div id="cmPartTabsStep1" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                      <button class="btn btn-danger btn-xs hidden" id="btnCmDeleteLastPart" type="button">🗑️ Xóa Phần cuối</button>
+                    </div>
+                    <div id="cmPartMetaBox" class="form-row hidden" style="gap:8px;margin-top:2px;">
+                      <div class="form-group" style="margin-bottom:0;flex:1;">
+                        <label for="cmPartTitleInput" class="cm-s1-label">Tiêu đề Phần (Card mở phần)</label>
+                        <input type="text" id="cmPartTitleInput" style="font-size:12px;padding:5px 8px;" placeholder="Tên phần..." />
+                      </div>
+                      <div class="form-group" style="margin-bottom:0;flex:1.6;">
+                        <label for="cmPartSummaryInput" class="cm-s1-label">Tóm tắt Phần (Card Tóm tắt)</label>
+                        <input type="text" id="cmPartSummaryInput" style="font-size:12px;padding:5px 8px;" placeholder="Tóm tắt 1-2 câu diễn biến phần này..." />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="cmPagesEditor" class="comic-pages-editor cm-s1-pages-flow">
+                    <div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung tự hiện sơ đồ bố cục mini, chip đếm từ bóng thoại tiếng Việt và nút <strong>✨ AI sửa</strong> cục bộ từng trang.</div>
+                  </div>
+                </div>
+
+                <!-- TAB 2: STORY BIBLE KHÓA CỨNG -->
+                <div id="cmWsPaneBible" class="cm-ws-pane hidden">
+                  <div id="cmBiblePanel" class="cm-bible-panel">
+                    <div class="cm-bible-head">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <strong>📖 Story Bible khóa cứng</strong>
+                        <span class="badge badge-ghost" id="cmBibleCounts" style="font-size:11px;">0 NV · 0 Cảnh · 0 Vật</span>
+                        <span class="badge badge-warn hidden" id="cmBibleAwaitingChip" style="font-size:11px;">⏸ Đang chờ duyệt trước khi viết lô trang</span>
+                      </div>
+                      <div class="btn-group" style="flex-wrap:wrap;">
+                        <button class="btn btn-secondary btn-xs" id="btnCmSaveBible" type="button">💾 Lưu Bible</button>
+                        <button class="btn btn-primary btn-xs hidden" id="btnCmApproveBible" type="button">▶ Xác nhận Bible &amp; Viết tiếp lô trang</button>
+                        <button class="btn btn-ghost btn-xs hidden" id="btnCmToggleBible" type="button">▾ Thu gọn</button>
+                      </div>
+                    </div>
+                    <div id="cmBibleBody" class="cm-bible-body">
+                      <div class="cm-bible-tabs-bar">
+                        <div id="cmBibleTabs" style="display:flex;gap:6px;flex-wrap:wrap;">
+                          <button type="button" class="tag-chip active" data-bible-tab="characters">👤 Nhân vật &amp; Looks</button>
+                          <button type="button" class="tag-chip" data-bible-tab="locations">🏞️ Bối cảnh</button>
+                          <button type="button" class="tag-chip" data-bible-tab="props">🎒 Đạo cụ</button>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnCmAddBibleItem">+ Thêm mục</button>
+                      </div>
+                      <div id="cmBibleItemsList" class="cm-bible-list">
+                        <div class="empty-state" style="padding:22px 12px;">Chưa có Story Bible — chạy Bước 1 để AI tự trích xuất Nhân vật, Trang phục, Bối cảnh &amp; Đạo cụ vào đây để bạn duyệt trước khi viết lô trang.</div>
+                      </div>
                     </div>
                   </div>
                 </div>
 
-                <div id="cmScriptAlerts" class="comic-alerts-box hidden"></div>
-                <div id="cmBeatsBox" class="comic-beats-box hidden"></div>
-                <div id="cmPagesEditor" class="comic-pages-editor">
-                  <div class="empty-state">Kịch bản chia theo chuẩn <code>comic-skill</code>: mỗi khung thoại ≤ 12 chữ đọc rõ trên điện thoại, tự chọn layout (<code>1-2</code>, <code>2x2</code>, <code>1-2-big</code>, <code>splash</code>...) sẽ hiện ở đây để bạn duyệt và sửa trực tiếp.</div>
+                <!-- TAB 3: LÔ TRANG, CẢNH BÁO & DÀN Ý -->
+                <div id="cmWsPaneChunks" class="cm-ws-pane hidden">
+                  <div id="cmScriptJobBox" class="cm-script-job-box hidden">
+                    <div class="cm-script-job-head">
+                      <div style="min-width:0;flex:1;">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                          <strong id="cmScriptJobTitle">⏳ Đang sinh kịch bản chia lô...</strong>
+                          <span class="badge badge-java" id="cmScriptJobPct">0%</span>
+                        </div>
+                        <div class="muted" id="cmScriptJobSub" style="font-size:11.5px;margin-top:2px;"></div>
+                      </div>
+                      <div class="btn-group" style="flex-shrink:0;">
+                        <button class="btn btn-primary btn-xs hidden" id="btnCmResumeScript" type="button">↻ Viết tiếp các lô còn thiếu</button>
+                        <button class="btn btn-danger btn-xs hidden" id="btnCmCancelScriptJob" type="button">⏹ Dừng</button>
+                      </div>
+                    </div>
+                    <div class="progress-track" style="height:6px;margin:8px 0;">
+                      <div class="progress-fill" id="cmScriptJobFill" style="width:0%"></div>
+                    </div>
+                    <div id="cmScriptChunkPills" class="cm-chunk-pills"></div>
+                    <div class="muted" id="cmScriptChunkHint" style="font-size:11px;margin-top:6px;">💡 Bấm vào bất kỳ ô lô trang nào ở trên để xem đoạn nguyên tác và yêu cầu AI viết lại riêng lô đó.</div>
+                    <div id="cmScriptJobLog" class="cm-script-job-log hidden"></div>
+                  </div>
+
+                  <div id="cmScriptAlerts" class="comic-alerts-box hidden"></div>
+                  <div id="cmBeatsBox" class="comic-beats-box hidden"></div>
+                  <div id="cmWsChunksEmpty" class="empty-state" style="padding:24px 14px;">Chưa có tiến độ chia lô hoặc dàn ý beats — bấm <strong>✨ AI Lên Kịch Bản</strong> bên trái để theo dõi từng lô ≤ 6 trang tại đây.</div>
                 </div>
               </div>
             </div>
@@ -1975,9 +2615,15 @@
                   <button class="btn btn-secondary btn-sm" onclick="window.__cmSetStep(4)" type="button">Bước 4: Soát &amp; Xuất →</button>
                 </div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);">
-                <span class="muted" style="font-size:12px;">Lọc theo Phần:</span>
-                <div id="cmPartTabsStep3" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="muted" style="font-size:12px;">Lọc theo Phần:</span>
+                  <div id="cmPartTabsStep3" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                </div>
+                <label class="checkbox-inline" style="margin:0;font-size:12px;" title="Gỡ toàn bộ bóng thoại/chữ khỏi prompt vẽ ảnh Bước 3 để ảnh Keyframe sạch chữ 100% khi đưa sang Bước 5 Hoạt Hình (vẫn giữ lời thoại trong comic.json để lồng tiếng)">
+                  <input type="checkbox" id="cmTextlessPages" />
+                  <span>🖼️ Vẽ ảnh sạch không chữ (Textless — tối ưu Bước 5 Hoạt Hình)</span>
+                </label>
               </div>
             </div>
             <div id="cmPagesGallery" class="comic-pages-gallery"></div>
@@ -2056,11 +2702,19 @@
                   </select>
                 </div>
                 <div class="form-group">
-                  <label for="cmAnimDuration">Thời lượng mặc định / cảnh</label>
-                  <select id="cmAnimDuration">
-                    <option value="5">5 giây / cảnh</option>
-                    <option value="10">10 giây / cảnh</option>
-                  </select>
+                  <label for="cmAnimDuration">Thời lượng / cảnh (5 · 8 · 10s)</label>
+                  <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                    <select id="cmAnimDuration" class="hidden">
+                      <option value="5">5 giây / cảnh</option>
+                      <option value="8">8 giây / cảnh</option>
+                      <option value="10">10 giây / cảnh</option>
+                    </select>
+                    <div class="cm-dur-pills cm-dur-pills-bar" role="group" aria-label="Đặt thời lượng tất cả cảnh">
+                      <button type="button" class="cm-dur-pill active" data-cm-dur-all="5" title="Đặt 5 giây cho tất cả cảnh">5s</button>
+                      <button type="button" class="cm-dur-pill" data-cm-dur-all="8" title="Đặt 8 giây cho tất cả cảnh">8s</button>
+                      <button type="button" class="cm-dur-pill" data-cm-dur-all="10" title="Đặt 10 giây cho tất cả cảnh">10s</button>
+                    </div>
+                  </div>
                 </div>
                 <div class="form-group">
                   <label for="cmAnimAudioMode">Âm thanh &amp; Lời thoại</label>
@@ -2077,12 +2731,31 @@
                   </select>
                 </div>
                 <div class="form-group">
-                  <label for="cmAnimAccountSelect">Tài khoản Video Muse</label>
+                  <label for="cmAnimVideoProvider">Nguồn tạo Video</label>
+                  <select id="cmAnimVideoProvider">
+                    <option value="muse" selected>🎬 Muse AI (Mặc định)</option>
+                    <option value="google_flow">🌐 Google Flow Web (Chrome)</option>
+                    <option value="google_veo">⚡ Google Veo API (Gemini Key)</option>
+                  </select>
+                </div>
+                <div class="form-group hidden" id="cmAnimGoogleModelWrap">
+                  <label for="cmAnimGoogleModel">Model Google Flow / Veo</label>
+                  <select id="cmAnimGoogleModel">
+                    <option value="omni-1.2-flash" selected>Omni 1.2 Flash (Mặc định Flow · 3–15s)</option>
+                    <option value="veo-3.1-lite-free">Veo 3.1 - Lite [Lower Priority] (Miễn phí)</option>
+                    <option value="veo-3.1-lite">Veo 3.1 - Lite (5 credit)</option>
+                    <option value="veo-3.1-fast-generate-preview">Veo 3.1 - Fast (API)</option>
+                    <option value="veo-3.1-generate-preview">Veo 3.1 - Quality (API)</option>
+                    <option value="veo-2.0-generate-001">Veo 2</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label for="cmAnimAccountSelect" id="cmAnimAccountLabel">Tài khoản Video</label>
                   <select id="cmAnimAccountSelect">
                     <option value="">Tự động (All TK Video rảnh song song)</option>
                   </select>
                 </div>
-                <div class="form-group">
+                <div class="form-group" id="cmAnimProxyWrap">
                   <label for="cmAnimProxySelect">Proxy cho Video</label>
                   <select id="cmAnimProxySelect">
                     <option value="">Tự động (Nhanh nhất)</option>
@@ -2095,7 +2768,93 @@
                   <input type="checkbox" id="cmAnimBurnSubs" checked />
                   <span>Ghi đè phụ đề tiếng Việt (.SRT) lên Video tập phim hoàn chỉnh</span>
                 </label>
+                <label class="checkbox-inline" style="margin:0;">
+                  <input type="checkbox" id="cmAnimSeamless" checked />
+                  <span>🔗 Render nối tiếp liền mạch (Frame cuối → Cảnh sau, tuần tự)</span>
+                </label>
+                <label class="checkbox-inline hidden" id="cmAnimFallbackMuseWrap" style="margin:0;">
+                  <input type="checkbox" id="cmAnimFallbackMuse" checked />
+                  <span>Fallback sang Muse AI nếu Google lỗi</span>
+                </label>
+                <label class="checkbox-inline" id="cmAnimAutoDeleteChatWrap" style="margin:0;" title="Tự động xóa đoạn chat trên Google Flow Web &amp; Muse AI ngay sau khi tải xong MP4 hoặc khi lỗi/timeout (đồng bộ với tab Tạo Video AI)">
+                  <input type="checkbox" id="cmAnimAutoDeleteChat" checked />
+                  <span>🧹 Tự xóa chat sau khi nhận video</span>
+                </label>
+                <button class="btn btn-secondary btn-sm" id="btnCmAnimLinkAll" type="button" title="Bật nối Frame cuối cảnh trước sang Start Frame cho toàn bộ cảnh trong phần/truyện">🔗 Bật nối Frame cuối mọi cảnh</button>
               </div>
+
+              <details class="vid-cg-tpl-details" id="cmAnimLockDetails" style="margin-bottom:12px;">
+                <summary>🔒 Khóa Nhân vật &amp; Bối cảnh · Ánh sáng &amp; Phong cách · Seed <span class="badge badge-ghost" id="cmAnimDnaBadge" style="margin-left:8px;font-size:10.5px;">Tự khóa khi lập Storyboard</span></summary>
+                <div style="margin-top:10px;">
+                  <div class="vid-continuity-head">
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <label for="cmAnimSeed" style="margin:0;white-space:nowrap;">Seed:</label>
+                      <input type="text" id="cmAnimSeed" placeholder="VD: 482910" style="font-family:var(--font-mono);" />
+                      <button class="btn btn-ghost btn-sm" id="btnCmAnimGenSeed" type="button" title="Đổi Seed">🎲</button>
+                    </div>
+                    <span class="muted">Phần Khóa được copy y nguyên vào prompt mọi cảnh. Tránh từ mơ hồ như "a man", "beautiful lighting".</span>
+                    <button class="btn btn-secondary btn-sm" id="btnCmAnimRefineDna" type="button">✨ AI Chiết xuất / Chống mơ hồ</button>
+                  </div>
+                  <div class="form-group">
+                    <label for="cmAnimLockBlock">① Khóa nhân vật &amp; Bối cảnh (ngoại hình, trang phục, đạo cụ, không gian)</label>
+                    <textarea id="cmAnimLockBlock" rows="3" placeholder="Tự điền từ Bước 2 khi lập Storyboard..."></textarea>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="cmAnimVisualAnchor">④ Ánh sáng &amp; Phong cách (Visual Anchor: ống kính, giờ, thời tiết, tông màu)</label>
+                    <textarea id="cmAnimVisualAnchor" rows="2" placeholder="VD: 35mm lens, golden hour, cinematic teal and orange"></textarea>
+                  </div>
+                </div>
+              </details>
+
+              <details class="vid-cg-tpl-details" id="cmAnimAudioDetails" style="margin-bottom:12px;">
+                <summary>🎙️ Phân vai giọng đọc (Voice Cast) · Hòa âm SFX + BGM Ducking · Crossfade ghép tập</summary>
+                <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
+                  <div class="comic-anim-audio-row">
+                    <label class="checkbox-inline" style="margin:0;">
+                      <input type="checkbox" id="cmAnimMixSfx" checked />
+                      <span>🔊 Giữ nhẹ tiếng động gốc AI Video (SFX) khi lồng tiếng TTS</span>
+                    </label>
+                    <select id="cmAnimSfxDb" style="width:auto;min-width:120px;">
+                      <option value="-10">SFX -10 dB (rõ)</option>
+                      <option value="-14" selected>SFX -14 dB (vừa)</option>
+                      <option value="-18">SFX -18 dB (nhẹ)</option>
+                      <option value="-22">SFX -22 dB (rất nhẹ)</option>
+                    </select>
+                    <label class="checkbox-inline" style="margin:0;">
+                      <input type="checkbox" id="cmAnimCrossfade" checked />
+                      <span>🎞️ Crossfade 0.3s khi đổi bối cảnh (giữ cắt thẳng ở cảnh nối liền mạch)</span>
+                    </label>
+                  </div>
+
+                  <div class="comic-anim-audio-row">
+                    <div class="form-group" style="margin:0;flex:1;min-width:220px;">
+                      <label for="cmAnimBgmSelect">🎵 Nhạc nền BGM (tự động nhỏ -16dB khi có lời thoại)</label>
+                      <select id="cmAnimBgmSelect">
+                        <option value="">Không dùng nhạc nền BGM</option>
+                      </select>
+                    </div>
+                    <div class="form-group" style="margin:0;width:130px;">
+                      <label for="cmAnimBgmVol">Âm lượng BGM</label>
+                      <select id="cmAnimBgmVol">
+                        <option value="-12">-12 dB (nổi)</option>
+                        <option value="-16" selected>-16 dB (chuẩn)</option>
+                        <option value="-20">-20 dB (êm)</option>
+                        <option value="-24">-24 dB (rất nhỏ)</option>
+                      </select>
+                    </div>
+                    <div style="display:flex;align-items:flex-end;gap:6px;">
+                      <input type="file" id="cmAnimBgmUpload" accept="audio/*,.mp3,.wav,.m4a,.ogg" class="hidden" />
+                      <button class="btn btn-secondary btn-sm" id="btnCmAnimUploadBgm" type="button">📁 Upload BGM</button>
+                      <audio id="cmAnimBgmPreview" controls class="hidden" style="height:32px;max-width:210px;"></audio>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div class="muted" style="font-size:11.5px;margin-bottom:6px;">Phân vai giọng Muse TTS cho từng nhân vật (nếu bỏ trống sẽ dùng Giọng đọc mặc định phía trên; TTS từng cảnh được cache tự động để ghép lại nhanh):</div>
+                    <div id="cmAnimVoiceCastGrid" class="comic-anim-cast-grid"></div>
+                  </div>
+                </div>
+              </details>
 
               <div class="btn-group" style="flex-wrap:wrap;">
                 <button class="btn btn-primary btn-sm" id="btnCmAnimPlan" type="button">🧠 Lên Storyboard Hoạt Hình</button>
@@ -2106,6 +2865,8 @@
                 <button class="btn btn-primary btn-sm" id="btnCmAnimAutoAll" type="button">⚡ Chạy Tự Động A-Z (Bước 5)</button>
               </div>
             </div>
+
+            <div class="comic-anim-stop-alert hidden" id="cmAnimStopAlert"></div>
 
             <div class="card hidden" id="cmAnimFinalBox" style="margin-bottom:14px;">
               <div class="card-header">
@@ -2119,7 +2880,32 @@
               </div>
             </div>
 
+            <div id="cmAnimFilterBar" class="comic-anim-filter-bar hidden"></div>
             <div id="cmAnimScenesList" class="comic-anim-list"></div>
+
+            <div id="cmAnimPromptModal" class="modal-backdrop hidden" onclick="if(event.target===this) window.__cmClosePromptPreview()">
+              <div class="modal-card" style="max-width:780px;width:94vw;">
+                <div class="modal-header">
+                  <h3 id="cmAnimPromptTitle">👁️ Xem trước Prompt &amp; Ảnh gửi Muse AI</h3>
+                  <button type="button" class="btn btn-ghost btn-sm" onclick="window.__cmClosePromptPreview()">✕</button>
+                </div>
+                <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+                  <div id="cmAnimPromptMeta" class="muted" style="font-size:12px;"></div>
+                  <div>
+                    <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Thứ tự Ảnh tham chiếu đính kèm (tối đa 4 ảnh):</div>
+                    <div id="cmAnimPromptRefs" class="comic-anim-prompt-refs"></div>
+                  </div>
+                  <div class="form-group" style="margin:0;">
+                    <label for="cmAnimPromptText">Prompt ghép cuối cùng gửi lên Muse Video</label>
+                    <textarea id="cmAnimPromptText" rows="8" readonly style="font-family:var(--font-mono);font-size:12px;line-height:1.45;"></textarea>
+                  </div>
+                </div>
+                <div class="modal-footer" style="display:flex;justify-content:flex-end;gap:8px;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnCmAnimCopyPrompt">📋 Copy Prompt</button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="window.__cmClosePromptPreview()">Đóng</button>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -2194,37 +2980,241 @@
 
         <!-- TAB 6: TÀI KHOẢN & PROXY -->
         <section class="tab-panel" id="tab-accounts">
-          <div class="card">
-            <div class="card-header">
+          <div class="card" id="museAccountsCard">
+            <div class="card-header acc-header-compact">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <h3 style="margin:0;">Quản lý Tài khoản Muse</h3>
                 <span class="badge badge-ok" id="runtimeSseBadge">🟢 Runtime Sync</span>
+                <div class="acc-kpi-strip" id="accKpiStrip"></div>
               </div>
               <div class="btn-group">
-                <button class="btn btn-secondary btn-sm" id="btnAllAccountsFullRole" type="button" title="Cho phép tất cả tài khoản chạy cả Tạo Video + Tạo ảnh + Chat + TTS">🌟 Bật Đa năng tất cả</button>
-                <button class="btn btn-secondary btn-sm" id="btnTestAllAccounts" type="button">⚡ Kiểm tra tất cả</button>
-                <button class="btn btn-secondary btn-sm" id="btnKeepAliveAllAccounts" type="button">💓 KeepAlive tất cả</button>
-                <button class="btn btn-secondary btn-sm" id="btnRefreshAllQuota" type="button">↻ Cập nhật Quota</button>
-                <button class="btn btn-primary btn-sm" id="btnOpenAddAccount" type="button">+ Thêm tài khoản</button>
+                <button class="btn btn-secondary btn-sm" id="btnAllAccountsFullRole" type="button" title="Cho phép tất cả tài khoản chạy cả Tạo Video + Tạo ảnh + Chat + TTS">🌟 Đa năng</button>
+                <button class="btn btn-secondary btn-sm" id="btnTestAllAccounts" type="button" title="Kiểm tra toàn bộ tài khoản">⚡ Test tất cả</button>
+                <button class="btn btn-secondary btn-sm" id="btnKeepAliveAllAccounts" type="button" title="KeepAlive toàn bộ tài khoản">💓 KeepAlive</button>
+                <button class="btn btn-secondary btn-sm" id="btnRefreshAllQuota" type="button" title="Cập nhật Quota tuần & phụ">↻ Quota</button>
+                <button class="btn btn-ghost btn-sm" id="btnAccToggleExpand" type="button" title="Mở rộng toàn bộ danh sách hoặc thu gọn có thanh cuộn">↕ Mở rộng</button>
+                <button class="btn btn-primary btn-sm" id="btnOpenAddAccount" type="button">+ Thêm TK</button>
               </div>
             </div>
-            <div class="table-wrap">
-              <table class="data-table">
+
+            <div class="acc-toolbar">
+              <div class="acc-filter-pills" id="accFilterPills">
+                <button type="button" class="acc-pill active" data-acc-filter="all">Tất cả <span class="acc-pill-cnt" data-cnt="all">0</span></button>
+                <button type="button" class="acc-pill" data-acc-filter="healthy">✅ Khỏe <span class="acc-pill-cnt" data-cnt="healthy">0</span></button>
+                <button type="button" class="acc-pill" data-acc-filter="issue">⚠️ Lỗi <span class="acc-pill-cnt" data-cnt="issue">0</span></button>
+                <button type="button" class="acc-pill" data-acc-filter="paused">⏸ Ngừng <span class="acc-pill-cnt" data-cnt="paused">0</span></button>
+                <button type="button" class="acc-pill" data-acc-filter="no_proxy">🔌 Chưa Proxy <span class="acc-pill-cnt" data-cnt="no_proxy">0</span></button>
+              </div>
+              <div class="acc-search-sort">
+                <input type="text" id="accSearchInput" class="acc-search-input" placeholder="🔍 Tìm tên, cookie, proxy..." />
+                <select id="accSortSelect" class="acc-sort-select" title="Sắp xếp danh sách tài khoản">
+                  <option value="default">Mặc định</option>
+                  <option value="issues_first">Ưu tiên Lỗi trước</option>
+                  <option value="quota_desc">Quota cao → thấp</option>
+                  <option value="quota_asc">Quota thấp → cao</option>
+                  <option value="name_asc">Tên A → Z</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="acc-bulk-bar hidden" id="accBulkBar">
+              <span class="acc-bulk-count" id="accBulkCount">Đã chọn 0 tài khoản</span>
+              <div class="btn-group">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnAccBulkTest">⚡ Kiểm tra</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnAccBulkKeepAlive">💓 KeepAlive</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnAccBulkAutoProxy">🌐 Gắn Proxy tốt nhất</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnAccBulkPause">⏸ Ngừng</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnAccBulkResume">▶ Kích hoạt</button>
+                <button type="button" class="btn btn-danger btn-sm" id="btnAccBulkDelete">🗑 Xóa</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btnAccBulkClear">✕</button>
+              </div>
+            </div>
+
+            <div class="table-wrap acc-table-scroll" id="accTableScroll">
+              <table class="data-table acc-table-compact">
                 <thead>
                   <tr>
-                    <th>Tên / Nhãn</th>
-                    <th>Loại tài khoản</th>
-                    <th>Trạng thái</th>
-                    <th>Quota tuần</th>
-                    <th>Token phụ</th>
-                    <th>Proxy</th>
-                    <th>Thao tác</th>
+                    <th style="width:32px;text-align:center;"><input type="checkbox" id="accSelectAll" title="Chọn tất cả đang hiển thị" /></th>
+                    <th>Tài khoản</th>
+                    <th>Vai trò &amp; Trạng thái</th>
+                    <th style="width:136px;">Quota</th>
+                    <th style="width:180px;">Proxy</th>
+                    <th style="width:205px;text-align:right;">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody id="accountsTableBody">
-                  <tr><td colspan="7" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
+                  <tr><td colspan="6" class="empty-cell">Đang tải danh sách tài khoản...</td></tr>
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div class="card" id="googleFlowAccountsCard">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 style="margin:0;">Google Flow Web &amp; Google Veo API</h3>
+                <span class="badge badge-java" id="gfFlowCountBadge">0 Flow Profile</span>
+                <span class="badge badge-ok" id="gfVeoCountBadge">0 Gemini Key</span>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btnGfReload" type="button">↻ Làm mới</button>
+            </div>
+            <div class="gf-accounts-grid">
+              <!-- Google Flow Web (Chrome Profile + CDP) -->
+              <div class="gf-panel">
+                <div class="gf-panel-head">
+                  <strong>🌐 Google Flow Web (Chrome Profile + CDP)</strong>
+                  <span class="muted" style="font-size:11.5px;">Dùng credit Google AI Pro/Ultra · Kết nối trực tiếp (không dùng proxy) · Port riêng từ 9322+ (tránh 9222–9299 của Muse)</span>
+                </div>
+                <div class="gf-add-form">
+                  <input type="text" id="gfFlowLabel" placeholder="Tên profile (VD: Flow Pro #1)" />
+                  <input type="number" id="gfFlowPort" placeholder="Port CDP (9322)" min="1024" max="65535" style="width:130px;" title="Cổng CDP riêng cho Google Flow (1024–65535, tránh 9222–9299 của Muse)" />
+                  <select id="gfFlowModel">
+                    <option value="omni-1.2-flash" selected>Omni 1.2 Flash (Mặc định · 3–15s)</option>
+                    <option value="veo-3.1-lite-free">Veo 3.1 - Lite [Lower Priority] (Miễn phí)</option>
+                    <option value="veo-3.1-lite">Veo 3.1 - Lite (5 credit)</option>
+                    <option value="veo-3.1-fast-generate-preview">Veo 3.1 - Fast</option>
+                    <option value="veo-3.1-generate-preview">Veo 3.1 - Quality</option>
+                    <option value="veo-2.0-generate-001">Veo 2</option>
+                  </select>
+                  <button class="btn btn-primary btn-sm" id="btnGfAddFlow" type="button">+ Thêm Flow Profile</button>
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-bottom:8px;">
+                  Bấm <strong>Mở Chrome Flow</strong> để đăng nhập Google lần đầu (phiên lưu cố định theo profile). Nếu Google hiện xác minh CAPTCHA, vui lòng xác minh trực tiếp trên cửa sổ Chrome đó.
+                </div>
+                <div id="gfFlowList" class="gf-list">
+                  <div class="empty-state" style="padding:14px;">Chưa có Google Flow Profile nào.</div>
+                </div>
+              </div>
+
+              <!-- Google Veo API (Gemini Key) -->
+              <div class="gf-panel">
+                <div class="gf-panel-head">
+                  <strong>⚡ Google Veo API (Gemini API Key)</strong>
+                  <span class="muted" style="font-size:11.5px;">Gọi thẳng REST API chính thức · không cần mở Chrome · tự xoay nhiều key</span>
+                </div>
+                <div class="gf-add-form">
+                  <input type="text" id="gfVeoLabel" placeholder="Tên key (VD: Gemini Veo #1)" />
+                  <input type="password" id="gfVeoApiKey" placeholder="Dán Gemini API Key (AIza...)" />
+                  <select id="gfVeoModel">
+                    <option value="veo-3.1-fast-generate-preview" selected>Veo 3.1 - Fast</option>
+                    <option value="veo-3.1-generate-preview">Veo 3.1 - Quality</option>
+                    <option value="veo-2.0-generate-001">Veo 2</option>
+                  </select>
+                  <button class="btn btn-primary btn-sm" id="btnGfAddVeo" type="button">+ Thêm Gemini Key</button>
+                </div>
+                <div class="muted" style="font-size:11.5px;margin-bottom:8px;">
+                  Hỗ trợ smart mode: 0 ảnh → Text-to-Video, Start Frame nối cảnh → Image-to-Video, 1–3 sheet nhân vật/bối cảnh → Reference Images (Veo 3.1).
+                </div>
+                <div id="gfVeoList" class="gf-list">
+                  <div class="empty-state" style="padding:14px;">Chưa có Gemini API Key nào.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" id="proxyShieldCard">
+            <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <h3 style="margin:0;">🛡️ Bảo vệ Proxy (Shield, Gatekeeper &amp; Persistent CDP)</h3>
+                <span class="badge badge-ok" id="psModeBadge">Sạch vùng (US,CA)</span>
+                <span class="badge badge-java" id="psSessionCountBadge">0 phiên đang bảo vệ</span>
+                <span class="badge badge-warn hidden" id="psBatchBadge">⏳ Đang quét sâu...</span>
+              </div>
+              <div class="btn-group">
+                <button class="btn btn-secondary btn-sm" id="btnPsScanAll" type="button" title="Quét sâu GeoIP + ARIN/RIR RDAP + Cloudflare Edge cho toàn bộ danh sách Proxy">🛡️ Quét sâu tất cả</button>
+                <a class="btn btn-ghost btn-sm" href="/proxy-check" target="_blank" rel="noopener" title="Mở trang kiểm tra rò rỉ 6 lớp">🔍 /proxy-check</a>
+                <button class="btn btn-primary btn-sm" id="btnPsSave" type="button">💾 Lưu cấu hình Shield</button>
+              </div>
+            </div>
+
+            <div class="ps-grid">
+              <div class="form-group" style="margin:0;">
+                <label for="psGatekeeperMode">Chế độ Gatekeeper (Cổng lọc sạch)</label>
+                <select id="psGatekeeperMode">
+                  <option value="region_clean">Sạch vùng (Chặn VN, RDAP VN, lệch CF Edge)</option>
+                  <option value="strict_residential">Siêu sạch (Chỉ Residential / Mobile)</option>
+                  <option value="off">Tắt chặn Gatekeeper (Chỉ báo điểm)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="psAllowedCountries">Quốc gia cho phép (ISO-2, cách dấu phẩy)</label>
+                <input type="text" id="psAllowedCountries" value="US,CA" placeholder="US,CA (để trống = mọi nước ngoài VN)" />
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="psMaxLatencyMs">Độ trễ tối đa (ms)</label>
+                <input type="number" id="psMaxLatencyMs" value="3500" min="0" max="30000" step="100" />
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="psWebrtcMode">Chế độ WebRTC &amp; JS</label>
+                <select id="psWebrtcMode">
+                  <option value="native_engine">Zero-JS Native C++ (0 JS trên site ngoài · Khuyên dùng)</option>
+                  <option value="hard_block">Khóa cứng WebRTC (Hard Block)</option>
+                  <option value="relay_filter">Lọc ICE Relay (Chỉ giữ typ relay)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="psFailoverThreshold">Ngưỡng lỗi Auto-Failover</label>
+                <input type="number" id="psFailoverThreshold" value="3" min="1" max="10" />
+              </div>
+            </div>
+
+            <div class="ps-checks">
+              <label class="checkbox-row" style="margin:0;" title="Không bao giờ rớt về mạng gốc khi proxy lỗi — trả 502 Bad Gateway">
+                <input type="checkbox" id="psKillSwitch" checked />
+                <span>🔒 Kill-Switch Fail-Closed</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;" title="Khi tắt bảo vệ vẫn chặn kết nối trực tiếp ra ngoài (503)">
+                <input type="checkbox" id="psStrictKillSwitch" />
+                <span>⛔ Strict Kill-Switch (503 khi tắt)</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;" title="Tự động chuyển nóng sang proxy dự phòng sạch khi lỗi liên tiếp đạt ngưỡng">
+                <input type="checkbox" id="psAutoFailover" checked />
+                <span>⚡ Runtime Auto-Failover</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;">
+                <input type="checkbox" id="psSpoofTimezone" checked />
+                <span>🕒 Đồng bộ Timezone</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;">
+                <input type="checkbox" id="psSpoofLanguage" checked />
+                <span>🌐 Đồng bộ Language / Accept-Language</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;">
+                <input type="checkbox" id="psSpoofGeolocation" checked />
+                <span>📍 Đồng bộ GPS Jitter</span>
+              </label>
+              <label class="checkbox-row" style="margin:0;" title="Nhiễu tất định theo seed (Canvas/WebGL/Audio/ClientRects)">
+                <input type="checkbox" id="psFingerprintNoise" />
+                <span>🎭 Seeded Fingerprint Noise</span>
+              </label>
+            </div>
+
+            <div class="ps-cookie-video-bar" id="psCookieVideoBanner">
+              <div class="ps-cookie-video-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong>🎬 Bảo vệ 6 lớp — Tạo Video bằng Cookie (WSS + HTTP)</strong>
+                  <span class="ps-pill ps-pill-pass" id="psCookieVideoLayersBadge">6/6 ĐANG BẬT</span>
+                </div>
+                <span class="muted" id="psCookieVideoSummary" style="font-size:11.5px;">Đang kiểm tra trạng thái bảo vệ tài khoản video...</span>
+              </div>
+              <div class="ps-session-meta" id="psCookieVideoPills">
+                <span class="ps-pill ps-pill-pass">1. Exit IP + RDAP + CF Edge</span>
+                <span class="ps-pill ps-pill-pass">2. Kill-Switch Fail-Closed</span>
+                <span class="ps-pill ps-pill-pass">3. Remote DNS (socks5h/4a)</span>
+                <span class="ps-pill ps-pill-pass">4. Accept-Language khớp GeoIP</span>
+                <span class="ps-pill ps-pill-pass">5. Chrome 135 UA + Sec-CH-UA</span>
+                <span class="ps-pill ps-pill-pass">6. Zero WebRTC/UDP (TCP WSS)</span>
+              </div>
+            </div>
+
+            <div style="margin-top:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:12.5px;">Phiên Trình Duyệt Muse Đang Bảo Vệ (Persistent CDP + Relay)</strong>
+                <span class="muted" style="font-size:11.5px;">Google Flow Web luôn chạy trực tiếp, tách biệt hoàn toàn với Proxy Shield.</span>
+              </div>
+              <div id="psSessionsList" class="ps-sessions-grid">
+                <div class="empty-state" style="padding:12px;">Chưa có phiên trình duyệt Muse nào đang chạy. Bấm 🌐 Browser để khởi chạy với bảo vệ 4 lớp.</div>
+              </div>
             </div>
           </div>
 
@@ -2233,6 +3223,7 @@
               <h3>Quản lý Proxy</h3>
               <div class="btn-group">
                 <button class="btn btn-secondary btn-sm" id="btnCheckAllProxies" type="button">⚡ Kiểm tra tất cả</button>
+                <button class="btn btn-secondary btn-sm" id="btnDeepScanProxiesTop" type="button">🛡️ Quét sâu RDAP/Edge</button>
                 <button class="btn btn-primary btn-sm" id="btnOpenImportProxy" type="button">+ Nhập Proxy</button>
               </div>
             </div>
@@ -2242,99 +3233,14 @@
                   <tr>
                     <th>Địa chỉ Proxy</th>
                     <th>Quốc gia / IP</th>
+                    <th>Bảo vệ / Gatekeeper</th>
                     <th>Độ trễ</th>
                     <th>Trạng thái</th>
                     <th>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody id="proxiesTableBody">
-                  <tr><td colspan="5" class="empty-cell">Chưa có proxy nào.</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3>Kho Proxy Miễn Phí (Public Sources)</h3>
-                <div class="btn-group" style="margin-top:8px;">
-                  <span class="badge badge-java" id="fpTotalBadge">Tổng lấy: 0</span>
-                  <span class="badge badge-ok" id="fpAliveBadge">0 sống</span>
-                  <span class="badge badge-err" id="fpDeadBadge">0 chết</span>
-                  <span class="badge badge-warn" id="fpUncheckedBadge">0 chưa check</span>
-                </div>
-              </div>
-              <div class="btn-group">
-                <button class="btn btn-primary btn-sm" id="btnFpOneForAll" type="button" title="Tự động chạy 3 vòng: Cập nhật mới -> Check sống/chết -> Xóa proxy chết">🔥 One For All (3 vòng)</button>
-                <button class="btn btn-secondary btn-sm" id="btnFpFetch" type="button">🔄 Cập nhật mới</button>
-                <button class="btn btn-secondary btn-sm" id="btnFpLoadLocal" type="button" title="Nạp tất cả tệp .json / .txt trong thư mục data/nap-json-proxy">📂 Load từ Local</button>
-                <label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0;" title="Chọn trực tiếp file .json hoặc .txt từ máy tính để nạp vào kho">
-                  <input type="file" id="fpLocalFileInput" accept=".json,.txt" multiple style="display:none;" />
-                  📄 Chọn file
-                </label>
-                <button class="btn btn-secondary btn-sm" id="btnFpCheck" type="button">⚡ Check sống / chết</button>
-                <button class="btn btn-danger btn-sm" id="btnFpClearDead" type="button">🗑️ Xóa proxy chết</button>
-                <select id="fpPromoteCount" style="width:auto;padding:6px 10px;font-size:12px;">
-                  <option value="1">Top 1 nhanh nhất</option>
-                  <option value="3" selected>Top 3 nhanh nhất</option>
-                  <option value="5">Top 5 nhanh nhất</option>
-                  <option value="10">Top 10 nhanh nhất</option>
-                </select>
-                <button class="btn btn-primary btn-sm" id="btnFpPromoteBest" type="button">🚀 Thêm IP lên Quản lý Proxy</button>
-              </div>
-            </div>
-
-            <div class="progress-box hidden" id="fpProgressBox" style="margin-top:0;margin-bottom:12px;">
-              <div class="progress-label">
-                <span id="fpProgressText">Đang kiểm tra sống/chết...</span>
-                <span id="fpProgressPct">0%</span>
-              </div>
-              <div class="progress-track">
-                <div class="progress-fill" id="fpProgressFill" style="width: 0%"></div>
-              </div>
-            </div>
-
-            <div class="form-row" style="margin-bottom:12px;align-items:center;">
-              <div class="btn-group">
-                <select id="fpStatusFilter" style="width:auto;padding:6px 10px;font-size:12px;">
-                  <option value="">Tất cả trạng thái</option>
-                  <option value="alive">Chỉ hiện còn sống</option>
-                  <option value="dead">Chỉ hiện đã chết</option>
-                  <option value="unchecked">Chưa kiểm tra</option>
-                </select>
-                <select id="fpCountryFilter" style="width:auto;padding:6px 10px;font-size:12px;">
-                  <option value="">Tất cả quốc gia</option>
-                  <option value="US">US</option>
-                  <option value="CA">CA</option>
-                  <option value="GB">GB</option>
-                  <option value="DE">DE</option>
-                  <option value="SG">SG</option>
-                  <option value="JP">JP</option>
-                  <option value="VN">VN</option>
-                </select>
-                <label class="checkbox-row" style="margin:0;">
-                  <input type="checkbox" id="fpOnlyNew" />
-                  <span>Chỉ hiện mới sinh</span>
-                </label>
-              </div>
-              <div class="muted" id="fpMessageText" style="text-align:right;">Bấm "Cập nhật mới" để lấy proxy từ 15 nguồn công khai.</div>
-            </div>
-
-            <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Địa chỉ Proxy</th>
-                    <th>Nguồn</th>
-                    <th>Quốc gia</th>
-                    <th>Độ trễ</th>
-                    <th>Trạng thái</th>
-                    <th>Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody id="freeProxiesTableBody">
-                  <tr><td colspan="6" class="empty-cell">Chưa có dữ liệu. Bấm "Cập nhật mới" để tải danh sách proxy miễn phí.</td></tr>
+                  <tr><td colspan="6" class="empty-cell">Chưa có proxy nào.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -2678,9 +3584,10 @@
         <div class="form-group" style="flex:1;">
           <label for="cmContPagesCount">Số trang Phần mới</label>
           <select id="cmContPagesCount">
+            <option value="auto" selected>Tự động (~175 từ/trang)</option>
             <option value="4">4 trang</option>
             <option value="6">6 trang</option>
-            <option value="8" selected>8 trang</option>
+            <option value="8">8 trang</option>
             <option value="10">10 trang</option>
             <option value="12">12 trang</option>
             <option value="14">14 trang</option>
@@ -2696,6 +3603,10 @@
             <option value="26">26 trang</option>
             <option value="27">27 trang</option>
             <option value="28">28 trang</option>
+            <option value="30">30 trang</option>
+            <option value="32">32 trang</option>
+            <option value="36">36 trang</option>
+            <option value="40">40 trang</option>
           </select>
         </div>
       </div>
@@ -2707,10 +3618,15 @@
 
       <div id="cmContAiBox" class="form-group" style="margin-bottom:0;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
-          <label for="cmContStoryInput" style="margin:0;">Diễn biến / Ý tưởng Phần mới</label>
-          <button class="btn btn-secondary btn-sm" id="btnCmContSuggest" type="button">✨ AI gợi ý tiếp mạch</button>
+          <label for="cmContStoryInput" style="margin:0;">Nội dung chương tiếp theo / Diễn biến Phần mới</label>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input type="file" id="cmContFileInput" accept=".txt,.md,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" style="display:none;" />
+            <button class="btn btn-secondary btn-xs" id="btnCmContUploadFile" type="button">📄 Tải file chương</button>
+            <button class="btn btn-secondary btn-xs" id="btnCmContSuggest" type="button">✨ AI gợi ý tiếp mạch</button>
+          </div>
         </div>
-        <textarea id="cmContStoryInput" rows="4" placeholder="Nhập diễn biến tiếp theo hoặc bấm 'AI gợi ý tiếp mạch' để Muse AI nối thẳng từ đoạn kết Phần trước..."></textarea>
+        <textarea id="cmContStoryInput" rows="5" placeholder="Dán nguyên chương tiếp theo hoặc bấm '📄 Tải file chương' / '✨ AI gợi ý tiếp mạch'..."></textarea>
+        <div id="cmContStoryStats" class="muted" style="font-size:11px;margin-top:4px;">0 từ · 0 ký tự</div>
       </div>
 
       <div id="cmContBlankBox" class="form-group hidden" style="margin-bottom:0;">
@@ -2770,6 +3686,63 @@
       <div class="modal-actions" style="margin-top:4px;">
         <button class="btn btn-ghost" id="cancelCmEditSheet" type="button">Hủy</button>
         <button class="btn btn-primary" id="btnCmEditSheetSave" type="button">💾 Lưu Sheet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Viết lại 1 Lô kịch bản (6 trang) kèm nguyên tác -->
+  <div class="modal-backdrop hidden" id="cmRedoChunkModal">
+    <div class="modal" style="width:min(740px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmRedoChunkTitle" style="margin:0;">↻ Viết lại lô kịch bản</h3>
+          <div class="muted" id="cmRedoChunkMeta" style="font-size:12px;"></div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmRedoChunk" type="button">✕</button>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label style="font-size:12px;">Đoạn nguyên tác được giao cho lô này (tự động gửi kèm Story Bible)</label>
+        <pre id="cmRedoChunkSource" class="cm-source-preview"></pre>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label for="cmRedoChunkNote" style="font-size:12px;">Ghi chú yêu cầu AI sửa lại riêng lô này (tuỳ chọn)</label>
+        <div class="cm-quick-chips" id="cmRedoChunkChips">
+          <button type="button" class="tag-chip" data-chip="Giữ nguyên 100% các câu thoại và độc thoại trong đoạn nguyên tác, không được lược bỏ">🎯 Giữ đủ 100% thoại</button>
+          <button type="button" class="tag-chip" data-chip="Tách các câu thoại dài thành 2 bóng thoại ngắn ≤ 12 từ để đọc rõ trên điện thoại">💬 Tách bóng thoại gọn</button>
+          <button type="button" class="tag-chip" data-chip="Tăng góc máy cận mặt biểu cảm và kịch tính hơn, dùng đúng refs trong Story Bible">🎬 Tăng kịch tính góc máy</button>
+        </div>
+        <textarea id="cmRedoChunkNote" rows="3" placeholder="VD: Bổ sung đầy đủ cảnh chiếc đĩa quay màu đen gãy kim, giữ nguyên câu thoại 'Bố khỉ'..."></textarea>
+      </div>
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmRedoChunk" type="button">Đóng</button>
+        <button class="btn btn-primary" id="btnCmRedoChunkSubmit" type="button">↻ Viết lại lô này</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal AI Sửa 1 Trang kịch bản cục bộ -->
+  <div class="modal-backdrop hidden" id="cmRewritePageModal">
+    <div class="modal" style="width:min(680px, 95vw);max-height:92vh;overflow-y:auto;display:flex;flex-direction:column;gap:12px;">
+      <div class="modal-header" style="margin-bottom:0;">
+        <div>
+          <h3 id="cmRewritePageTitle" style="margin:0;">✨ AI sửa trang kịch bản</h3>
+          <div class="muted" id="cmRewritePageMeta" style="font-size:12px;">AI tự đính kèm Story Bible + trang trước/sau + đoạn nguyên tác để viết lại chuẩn mạch (có Hoàn tác 1 bước).</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="closeCmRewritePage" type="button">✕</button>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label for="cmRewritePageNote" style="font-size:12px;">Yêu cầu chỉnh sửa trang này</label>
+        <div class="cm-quick-chips" id="cmRewritePageChips">
+          <button type="button" class="tag-chip" data-chip="Giữ sát 100% câu thoại và chi tiết nguyên tác, không tóm tắt">🎯 Sát nguyên tác</button>
+          <button type="button" class="tag-chip" data-chip="Chia nhỏ câu thoại dài thành các bóng thoại ngắn ≤ 12 từ cho dễ đọc">💬 Bóng thoại ≤12 từ</button>
+          <button type="button" class="tag-chip" data-chip="Đổi sang layout 2x2 hoặc 1-2-big để có thêm khung cận cảnh biểu cảm">🖼️ Đổi bố cục 4 khung</button>
+          <button type="button" class="tag-chip" data-chip="Chuẩn hóa toàn bộ tag nhân vật và mảng refs khớp chính xác với Story Bible">🔒 Khớp refs Bible</button>
+        </div>
+        <textarea id="cmRewritePageNote" rows="3" placeholder="VD: Khung 2 phóng cận biểu cảm ngạc nhiên, thêm câu thoại 'Đột... đột phá?'..."></textarea>
+      </div>
+      <div class="modal-actions" style="margin-top:4px;">
+        <button class="btn btn-ghost" id="cancelCmRewritePage" type="button">Hủy</button>
+        <button class="btn btn-primary" id="btnCmRewritePageSubmit" type="button">✨ AI viết lại trang này</button>
       </div>
     </div>
   </div>

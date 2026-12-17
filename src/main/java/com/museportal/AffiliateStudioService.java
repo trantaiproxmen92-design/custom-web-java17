@@ -84,9 +84,18 @@ public final class AffiliateStudioService {
     private volatile boolean danceCronRunning = false;
     private volatile long lastDanceCronRunAt = 0L;
     private volatile java.util.function.Consumer<String> capabilityRouter;
+    private volatile GoogleFlowAccountService googleAccounts;
+    private volatile GoogleVideoTaskService googleVideoTasks;
 
     public void setCapabilityRouter(java.util.function.Consumer<String> router) {
         this.capabilityRouter = router;
+    }
+
+    public void setGoogleVideoServices(
+            GoogleFlowAccountService googleAccounts,
+            GoogleVideoTaskService googleVideoTasks) {
+        this.googleAccounts = googleAccounts;
+        this.googleVideoTasks = googleVideoTasks;
     }
 
     private void routeCapability(String capability) {
@@ -94,6 +103,8 @@ public final class AffiliateStudioService {
         if (r != null) {
             try {
                 r.accept(capability);
+            } catch (ProxyShieldService.ShieldBlockedException e) {
+                throw e;
             } catch (Exception ignored) {
             }
         }
@@ -836,6 +847,9 @@ public final class AffiliateStudioService {
                 job.put("durationSec", durationSec);
                 job.put("musicId", musicId);
                 job.put("burnSubtitles", burnSubtitles);
+                job.put("videoProvider", GoogleFlowAccountService.normalizeProvider(LocalJson.getString(req, "videoProvider", "muse")));
+                job.put("googleModel", GoogleVeoApiClient.normalizeModel(LocalJson.getString(req, "googleModel", "")));
+                job.put("fallbackToMuse", !Boolean.FALSE.equals(req.get("fallbackToMuse")));
                 job.put("customPrompt", LocalJson.getString(req, "customPrompt", ""));
                 if (productIds.size() == 1 && kocIds.size() == 1 && !prebuiltScenes.isEmpty()) {
                     job.put("scenes", prebuiltScenes);
@@ -1612,6 +1626,9 @@ public final class AffiliateStudioService {
             job.put("resolution", resolution);
             job.put("sceneIndexBg", bgIdx);
             job.put("backgroundName", DANCE_BACKGROUNDS_12[bgIdx]);
+            job.put("videoProvider", GoogleFlowAccountService.normalizeProvider(LocalJson.getString(req, "videoProvider", "muse")));
+            job.put("googleModel", GoogleVeoApiClient.normalizeModel(LocalJson.getString(req, "googleModel", "")));
+            job.put("fallbackToMuse", !Boolean.FALSE.equals(req.get("fallbackToMuse")));
             job.put("scenes", new ArrayList<>());
             job.put("createdAt", System.currentTimeMillis());
             job.put("updatedAt", System.currentTimeMillis());
@@ -1802,6 +1819,9 @@ public final class AffiliateStudioService {
             job.put("resolution", resolution);
             job.put("durationSec", durationSec);
             job.put("musicId", musicId);
+            job.put("videoProvider", GoogleFlowAccountService.normalizeProvider(LocalJson.getString(req, "videoProvider", "muse")));
+            job.put("googleModel", GoogleVeoApiClient.normalizeModel(LocalJson.getString(req, "googleModel", "")));
+            job.put("fallbackToMuse", !Boolean.FALSE.equals(req.get("fallbackToMuse")));
             job.put("scenes", scList);
             job.put("createdAt", System.currentTimeMillis());
             job.put("updatedAt", System.currentTimeMillis());
@@ -2090,7 +2110,14 @@ public final class AffiliateStudioService {
                 final java.util.concurrent.atomic.AtomicInteger failedIdx = new java.util.concurrent.atomic.AtomicInteger(-1);
                 final String fVoiceId = voiceId;
                 final List<Map<String, Object>> fScenes = scenes;
-                updateJobProgress(jobId, "processing", 25, "Đang chạy song song " + toRunIndices.size() + " cảnh qua tài khoản Muse...");
+                final String fVideoProvider = GoogleFlowAccountService.normalizeProvider(
+                        LocalJson.getString(job, "videoProvider", GoogleFlowAccountService.PROVIDER_MUSE));
+                final String fGoogleModel = GoogleVeoApiClient.normalizeModel(
+                        LocalJson.getString(job, "googleModel", GoogleVeoApiClient.MODEL_VEO_31_FAST));
+                final boolean fFallbackToMuse = !Boolean.FALSE.equals(job.get("fallbackToMuse"));
+                String engLabel = GoogleFlowAccountService.PROVIDER_FLOW.equals(fVideoProvider) ? "Google Flow Web"
+                        : (GoogleFlowAccountService.PROVIDER_VEO.equals(fVideoProvider) ? "Google Veo API" : "Muse AI");
+                updateJobProgress(jobId, "processing", 25, "Đang chạy song song " + toRunIndices.size() + " cảnh qua " + engLabel + "...");
 
                 java.util.concurrent.CompletionService<Void> ecs = new java.util.concurrent.ExecutorCompletionService<>(scenePool);
                 List<java.util.concurrent.Future<Void>> futs = new ArrayList<>();
@@ -2115,7 +2142,9 @@ public final class AffiliateStudioService {
                             }
                         }
 
-                        String vidTaskUrl = submitMuseVideoWithRetry(prompt, dur >= 8 ? 10 : 5, aspectRatio, refDataUrls);
+                        String vidTaskUrl = submitVideoClipForAffiliate(
+                                fVideoProvider, fGoogleModel, fFallbackToMuse,
+                                prompt, dur >= 8 ? 10 : 5, aspectRatio, refDataUrls);
                         if (vidTaskUrl.isEmpty()) {
                             synchronized (fScenes) {
                                 sc.put("status", "failed");
@@ -2263,6 +2292,38 @@ public final class AffiliateStudioService {
 
     // ==================== HELPERS ====================
 
+    private String submitVideoClipForAffiliate(
+            String videoProvider,
+            String googleModel,
+            boolean fallbackToMuse,
+            String prompt,
+            int dur,
+            String aspect,
+            List<String> refDataUrls) {
+        String p = GoogleFlowAccountService.normalizeProvider(videoProvider);
+        if ((GoogleFlowAccountService.PROVIDER_FLOW.equals(p) || GoogleFlowAccountService.PROVIDER_VEO.equals(p))
+                && googleVideoTasks != null) {
+            GoogleVideoTaskService.MuseFallbackBlocking fb = fallbackToMuse ? (reason -> {
+                String mUrl = submitMuseVideoWithRetry(prompt, dur, aspect, refDataUrls);
+                if (mUrl != null && !mUrl.isBlank()) {
+                    return new GoogleVideoTaskService.VideoGenResult(
+                            true, mUrl, "", null, "muse", "muse-video", "fallback",
+                            "", "Muse AI (Fallback)", 0L, "", false);
+                }
+                return new GoogleVideoTaskService.VideoGenResult(
+                        false, "", "", null, "muse", "muse-video", "fallback",
+                        "", "Muse AI (Fallback)", 0L, "Muse AI fallback thất bại.", false);
+            }) : null;
+            GoogleVideoTaskService.VideoGenRequest req = new GoogleVideoTaskService.VideoGenRequest(
+                    p, prompt, googleModel, aspect, dur, "",
+                    refDataUrls != null ? refDataUrls : List.of(),
+                    false, "", "", fallbackToMuse);
+            GoogleVideoTaskService.VideoGenResult res = googleVideoTasks.generateVideoBlocking(req, fb);
+            return (res != null && res.ok() && res.url() != null) ? res.url() : "";
+        }
+        return submitMuseVideoWithRetry(prompt, dur, aspect, refDataUrls);
+    }
+
     private String submitMuseVideoWithRetry(String prompt, int dur, String aspect, List<String> refDataUrls) {
         routeCapability("video");
         String apiKey = resolveApiKeySafe();
@@ -2289,11 +2350,11 @@ public final class AffiliateStudioService {
                     String taskId = LocalJson.getString(obj, "id", "");
                     if (taskId.isEmpty()) taskId = LocalJson.getString(obj, "task_id", "");
                     if (!taskId.isEmpty()) {
-                        for (int poll = 0; poll < 70; poll++) {
+                        for (int poll = 0; poll < 150; poll++) {
                             Thread.sleep(3000);
                             HttpRequest.Builder gb = HttpRequest.newBuilder()
                                     .uri(URI.create(config.getPythonBaseUrl() + "/v1/videos/" + taskId))
-                                    .timeout(Duration.ofSeconds(15))
+                                    .timeout(Duration.ofSeconds(30))
                                     .GET();
                             if (!apiKey.isEmpty()) gb.header("Authorization", "Bearer " + apiKey);
                             HttpResponse<String> gResp = httpClient.send(gb.build(), HttpResponse.BodyHandlers.ofString());
@@ -2663,6 +2724,14 @@ public final class AffiliateStudioService {
     }
 
     private void downloadMediaFile(String url, Path dest) throws IOException, InterruptedException {
+        if (url != null && url.startsWith("/google-media/") && googleVideoTasks != null) {
+            String fn = url.substring("/google-media/".length());
+            Path localGoogle = googleVideoTasks.resolveMediaFile(fn);
+            if (localGoogle != null && Files.isRegularFile(localGoogle)) {
+                Files.copy(localGoogle, dest, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                return;
+            }
+        }
         String full = url.startsWith("http") ? url : (config.getPythonBaseUrl() + (url.startsWith("/v1/") ? url : "/v1" + url));
         HttpResponse<byte[]> dl = httpClient.send(
                 HttpRequest.newBuilder().uri(URI.create(full)).timeout(Duration.ofSeconds(60)).GET().build(),

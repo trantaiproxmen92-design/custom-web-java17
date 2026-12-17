@@ -36,11 +36,16 @@ class AutoResetUpdate(BaseModel):
     interval_minutes: int = 1440
 
 
+class AutoDeleteVideoChatUpdate(BaseModel):
+    enabled: bool
+
+
 class SettingsPatchReq(BaseModel):
     system_prompt: SystemPromptUpdate | None = None
     media_cleanup: MediaCleanupUpdate | None = None
     voice_languages: VoiceLanguagesUpdate | None = None
     auto_reset: AutoResetUpdate | None = None
+    auto_delete_video_chat: AutoDeleteVideoChatUpdate | None = None
 
 
 @router.get("/dashboard")
@@ -232,6 +237,10 @@ def get_settings(request: Request):
         "enabled": bool(ar.get("enabled", False)),
         "interval_minutes": max(60, int(ar.get("interval_minutes") or 1440)),
     }
+    adv = settings.get("auto_delete_video_chat") or {"enabled": True}
+    settings["auto_delete_video_chat"] = {
+        "enabled": bool(adv.get("enabled", True)),
+    }
     return settings
 
 
@@ -257,6 +266,10 @@ def update_settings(body: SettingsPatchReq, request: Request):
         ar["enabled"] = bool(ar.get("enabled", False))
         ar["interval_minutes"] = max(60, int(ar.get("interval_minutes") or 1440))
         db.update_setting("auto_reset", ar)
+    if body.auto_delete_video_chat is not None:
+        db.update_setting("auto_delete_video_chat", {
+            "enabled": bool(body.auto_delete_video_chat.enabled),
+        })
     return get_settings(request)
 
 

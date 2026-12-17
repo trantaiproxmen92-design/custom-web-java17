@@ -48,7 +48,11 @@ def parse_proxy_line(raw: str) -> tuple[str, str]:
 
 def _fetch_ip_meta(proxy_url: str, timeout: float, verify: bool) -> tuple[int, dict[str, Any]]:
     proxies = requests_proxies(proxy_url)
-    r = requests.get("https://ipinfo.io/json", proxies=proxies, timeout=timeout, verify=verify)
+    r = (
+        muse_wss._http_get("https://ipinfo.io/json", proxy_url=proxy_url, proxies=proxies, timeout=timeout, verify=verify)
+        if verify
+        else requests.get("https://ipinfo.io/json", proxies=proxies, timeout=timeout, verify=False)
+    )
     if r.status_code == 200:
         d = r.json()
         return 200, {
@@ -58,7 +62,11 @@ def _fetch_ip_meta(proxy_url: str, timeout: float, verify: bool) -> tuple[int, d
             "org": d.get("org", ""),
         }
     if r.status_code == 429:
-        r2 = requests.get("http://ip-api.com/json", proxies=proxies, timeout=timeout, verify=verify)
+        r2 = (
+            muse_wss._http_get("http://ip-api.com/json", proxy_url=proxy_url, proxies=proxies, timeout=timeout, verify=verify)
+            if verify
+            else requests.get("http://ip-api.com/json", proxies=proxies, timeout=timeout, verify=False)
+        )
         if r2.status_code == 200:
             d2 = r2.json()
             if d2.get("status") == "success":

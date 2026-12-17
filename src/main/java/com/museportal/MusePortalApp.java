@@ -21,8 +21,9 @@ public final class MusePortalApp {
                 .build();
 
         PythonCoreManager pythonCore = new PythonCoreManager(config, httpClient);
-        FreeProxyService freeProxyService = new FreeProxyService(config, httpClient);
-        BrowserLauncherService browserLauncher = new BrowserLauncherService(config, httpClient, freeProxyService);
+        ProxyShieldService proxyShield = new ProxyShieldService();
+        BrowserLauncherService browserLauncher = new BrowserLauncherService(config, httpClient);
+        browserLauncher.setProxyShieldService(proxyShield);
         CharacterVaultService characterVault = new CharacterVaultService();
         ScriptStudioService scriptStudio = new ScriptStudioService(config, httpClient, characterVault);
         SkillKnowledgeService skillKnowledge = new SkillKnowledgeService();
@@ -30,8 +31,8 @@ public final class MusePortalApp {
         BatchStudioService batchStudio = new BatchStudioService(config, httpClient, characterVault, scriptStudio);
         AccountProxyRuntimeService runtimeService = new AccountProxyRuntimeService(config, httpClient);
         MuseApiProxy apiProxy = new MuseApiProxy(
-                config, httpClient, pythonCore, freeProxyService, browserLauncher,
-                characterVault, scriptStudio, skillKnowledge, workspaceState, batchStudio, runtimeService);
+                config, httpClient, pythonCore, browserLauncher,
+                characterVault, scriptStudio, skillKnowledge, workspaceState, batchStudio, runtimeService, proxyShield);
         StaticAssetHandler staticHandler = new StaticAssetHandler();
 
         HttpServer server = HttpServer.create(new InetSocketAddress(config.getHost(), config.getPort()), 128);
@@ -48,7 +49,8 @@ public final class MusePortalApp {
                     || path.startsWith("/merged/")
                     || path.startsWith("/batch-uploads/")
                     || path.startsWith("/affiliate-media/")
-                    || path.startsWith("/comic-media/")) {
+                    || path.startsWith("/comic-media/")
+                    || path.startsWith("/google-media/")) {
                 apiProxy.handle(exchange);
             } else {
                 staticHandler.handle(exchange);
@@ -58,6 +60,8 @@ public final class MusePortalApp {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.println("[MusePortal] Dang tat may chu Java 17 va don dep...");
             server.stop(1);
+            browserLauncher.shutdown();
+            proxyShield.shutdown();
             pythonCore.stop();
         }, "shutdown-hook"));
 

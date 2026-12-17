@@ -5,6 +5,7 @@ import base64
 import concurrent.futures
 import hashlib
 import hmac
+import http.client
 import json
 import logging
 import os
@@ -27,11 +28,36 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 logger = logging.getLogger(__name__)
 
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+try:
+    from services import proxy_shield_bridge as _shield
+except ImportError:
+    import proxy_shield_bridge as _shield  # type: ignore[no-redef]
+
+USER_AGENT = _shield.CHROME_USER_AGENT
 MAX_NOISE_CHUNK = 65489
+
+
+def _install_http_interim_1xx_fix() -> None:
+    """RFC 8297: skip 103 Early Hints / 102 Processing interim responses in Python http.client."""
+    orig_begin = http.client.HTTPResponse.begin
+    if getattr(orig_begin, "_muse_1xx_patched", False):
+        return
+
+    def _begin_skip_interim(self: http.client.HTTPResponse) -> None:
+        for _ in range(10):
+            orig_begin(self)
+            status = getattr(self, "status", 0)
+            if 100 <= status < 200 and status != http.client.SWITCHING_PROTOCOLS:
+                self.headers = None
+                self.msg = None
+                continue
+            return
+
+    _begin_skip_interim._muse_1xx_patched = True  # type: ignore[attr-defined]
+    http.client.HTTPResponse.begin = _begin_skip_interim  # type: ignore[method-assign]
+
+
+_install_http_interim_1xx_fix()
 
 
 class MuseAuthError(RuntimeError):
@@ -40,6 +66,40 @@ class MuseAuthError(RuntimeError):
 
 class MuseWSSError(RuntimeError):
     """Raised on WebSocket, Noise, or RPC transport failure."""
+
+
+def format_exc_message(exc: BaseException) -> str:
+    """Return a non-empty diagnostic description for exceptions with blank str(exc)."""
+    msg = str(exc).strip()
+    return msg if msg else type(exc).__name__
+
+
+def mask_proxy_url(proxy_url: str) -> str:
+    """Redact credentials while keeping scheme, host, and port readable."""
+    p = (proxy_url or "").strip()
+    if not p:
+        return ""
+    try:
+        parsed = urllib.parse.urlparse(p)
+        host = parsed.hostname or ""
+        port = parsed.port
+        scheme = parsed.scheme or "http"
+        hp = f"{host}:{port}" if port else host
+        if parsed.username is not None:
+            return f"{scheme}://***:***@{hp}"
+        return f"{scheme}://{hp}" if hp else p
+    except Exception:
+        return p
+
+
+def _create_target_ssl_context() -> ssl.SSLContext:
+    """Prefer OS trust store when available so Windows CAs validate without disabling TLS."""
+    try:
+        import truststore
+
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return ssl.create_default_context()
 
 
 # --- Minimal Protobuf Helpers ---
@@ -221,7 +281,7 @@ def cookies_to_header(cookies: dict[str, str]) -> str:
 
 
 def requests_proxies(proxy_url: str) -> dict[str, str] | None:
-    p = (proxy_url or "").strip()
+    p = _shield.normalize_remote_dns_proxy_url(proxy_url)
     if not p:
         return None
     return {"http": p, "https": p}
@@ -234,7 +294,18 @@ def _is_https_proxy(proxy_url: str) -> bool:
 class _LenientHttpsProxyAdapter(requests.adapters.HTTPAdapter):
     """Disable TLS cert/hostname check on the HTTPS proxy hop while keeping target TLS verified."""
 
+    def __init__(self, *args: Any, use_system_truststore: bool = False, **kwargs: Any) -> None:
+        self._use_system_truststore = use_system_truststore
+        super().__init__(*args, **kwargs)
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> Any:
+        if self._use_system_truststore and "ssl_context" not in kwargs:
+            kwargs["ssl_context"] = _create_target_ssl_context()
+        return super().init_poolmanager(*args, **kwargs)
+
     def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+        if self._use_system_truststore and "ssl_context" not in proxy_kwargs:
+            proxy_kwargs["ssl_context"] = _create_target_ssl_context()
         if proxy and proxy.lower().startswith("https://") and "proxy_ssl_context" not in proxy_kwargs:
             ctx = ssl.create_default_context()
             ctx.check_hostname = False
@@ -244,30 +315,45 @@ class _LenientHttpsProxyAdapter(requests.adapters.HTTPAdapter):
         return super().proxy_manager_for(proxy, **proxy_kwargs)
 
 
-def _http_get(url: str, *, proxy_url: str = "", **kwargs: Any) -> requests.Response:
-    if not _is_https_proxy(proxy_url):
-        return requests.get(url, **kwargs)
-    sess = requests.Session()
+def _request_with_truststore_fallback(method: str, url: str, *, proxy_url: str = "", **kwargs: Any) -> requests.Response:
+    if _is_https_proxy(proxy_url):
+        sess = requests.Session()
+        try:
+            adapter = _LenientHttpsProxyAdapter()
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            try:
+                return sess.get(url, **kwargs) if method == "GET" else sess.post(url, **kwargs)
+            except requests.exceptions.SSLError:
+                sess_ts = requests.Session()
+                try:
+                    ts_adapter = _LenientHttpsProxyAdapter(use_system_truststore=True)
+                    sess_ts.mount("https://", ts_adapter)
+                    sess_ts.mount("http://", ts_adapter)
+                    return sess_ts.get(url, **kwargs) if method == "GET" else sess_ts.post(url, **kwargs)
+                finally:
+                    sess_ts.close()
+        finally:
+            sess.close()
     try:
-        adapter = _LenientHttpsProxyAdapter()
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        return sess.get(url, **kwargs)
-    finally:
-        sess.close()
+        return requests.get(url, **kwargs) if method == "GET" else requests.post(url, **kwargs)
+    except requests.exceptions.SSLError:
+        sess = requests.Session()
+        try:
+            adapter = _LenientHttpsProxyAdapter(use_system_truststore=True)
+            sess.mount("https://", adapter)
+            sess.mount("http://", adapter)
+            return sess.get(url, **kwargs) if method == "GET" else sess.post(url, **kwargs)
+        finally:
+            sess.close()
+
+
+def _http_get(url: str, *, proxy_url: str = "", **kwargs: Any) -> requests.Response:
+    return _request_with_truststore_fallback("GET", url, proxy_url=proxy_url, **kwargs)
 
 
 def _http_post(url: str, *, proxy_url: str = "", **kwargs: Any) -> requests.Response:
-    if not _is_https_proxy(proxy_url):
-        return requests.post(url, **kwargs)
-    sess = requests.Session()
-    try:
-        adapter = _LenientHttpsProxyAdapter()
-        sess.mount("https://", adapter)
-        sess.mount("http://", adapter)
-        return sess.post(url, **kwargs)
-    finally:
-        sess.close()
+    return _request_with_truststore_fallback("POST", url, proxy_url=proxy_url, **kwargs)
 
 
 def _open_https_proxy_wss_socket(
@@ -316,7 +402,7 @@ def _open_https_proxy_wss_socket(
         if " 200 " not in status_line:
             raise MuseWSSError(f"HTTPS proxy CONNECT failed: {status_line.strip()}")
 
-        target_ctx = ssl.create_default_context()
+        target_ctx = _create_target_ssl_context()
         return target_ctx.wrap_socket(proxy_sock, server_hostname=target_host)
     except Exception:
         try:
@@ -329,24 +415,25 @@ def _open_https_proxy_wss_socket(
         raise
 
 
-def websocket_proxy_kwargs(proxy_url: str) -> dict[str, Any]:
-    p = (proxy_url or "").strip()
+def websocket_proxy_kwargs(proxy_url: str, *, timeout: float = 25.0) -> dict[str, Any]:
+    p = _shield.normalize_remote_dns_proxy_url(proxy_url)
     if not p:
         return {}
     parsed = urllib.parse.urlparse(p)
     scheme = (parsed.scheme or "http").lower()
-    if scheme in ("socks5", "socks5h"):
-        ptype = "socks5"
-    elif scheme in ("socks4", "socks4a"):
-        ptype = "socks4"
+    if scheme in ("socks5h", "socks5"):
+        ptype = "socks5h"
+    elif scheme in ("socks4a", "socks4"):
+        ptype = "socks4a"
     else:
         ptype = "http"
     kw: dict[str, Any] = {
         "proxy_type": ptype,
         "http_proxy_host": parsed.hostname,
         "http_proxy_port": parsed.port or (1080 if "socks" in ptype else 8080),
+        "http_proxy_timeout": max(15.0, min(float(timeout), 45.0)),
     }
-    if parsed.username:
+    if parsed.username is not None:
         kw["http_proxy_auth"] = (
             urllib.parse.unquote(parsed.username),
             urllib.parse.unquote(parsed.password or ""),
@@ -362,17 +449,19 @@ def wake_vm_http(
     timeout: float = 15.0,
 ) -> dict[str, Any]:
     """Wake sleeping muse.ai VM with required same-origin headers."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Accept": "*/*",
-        "Content-Type": "application/json",
-        "Origin": "https://muse.ai",
-        "Referer": "https://muse.ai/thread/new",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-    }
+    headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Cookie": cookies_to_header(cookies),
+            "Accept": "*/*",
+            "Content-Type": "application/json",
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/thread/new",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        },
+    )
     proxies = requests_proxies(proxy_url)
     r = _http_post(
         "https://muse.ai/api/hatch/vm/wake",
@@ -528,16 +617,18 @@ def one_tap_relogin_http(
         session.cookies.set(k, v, domain="muse.ai", path="/")
 
     merged = dict(cookies)
-    base_headers = {
-        "User-Agent": USER_AGENT,
-        "Origin": "https://muse.ai",
-        "Referer": "https://muse.ai/",
-        "Content-Type": "application/json",
-        "Accept": "*/*",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-    }
+    base_headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/",
+            "Content-Type": "application/json",
+            "Accept": "*/*",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        },
+    )
 
     # Step 1: restart native auth flow
     r1 = session.post(
@@ -631,7 +722,7 @@ def one_tap_relogin_http(
             next_url = loc if loc.startswith("http") else f"https://muse.ai{loc}"
             r_red = session.get(
                 next_url,
-                headers={"User-Agent": USER_AGENT},
+                headers=_shield.build_shielded_headers(proxy_url),
                 timeout=timeout,
                 allow_redirects=False,
             )
@@ -651,17 +742,19 @@ def check_auth_session_http(
     timeout: float = 20.0,
 ) -> tuple[dict[str, Any], dict[str, str], bool]:
     """Proactively validate & slide-renew hatch_sess/hatch_gw via POST /api/auth/check."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Origin": "https://muse.ai",
-        "Referer": "https://muse.ai/",
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-    }
+    headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Cookie": cookies_to_header(cookies),
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        },
+    )
     r = _http_post(
         "https://muse.ai/api/auth/check",
         proxy_url=proxy_url,
@@ -697,11 +790,13 @@ def renew_session_http(
     out_cookies: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Call muse.ai/api/session and wake VM if sleeping."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json",
-    }
+    headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Cookie": cookies_to_header(cookies),
+            "Accept": "application/json",
+        },
+    )
     proxies = requests_proxies(proxy_url)
     r = _http_get("https://muse.ai/api/session", proxy_url=proxy_url, headers=headers, proxies=proxies, timeout=timeout)
     if r.status_code == 401:
@@ -787,7 +882,7 @@ def _discover_next_action_id(
             if not seed_html:
                 r_page = sess.get(
                     f"https://muse.ai{page_path}",
-                    headers={"Cookie": cookies_to_header(cookies), "User-Agent": USER_AGENT},
+                    headers=_shield.build_shielded_headers(proxy_url, {"Cookie": cookies_to_header(cookies)}),
                     proxies=proxies,
                     timeout=timeout,
                     allow_redirects=False,
@@ -817,7 +912,7 @@ def _discover_next_action_id(
                     try:
                         rc = sess.get(
                             f"https://muse.ai{chunk_url}",
-                            headers={"User-Agent": USER_AGENT},
+                            headers=_shield.build_shielded_headers(proxy_url),
                             proxies=proxies,
                             timeout=chunk_timeout,
                         )
@@ -869,11 +964,13 @@ def _discover_next_action_id(
 
 def fetch_live_session_http(cookies: dict[str, str], proxy_url: str = "", timeout: float = 20.0) -> dict[str, Any]:
     """Fetch live muse.ai session inventory via GET /api/session?vm_state=live."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Accept": "application/json",
-    }
+    headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Cookie": cookies_to_header(cookies),
+            "Accept": "application/json",
+        },
+    )
     r = _http_get(
         "https://muse.ai/api/session?vm_state=live",
         proxy_url=proxy_url,
@@ -900,17 +997,19 @@ def replace_vm_http(
     timeout: float = 60.0,
 ) -> dict[str, Any]:
     """Trigger muse.ai VM replacement (Reset Muse) via POST /api/hatch/replace-vm."""
-    headers = {
-        "Cookie": cookies_to_header(cookies),
-        "User-Agent": USER_AGENT,
-        "Accept": "*/*",
-        "Content-Type": "application/json",
-        "Origin": "https://muse.ai",
-        "Referer": "https://muse.ai/settings",
-        "sec-fetch-site": "same-origin",
-        "sec-fetch-mode": "cors",
-        "sec-fetch-dest": "empty",
-    }
+    headers = _shield.build_shielded_headers(
+        proxy_url,
+        {
+            "Cookie": cookies_to_header(cookies),
+            "Accept": "*/*",
+            "Content-Type": "application/json",
+            "Origin": "https://muse.ai",
+            "Referer": "https://muse.ai/settings",
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-dest": "empty",
+        },
+    )
     r = _http_post(
         "https://muse.ai/api/hatch/replace-vm",
         proxy_url=proxy_url,
@@ -960,7 +1059,7 @@ def sync_vm_selection_best_effort(
         r_set = _http_get(
             "https://muse.ai/settings",
             proxy_url=proxy_url,
-            headers={"Cookie": cookie_hdr, "User-Agent": USER_AGENT},
+            headers=_shield.build_shielded_headers(proxy_url, {"Cookie": cookie_hdr}),
             proxies=proxies,
             timeout=timeout,
         )
@@ -981,18 +1080,20 @@ def sync_vm_selection_best_effort(
             return _http_post(
                 "https://muse.ai/settings",
                 proxy_url=proxy_url,
-                headers={
-                    "Cookie": cookie_hdr,
-                    "User-Agent": USER_AGENT,
-                    "Origin": "https://muse.ai",
-                    "Referer": "https://muse.ai/settings",
-                    "next-action": aid,
-                    "Accept": "text/x-component",
-                    "Content-Type": "text/plain;charset=UTF-8",
-                    "sec-fetch-site": "same-origin",
-                    "sec-fetch-mode": "cors",
-                    "sec-fetch-dest": "empty",
-                },
+                headers=_shield.build_shielded_headers(
+                    proxy_url,
+                    {
+                        "Cookie": cookie_hdr,
+                        "Origin": "https://muse.ai",
+                        "Referer": "https://muse.ai/settings",
+                        "next-action": aid,
+                        "Accept": "text/x-component",
+                        "Content-Type": "text/plain;charset=UTF-8",
+                        "sec-fetch-site": "same-origin",
+                        "sec-fetch-mode": "cors",
+                        "sec-fetch-dest": "empty",
+                    },
+                ),
                 data=json.dumps(payload),
                 proxies=proxies,
                 timeout=timeout,
@@ -1023,18 +1124,20 @@ def fetch_quota_http(cookies: dict[str, str], proxy_url: str = "", timeout: floa
     proxies = requests_proxies(proxy_url)
 
     def _post_quota(aid: str) -> requests.Response:
-        headers = {
-            "Cookie": cookies_to_header(cookies),
-            "User-Agent": USER_AGENT,
-            "Origin": "https://muse.ai",
-            "Referer": "https://muse.ai/thread/new",
-            "next-action": aid,
-            "Accept": "text/x-component",
-            "Content-Type": "text/plain;charset=UTF-8",
-            "sec-fetch-site": "same-origin",
-            "sec-fetch-mode": "cors",
-            "sec-fetch-dest": "empty",
-        }
+        headers = _shield.build_shielded_headers(
+            proxy_url,
+            {
+                "Cookie": cookies_to_header(cookies),
+                "Origin": "https://muse.ai",
+                "Referer": "https://muse.ai/thread/new",
+                "next-action": aid,
+                "Accept": "text/x-component",
+                "Content-Type": "text/plain;charset=UTF-8",
+                "sec-fetch-site": "same-origin",
+                "sec-fetch-mode": "cors",
+                "sec-fetch-dest": "empty",
+            },
+        )
         return _http_post(
             "https://muse.ai/thread/new",
             proxy_url=proxy_url,
@@ -1122,6 +1225,7 @@ class MuseWSSClient:
         self._next_chunk_id = 1
         self._streams: dict[int, queue.Queue[dict[str, Any] | None]] = {}
         self._reader_thread: threading.Thread | None = None
+        self._last_read_error: str = ""
 
     @property
     def is_connected(self) -> bool:
@@ -1132,7 +1236,13 @@ class MuseWSSClient:
         r = _http_get(
             "https://muse.ai/thread/new",
             proxy_url=self.proxy_url,
-            headers={"Cookie": cookie_hdr, "User-Agent": USER_AGENT},
+            headers=_shield.build_shielded_headers(
+                self.proxy_url,
+                {
+                    "Cookie": cookie_hdr,
+                    "Accept": "*/*",
+                },
+            ),
             proxies=requests_proxies(self.proxy_url),
             timeout=timeout,
             allow_redirects=False,
@@ -1200,7 +1310,15 @@ class MuseWSSClient:
 
     def _connect_once(self, timeout: float = 25.0) -> None:
         self.close()
-        init = self._bootstrap(timeout=timeout)
+        self._last_read_error = ""
+        proxy_tag = mask_proxy_url(self.proxy_url) or "direct"
+        try:
+            init = self._bootstrap(timeout=timeout)
+        except MuseAuthError:
+            raise
+        except Exception as exc:
+            raise MuseWSSError(f"Bootstrap failed via {proxy_tag}: {format_exc_message(exc)}") from exc
+
         self.vm_name = init.get("vmName") or ""
         auth_token = init.get("authToken")
         notary_token = init.get("noiseNotaryToken")
@@ -1217,6 +1335,7 @@ class MuseWSSClient:
             }
         )
         ws_url = f"wss://hatch.metaaivm.com/v1/noise?{qs}"
+        ws = None
         try:
             ws_kwargs: dict[str, Any] = {}
             if _is_https_proxy(self.proxy_url):
@@ -1227,40 +1346,89 @@ class MuseWSSClient:
                     timeout=timeout,
                 )
             else:
-                ws_kwargs.update(websocket_proxy_kwargs(self.proxy_url))
+                ws_kwargs.update(websocket_proxy_kwargs(self.proxy_url, timeout=timeout))
+                ws_kwargs["sslopt"] = {"context": _create_target_ssl_context()}
             ws = websocket.create_connection(
                 ws_url,
                 origin="https://muse.ai",
-                header=[f"User-Agent: {USER_AGENT}", f"Cookie: {cookies_to_header(self.cookies)}"],
+                header=_shield.build_wss_handshake_headers(cookies_to_header(self.cookies), self.proxy_url),
                 timeout=timeout,
                 **ws_kwargs,
             )
+            noise = NoiseXX()
+            ws.send(noise.write_message_1(pb_bytes(1, os.urandom(32))), opcode=websocket.ABNF.OPCODE_BINARY)
+            noise.read_message_2(ws.recv())
+            ws.send(noise.write_message_3(b""), opcode=websocket.ABNF.OPCODE_BINARY)
+        except MuseAuthError:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+            raise
         except websocket.WebSocketBadStatusException as exc:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
             headers = getattr(exc, "resp_headers", None) or {}
             res_status = headers.get("x-hatch-resolution-status") or headers.get("X-Hatch-Resolution-Status") or ""
             status_code = getattr(exc, "status_code", 0)
             if status_code == 401:
                 raise MuseAuthError("WSS handshake HTTP 401 (unauthorized)") from exc
             detail = f" ({res_status})" if res_status else ""
-            raise MuseWSSError(f"WSS handshake HTTP {status_code}{detail}") from exc
-        noise = NoiseXX()
-        ws.send(noise.write_message_1(pb_bytes(1, os.urandom(32))), opcode=websocket.ABNF.OPCODE_BINARY)
-        noise.read_message_2(ws.recv())
-        ws.send(noise.write_message_3(b""), opcode=websocket.ABNF.OPCODE_BINARY)
+            raise MuseWSSError(f"WSS handshake HTTP {status_code}{detail} via {proxy_tag}") from exc
+        except Exception as exc:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+            raise MuseWSSError(f"WSS connect/Noise failed via {proxy_tag}: {format_exc_message(exc)}") from exc
+
         self.send_cs, self.recv_cs = noise.split()
+        try:
+            if getattr(ws, "sock", None) is not None:
+                ws.sock.settimeout(min(float(timeout), 18.0))
+        except Exception:
+            pass
         self.ws = ws
+        self._last_tx_at = time.time()
         self._connected = True
         self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
         self._reader_thread.start()
 
+    def _maybe_send_keepalive_ping(self, idle_interval: float = 18.0) -> bool:
+        """Send a WebSocket PING frame during idle stream waits so proxies do not drop TCP."""
+        now = time.time()
+        if now - getattr(self, "_last_tx_at", 0.0) < idle_interval:
+            return True
+        if not self._write_lock.acquire(blocking=False):
+            return True
+        try:
+            ws = self.ws
+            if not self._connected or ws is None:
+                return False
+            ws.ping(b"kp")
+            self._last_tx_at = time.time()
+            return True
+        except Exception as exc:
+            if self._connected and not self._last_read_error:
+                self._last_read_error = format_exc_message(exc)
+            return False
+        finally:
+            self._write_lock.release()
+
     def close(self) -> None:
         self._connected = False
-        if self.ws is not None:
+        ws = self.ws
+        self.ws = None
+        if ws is not None:
             try:
-                self.ws.close()
+                ws.close()
             except Exception:
                 pass
-            self.ws = None
         with self._stream_lock:
             for q in self._streams.values():
                 q.put(None)
@@ -1273,8 +1441,12 @@ class MuseWSSClient:
                 try:
                     raw = self.ws.recv()
                 except websocket.WebSocketTimeoutException:
+                    if not self._maybe_send_keepalive_ping():
+                        break
                     continue
                 if not raw:
+                    if self._connected:
+                        self._last_read_error = "Remote or proxy closed WebSocket EOF"
                     break
                 pt = self.recv_cs.decrypt_with_ad(b"", raw)
                 nt = pb_decode_fields(pt)
@@ -1323,8 +1495,9 @@ class MuseWSSClient:
                         q = self._streams.get(sid)
                     if q is not None:
                         q.put(event)
-        except Exception:
-            pass
+        except Exception as exc:
+            if self._connected and not self._last_read_error:
+                self._last_read_error = format_exc_message(exc)
         finally:
             self._connected = False
             with self._stream_lock:
@@ -1332,7 +1505,8 @@ class MuseWSSClient:
                     q.put(None)
 
     def _open_stream(self, verb: str, path: str, body_bytes: bytes = b"",
-                     content_type: str | None = None, service: int = 0) -> tuple[int, queue.Queue]:
+                     content_type: str | None = None, service: int = 0,
+                     send_timeout: float | None = None) -> tuple[int, queue.Queue]:
         if not self.is_connected:
             raise MuseWSSError("WSS client is not connected")
         with self._stream_lock:
@@ -1346,7 +1520,7 @@ class MuseWSSClient:
         hdrs = [
             pb_str(1, "x-request-id") + pb_str(2, str(uuid.uuid4())),
             pb_str(1, "x-app-id") + pb_str(2, "hatch-web"),
-            pb_str(1, "Accept-Language") + pb_str(2, "en-US"),
+            pb_str(1, "Accept-Language") + pb_str(2, _shield.get_rpc_locale(self.proxy_url)),
         ]
         if content_type:
             hdrs.insert(0, pb_str(1, "Content-Type") + pb_str(2, content_type))
@@ -1360,12 +1534,51 @@ class MuseWSSClient:
         svc_req = pb_int(1, service) + pb_bytes(2, svc_frame)
 
         total_chunks = max(1, (len(svc_req) + MAX_NOISE_CHUNK - 1) // MAX_NOISE_CHUNK)
-        with self._write_lock:
-            for idx in range(total_chunks):
-                part = svc_req[idx * MAX_NOISE_CHUNK : (idx + 1) * MAX_NOISE_CHUNK]
-                nt_frame = pb_int(1, cid) + pb_int(2, idx) + pb_int(3, total_chunks) + pb_bytes(4, part)
-                enc = self.send_cs.encrypt_with_ad(b"", nt_frame)
-                self.ws.send(enc, opcode=websocket.ABNF.OPCODE_BINARY)
+        send_deadline = (time.time() + float(send_timeout)) if (send_timeout and send_timeout > 0) else None
+        try:
+            with self._write_lock:
+                for idx in range(total_chunks):
+                    if send_deadline is not None and time.time() >= send_deadline:
+                        raise TimeoutError(
+                            f"WSS send timed out after {int(send_timeout or 0)}s on {verb} {path} "
+                            f"({idx}/{total_chunks} chunks, {len(body_bytes)}B)"
+                        )
+                    ws = self.ws
+                    if not self._connected or ws is None:
+                        detail = self._last_read_error or "connection closed while sending"
+                        raise MuseWSSError(f"WSS disconnected during {verb} {path}: {detail}")
+                    part = svc_req[idx * MAX_NOISE_CHUNK : (idx + 1) * MAX_NOISE_CHUNK]
+                    nt_frame = pb_int(1, cid) + pb_int(2, idx) + pb_int(3, total_chunks) + pb_bytes(4, part)
+                    enc = self.send_cs.encrypt_with_ad(b"", nt_frame)
+                    if send_deadline is not None and getattr(ws, "sock", None) is not None:
+                        rem_send = max(5.0, send_deadline - time.time())
+                        try:
+                            cur_to = ws.sock.gettimeout()
+                            if cur_to is None or cur_to > rem_send:
+                                ws.sock.settimeout(rem_send)
+                        except Exception:
+                            pass
+                    ws.send(enc, opcode=websocket.ABNF.OPCODE_BINARY)
+                    self._last_tx_at = time.time()
+        except TimeoutError as exc:
+            if not self._last_read_error:
+                self._last_read_error = format_exc_message(exc)
+            self._close_stream(sid)
+            self.close()
+            raise
+        except MuseWSSError:
+            self._close_stream(sid)
+            self.close()
+            raise
+        except Exception as exc:
+            err_txt = self._last_read_error or format_exc_message(exc)
+            if not self._last_read_error:
+                self._last_read_error = err_txt
+            self._close_stream(sid)
+            self.close()
+            raise MuseWSSError(
+                f"WSS send failed on {verb} {path} ({len(body_bytes)}B): {err_txt}"
+            ) from exc
         return sid, q
 
     def _close_stream(self, sid: int) -> None:
@@ -1373,21 +1586,27 @@ class MuseWSSClient:
             self._streams.pop(sid, None)
 
     def request(self, verb: str, path: str, body_dict: dict[str, Any] | None = None,
-                service: int = 0, timeout: float = 30.0) -> tuple[int, bytes]:
+                service: int = 0, timeout: float = 60.0) -> tuple[int, bytes]:
         body_bytes = json.dumps(body_dict).encode("utf-8") if body_dict is not None else b""
         ct = "application/json" if body_dict is not None else None
-        sid, q = self._open_stream(verb, path, body_bytes, ct, service)
+        deadline = time.time() + timeout
+        sid, q = self._open_stream(verb, path, body_bytes, ct, service, send_timeout=timeout)
         buf = bytearray()
         status = 200
-        deadline = time.time() + timeout
         try:
             while True:
                 rem = deadline - time.time()
                 if rem <= 0:
-                    raise TimeoutError(f"RPC {verb} {path} timed out")
-                ev = q.get(timeout=rem)
+                    raise TimeoutError(f"RPC {verb} {path} timed out after {timeout:.0f}s (payload={len(body_bytes)}B)")
+                try:
+                    ev = q.get(timeout=rem)
+                except queue.Empty as exc:
+                    raise TimeoutError(
+                        f"RPC {verb} {path} timed out after {timeout:.0f}s (payload={len(body_bytes)}B)"
+                    ) from exc
                 if ev is None:
-                    raise MuseWSSError(f"WSS disconnected during {verb} {path}")
+                    detail = f": {self._last_read_error}" if self._last_read_error else ""
+                    raise MuseWSSError(f"WSS disconnected during {verb} {path}{detail}")
                 if ev["kind"] == "response":
                     status = ev["status"]
                     buf.extend(ev["body"])
@@ -1404,12 +1623,13 @@ class MuseWSSClient:
             self._close_stream(sid)
 
     def stream_rpc(self, verb: str, path: str, body_dict: dict[str, Any] | None = None,
-                   service: int = 0, timeout: float = 180.0,
+                   service: int = 0, timeout: float = 210.0,
                    idle_timeout: float | None = None) -> Iterator[tuple[int | None, bytes]]:
         body_bytes = json.dumps(body_dict).encode("utf-8") if body_dict is not None else b""
         ct = "application/json" if body_dict is not None else None
-        sid, q = self._open_stream(verb, path, body_bytes, ct, service)
         deadline = time.time() + timeout
+        sid, q = self._open_stream(verb, path, body_bytes, ct, service, send_timeout=timeout)
+        saw_event = False
         try:
             while True:
                 rem = deadline - time.time()
@@ -1423,7 +1643,11 @@ class MuseWSSClient:
                         raise TimeoutError(f"Stream {verb} {path} timed out after {int(timeout)}s")
                     raise TimeoutError(f"Stream {verb} {path} idle for {int(idle_timeout)}s with no events")
                 if ev is None:
+                    if self._last_read_error or not saw_event:
+                        detail = self._last_read_error or "connection closed before completion"
+                        raise MuseWSSError(f"WSS disconnected during stream {verb} {path}: {detail}")
                     break
+                saw_event = True
                 if ev["kind"] == "response":
                     yield ev["status"], ev["body"]
                     if ev["end_body"]:
