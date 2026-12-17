@@ -567,6 +567,7 @@ class Database:
                     proxy_url TEXT NOT NULL UNIQUE,
                     scheme TEXT NOT NULL DEFAULT 'http',
                     status TEXT NOT NULL DEFAULT 'unknown',
+                    enabled INTEGER NOT NULL DEFAULT 1,
                     ip TEXT DEFAULT '',
                     country TEXT DEFAULT '',
                     city TEXT DEFAULT '',
@@ -652,6 +653,10 @@ class Database:
                 );
                 """
             )
+            # Ensure proxy enabled column exists on pre-existing DBs
+            prx_cols = {r["name"] for r in conn.execute("PRAGMA table_info(proxies)").fetchall()}
+            if "enabled" not in prx_cols:
+                conn.execute("ALTER TABLE proxies ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
             # Ensure proxy_id, supported_models_json, and reset columns exist on pre-existing DBs
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
             if "proxy_id" not in cols:
@@ -809,10 +814,12 @@ class Database:
 
     def update_proxy(self, proxy_id: str, **fields: Any) -> dict[str, Any] | None:
         allowed = {
-            "proxy_url", "scheme", "status", "ip", "country",
+            "proxy_url", "scheme", "status", "enabled", "ip", "country",
             "city", "org", "latency_ms", "last_checked_at", "last_error",
         }
         updates = {k: v for k, v in fields.items() if k in allowed}
+        if "enabled" in updates:
+            updates["enabled"] = 1 if bool(updates["enabled"]) else 0
         if not updates:
             return self.get_proxy(proxy_id)
 
@@ -838,6 +845,35 @@ class Database:
 
         return self._run(_op)
 
+    def set_proxy_enabled(self, proxy_id: str, enabled: bool) -> tuple[dict[str, Any] | None, list[str]]:
+        flag = 1 if enabled else 0
+
+        def _op(conn: sqlite3.Connection) -> tuple[dict[str, Any] | None, list[str]]:
+            exists = conn.execute("SELECT 1 FROM proxies WHERE id = ?", (proxy_id,)).fetchone()
+            if not exists:
+                return None, []
+            affected: list[str] = []
+            if not enabled:
+                affected = [
+                    r["id"] for r in conn.execute("SELECT id FROM accounts WHERE proxy_id = ?", (proxy_id,)).fetchall()
+                ]
+                conn.execute("UPDATE accounts SET proxy_id = NULL WHERE proxy_id = ?", (proxy_id,))
+            conn.execute("UPDATE proxies SET enabled = ? WHERE id = ?", (flag, proxy_id))
+            conn.commit()
+            row = conn.execute(
+                """
+                SELECT p.*, COUNT(a.id) as account_count
+                FROM proxies p
+                LEFT JOIN accounts a ON a.proxy_id = p.id
+                WHERE p.id = ?
+                GROUP BY p.id
+                """,
+                (proxy_id,),
+            ).fetchone()
+            return (dict(row) if row else None), affected
+
+        return self._run(_op)
+
     def delete_proxy(self, proxy_id: str) -> tuple[bool, list[str]]:
         def _op(conn: sqlite3.Connection) -> tuple[bool, list[str]]:
             affected = [
@@ -857,7 +893,7 @@ class Database:
                 """
                 SELECT a.*, p.proxy_url as joined_proxy_url, p.ip as proxy_ip, p.status as proxy_status
                 FROM accounts a
-                LEFT JOIN proxies p ON a.proxy_id = p.id
+                LEFT JOIN proxies p ON a.proxy_id = p.id AND COALESCE(p.enabled, 1) = 1
                 ORDER BY a.created_at DESC
                 """
             ).fetchall()
@@ -876,7 +912,7 @@ class Database:
                 """
                 SELECT a.*, p.proxy_url as joined_proxy_url, p.ip as proxy_ip, p.status as proxy_status
                 FROM accounts a
-                LEFT JOIN proxies p ON a.proxy_id = p.id
+                LEFT JOIN proxies p ON a.proxy_id = p.id AND COALESCE(p.enabled, 1) = 1
                 WHERE a.id = ?
                 """,
                 (account_id,),

@@ -286,6 +286,17 @@ public final class AccountProxyRuntimeService {
                 if (missingLines.length() > 0) {
                     postPythonJson("/admin/proxies/import", Map.of("proxies_text", missingLines.toString().trim()));
                     remoteProxies = toMapList(fetchPythonJson("/admin/proxies/export").get("proxies"));
+                    for (Map<String, Object> lp : localProxies) {
+                        if (Boolean.FALSE.equals(lp.get("enabled"))) {
+                            String lu = LocalJson.getString(lp, "proxy_url", "").trim();
+                            for (Map<String, Object> rp : remoteProxies) {
+                                if (lu.equals(LocalJson.getString(rp, "proxy_url", "").trim())) {
+                                    String rpid = LocalJson.getString(rp, "id", "").trim();
+                                    if (!rpid.isEmpty()) patchPythonJson("/admin/proxies/" + rpid, Map.of("enabled", false));
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Map<String, String> urlToRemoteProxyId = new LinkedHashMap<>();
@@ -510,6 +521,35 @@ public final class AccountProxyRuntimeService {
         broadcast("accounts_changed", Map.of("action", "delete", "accountId", accountId));
     }
 
+    public void recordProxyEnabled(String proxyId, boolean enabled) {
+        List<Map<String, Object>> prxs = loadLocalList(proxiesFile, "proxies");
+        boolean pTouched = false;
+        for (Map<String, Object> p : prxs) {
+            if (proxyId.equals(LocalJson.getString(p, "id", ""))) {
+                p.put("enabled", enabled);
+                pTouched = true;
+            }
+        }
+        if (pTouched) saveLocalList(proxiesFile, "proxies", prxs);
+
+        boolean aTouched = false;
+        if (!enabled) {
+            List<Map<String, Object>> accs = loadLocalList(accountsFile, "accounts");
+            for (Map<String, Object> a : accs) {
+                if (proxyId.equals(LocalJson.getString(a, "proxy_id", ""))) {
+                    a.put("proxy_id", null);
+                    a.put("proxy_url", "");
+                    a.put("proxy_masked", "");
+                    aTouched = true;
+                }
+            }
+            if (aTouched) saveLocalList(accountsFile, "accounts", accs);
+        }
+        lastProxiesFingerprint = buildProxiesFingerprint(loadLocalList(proxiesFile, "proxies"));
+        broadcast("proxies_changed", Map.of("action", enabled ? "enable" : "disable", "proxyId", proxyId));
+        if (aTouched) broadcast("accounts_changed", Map.of("action", "proxy_detached"));
+    }
+
     public void recordProxyDeleted(String proxyId) {
         deleteLocalById(proxiesFile, "proxies", proxyId);
         List<Map<String, Object>> accs = loadLocalList(accountsFile, "accounts");
@@ -703,6 +743,7 @@ public final class AccountProxyRuntimeService {
             sb.append(LocalJson.getString(p, "id", "")).append('|')
                     .append(LocalJson.getString(p, "scheme", "")).append('|')
                     .append(LocalJson.getString(p, "status", "")).append('|')
+                    .append(p.get("enabled")).append('|')
                     .append(p.get("latency_ms")).append('|')
                     .append(p.get("account_count")).append('|')
                     .append(LocalJson.getString(p, "country", "")).append(';');

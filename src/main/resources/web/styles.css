@@ -4686,3 +4686,12 @@ input[type="checkbox"] {
     position: static;
   }
 }
+
+.proxy-row-disabled {
+  opacity: 0.56;
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.proxy-row-disabled code {
+  text-decoration: line-through;
+}

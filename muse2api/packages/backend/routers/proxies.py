@@ -19,12 +19,17 @@ class ProxyImportReq(BaseModel):
     proxies_text: str
 
 
+class ProxyPatchReq(BaseModel):
+    enabled: bool
+
+
 def _serialize_proxy(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": p["id"],
         "proxy_masked": mask_proxy(p["proxy_url"]),
         "scheme": p["scheme"],
         "status": p["status"],
+        "enabled": bool(p.get("enabled", 1)),
         "ip": p.get("ip") or "",
         "country": p.get("country") or "",
         "city": p.get("city") or "",
@@ -108,12 +113,28 @@ def _check_one_proxy(db, p: dict[str, Any]) -> dict[str, Any]:
 @router.post("/proxies/check-all")
 def check_all_proxies(request: Request):
     db = request.app.state.db
-    proxies = db.list_proxies()
+    proxies = [p for p in db.list_proxies() if bool(p.get("enabled", 1))]
     results = []
     if proxies:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(proxies))) as ex:
             results = list(ex.map(lambda p: _check_one_proxy(db, p), proxies))
     return {"results": results}
+
+
+@router.patch("/proxies/{proxy_id}")
+def patch_proxy(proxy_id: str, body: ProxyPatchReq, request: Request):
+    db = request.app.state.db
+    pool = request.app.state.wss_pool
+    updated, affected_accounts = db.set_proxy_enabled(proxy_id, body.enabled)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Proxy not found")
+    for aid in affected_accounts:
+        pool.close_account(aid)
+    return {
+        "ok": True,
+        "proxy": _serialize_proxy(updated),
+        "detached_accounts": len(affected_accounts),
+    }
 
 
 @router.post("/proxies/{proxy_id}/check")

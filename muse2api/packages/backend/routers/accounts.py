@@ -197,8 +197,12 @@ def create_account(body: AccountCreateReq, request: Request):
         raise HTTPException(status_code=400, detail=str(exc))
 
     proxy_id = (body.proxy_id or "").strip() or None
-    if proxy_id and not db.get_proxy(proxy_id):
-        raise HTTPException(status_code=400, detail="Selected proxy not found")
+    if proxy_id:
+        prx = db.get_proxy(proxy_id)
+        if not prx:
+            raise HTTPException(status_code=400, detail="Selected proxy not found")
+        if not bool(prx.get("enabled", 1)):
+            raise HTTPException(status_code=400, detail="Proxy đang tắt, không thể chọn.")
 
     supported_models: list[str] | None = None
     if body.supported_models is not None:
@@ -261,8 +265,12 @@ def patch_account(account_id: str, body: AccountPatchReq, request: Request):
             raise HTTPException(status_code=400, detail=str(exc))
     if "proxy_id" in body.model_fields_set:
         pid = (body.proxy_id or "").strip() or None
-        if pid and not db.get_proxy(pid):
-            raise HTTPException(status_code=400, detail="Selected proxy not found")
+        if pid:
+            prx = db.get_proxy(pid)
+            if not prx:
+                raise HTTPException(status_code=400, detail="Selected proxy not found")
+            if not bool(prx.get("enabled", 1)):
+                raise HTTPException(status_code=400, detail="Proxy đang tắt, không thể chọn.")
         updates["proxy_id"] = pid
         pool.close_account(account_id)
     if body.enabled is not None:

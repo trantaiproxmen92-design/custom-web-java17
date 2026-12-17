@@ -1034,11 +1034,11 @@
       }
       if ($("imgProxySelect")) {
         const curP = $("imgProxySelect").value;
-        const proxies = prxRes.proxies || [];
+        const proxies = (prxRes.proxies || []).filter((p) => p.enabled !== false);
         $("imgProxySelect").innerHTML =
           `<option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>` +
           proxies.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.proxy_masked || p.id)} (${escapeHtml(p.status || "?")}${p.latency_ms ? ` · ${p.latency_ms}ms` : ""})</option>`).join("");
-        $("imgProxySelect").value = curP;
+        $("imgProxySelect").value = proxies.some((p) => p.id === curP) ? curP : "";
       }
       updateImgAdvancedSummary();
     } catch {}
@@ -2752,7 +2752,7 @@
 
       const prxSel = $("vidProxySelect");
       const curPrx = prxSel.value;
-      const proxies = (prxData.proxies || []).filter((p) => p.status === "alive");
+      const proxies = (prxData.proxies || []).filter((p) => p.enabled !== false && p.status === "alive");
       prxSel.innerHTML = `<option value="">Tự động (rảnh + nhanh nhất)</option>` +
         proxies.map((p) => `<option value="${p.id}">${p.proxy_masked} (${p.latency_ms} ms${p.country ? " · " + p.country : ""})</option>`).join("");
       if (curPrx && proxies.some((p) => p.id === curPrx)) prxSel.value = curPrx;
@@ -2760,7 +2760,7 @@
       const gfPrxSel = $("gfFlowProxy");
       if (gfPrxSel) {
         const curGfPrx = gfPrxSel.value;
-        const allPrx = prxData.proxies || [];
+        const allPrx = (prxData.proxies || []).filter((p) => p.enabled !== false);
         gfPrxSel.innerHTML = `<option value="">Trực tiếp (không proxy)</option>` +
           allPrx.map((p) => `<option value="${p.id}">${p.proxy_masked} (${p.status === "alive" ? `${p.latency_ms || 0}ms` : (p.status || "?")})</option>`).join("");
         if (curGfPrx && allPrx.some((p) => p.id === curGfPrx)) gfPrxSel.value = curGfPrx;
@@ -4137,7 +4137,7 @@
       const prxSel = $("svProxySelect");
       if (prxSel) {
         const curPrx = prxSel.value;
-        const proxies = (prxData.proxies || []).filter((p) => p.status === "alive");
+        const proxies = (prxData.proxies || []).filter((p) => p.enabled !== false && p.status === "alive");
         prxSel.innerHTML = `<option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>` +
           proxies.map((p) => `<option value="${p.id}">${p.proxy_masked} (${p.latency_ms} ms${p.country ? " · " + p.country : ""})</option>`).join("");
         if (curPrx && proxies.some((p) => p.id === curPrx)) prxSel.value = curPrx;
@@ -5922,8 +5922,10 @@
   function refreshAllAccountDependents() {
     loadAccounts();
     loadProxies();
+    if (typeof loadImageSelectors === "function") loadImageSelectors();
     loadVideoSelectors();
     loadScriptVideoSelectors();
+    if (typeof loadProxyShield === "function") loadProxyShield(false);
     refreshSystemAndDashboard();
   }
 
@@ -6071,7 +6073,7 @@
 
     const proxyOptionsHtml = (selectedPid) => {
       const base = `<option value="__AUTO__">⚡ Tự động (tốt nhất)</option>`;
-      return base + cachedProxiesList.map((p) => {
+      return base + cachedProxiesList.filter((p) => p.enabled !== false).map((p) => {
         const shieldDot = p.shield_scanned ? (p.shield_passed ? "🟢" : "🔴") : (p.status === "alive" ? "🟡" : "⚫");
         const shortAddr = String(p.proxy_masked || p.id).replace(/^https?:\/\/(\*\*\*:\*\*\*@)?/i, "");
         return `<option value="${escAccHtml(p.id)}" ${selectedPid === p.id ? "selected" : ""}>${shieldDot} ${escAccHtml(shortAddr)} (${p.latency_ms || "--"}ms)</option>`;
@@ -6151,9 +6153,10 @@
       const accProxySel = $("accProxyId");
       if (accProxySel) {
         const prev = accProxySel.value;
+        const activePrx = cachedProxiesList.filter((p) => p.enabled !== false);
         accProxySel.innerHTML = `<option value="">Tự động (dùng Proxy xịn nhất)</option>` +
-          cachedProxiesList.map((p) => `<option value="${escAccHtml(p.id)}">${escAccHtml(p.proxy_masked)} (${p.latency_ms || "--"} ms · ${escAccHtml(p.status)})</option>`).join("");
-        if (prev) accProxySel.value = prev;
+          activePrx.map((p) => `<option value="${escAccHtml(p.id)}">${escAccHtml(p.proxy_masked)} (${p.latency_ms || "--"} ms · ${escAccHtml(p.status)})</option>`).join("");
+        accProxySel.value = activePrx.some((p) => p.id === prev) ? prev : "";
       }
 
       cachedAccountsList = data.accounts || (Array.isArray(data) ? data : []);
@@ -6619,11 +6622,14 @@
         $("proxiesTableBody").innerHTML = `<tr><td colspan="6" class="empty-cell">Chưa có proxy nào.</td></tr>`;
         return;
       }
-      $("proxiesTableBody").innerHTML = list.map((p) => `
-        <tr>
+      $("proxiesTableBody").innerHTML = list.map((p) => {
+        const isEnabled = p.enabled !== false;
+        return `
+        <tr class="${isEnabled ? "" : "proxy-row-disabled"}">
           <td>
             <code>${escAccHtml(p.proxy_masked || p.url || p.proxy_url || "")}</code>
             <span class="badge badge-ghost" style="font-size:10px;margin-left:4px;">${escAccHtml(String(p.scheme || "http").toUpperCase())}</span>
+            ${!isEnabled ? `<span class="badge badge-warn" style="font-size:10px;margin-left:4px;">⏸ Đã tắt</span>` : ""}
           </td>
           <td>
             <div>${escAccHtml(p.country || "")} ${escAccHtml(p.ip || "")}</div>
@@ -6632,20 +6638,43 @@
           <td>${renderProxyShieldCell(p)}</td>
           <td>${p.latency_ms != null ? p.latency_ms + " ms" : "--"}</td>
           <td>
-            <span class="badge ${p.status === "alive" ? "badge-ok" : "badge-err"}">${escAccHtml(p.status || "--")}</span>
+            <span class="badge ${!isEnabled ? "badge-ghost" : (p.status === "alive" ? "badge-ok" : "badge-err")}">${!isEnabled ? "đã tắt" : escAccHtml(p.status || "--")}</span>
             ${p.last_error ? `<div class="muted" style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escAccHtml(String(p.last_error))}">${escAccHtml(p.last_error)}</div>` : ""}
           </td>
           <td class="btn-group">
+            <button class="btn ${isEnabled ? "btn-secondary" : "btn-primary"} btn-sm" type="button" onclick="window.__toggleProxy('${escAccHtml(p.id)}', ${!isEnabled}, this)" title="${isEnabled ? "Tắt proxy để không thể chọn ở mọi chức năng" : "Bật lại proxy để sử dụng"}">${isEnabled ? "⏸ Tắt" : "▶ Bật"}</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="window.__checkProxy('${escAccHtml(p.id)}', this)">Kiểm tra</button>
             <button class="btn btn-ghost btn-sm" type="button" onclick="window.__scanProxyDeep('${escAccHtml(p.id)}', this)" title="Quét sâu GeoIP + RDAP + CF Edge + Gatekeeper">🛡️ Quét sâu</button>
-            <button class="btn btn-ghost btn-sm" type="button" onclick="window.__launchProxyBrowser('${escAccHtml(p.id)}', this)" title="Mở Chrome Muse với Proxy Shield 4 lớp">🌐 Browser</button>
+            <button class="btn btn-ghost btn-sm" type="button" ${!isEnabled ? "disabled title=\"Proxy đang tắt\"" : "title=\"Mở Chrome Muse với Proxy Shield 4 lớp\""} onclick="window.__launchProxyBrowser('${escAccHtml(p.id)}', this)">🌐 Browser</button>
             <button class="btn btn-danger btn-sm" type="button" onclick="window.__delProxy('${escAccHtml(p.id)}', this)">Xóa</button>
           </td>
-        </tr>`).join("");
+        </tr>`;
+      }).join("");
     } catch {
       // ignore
     }
   }
+
+  window.__toggleProxy = async (id, nextEnabled, btn) => {
+    const oldText = btn ? btn.textContent : "";
+    if (btn) { btn.disabled = true; btn.textContent = "⏳..."; }
+    try {
+      const res = await apiJson(`/api/admin/proxies/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !!nextEnabled })
+      });
+      const detached = Number(res.detached_accounts || 0);
+      if (nextEnabled) {
+        toast("Đã bật lại proxy — có thể chọn sử dụng bình thường.", "ok");
+      } else {
+        toast(`Đã tắt proxy (không thể chọn ở mọi chức năng)${detached > 0 ? ` · đã gỡ khỏi ${detached} tài khoản` : ""}.`, "info");
+      }
+      refreshAllAccountDependents();
+    } catch (err) {
+      toast("Lỗi đổi trạng thái proxy: " + err.message, "err");
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = oldText; }
+    }
+  };
 
   window.__checkProxy = async (id, btn) => {
     const oldText = btn ? btn.textContent : "";

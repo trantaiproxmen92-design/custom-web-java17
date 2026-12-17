@@ -470,6 +470,21 @@ public final class MuseApiProxy {
                 }
                 return;
             }
+            if (path.startsWith("/api/admin/proxies/") && "PATCH".equals(method)) {
+                String proxyId = path.substring("/api/admin/proxies/".length());
+                Map<String, Object> body = readJsonBody(exchange);
+                boolean enabled = !(body.get("enabled") instanceof Boolean b) || b;
+                runtimeService.recordProxyEnabled(proxyId, enabled);
+                try {
+                    HttpResponse<byte[]> resp = sendAdminJson("/admin/proxies/" + proxyId, "PATCH", Map.of("enabled", enabled));
+                    runtimeService.triggerSyncSoon(true);
+                    writeByteResponse(exchange, resp);
+                } catch (IOException ioEx) {
+                    if (!isOfflineException(ioEx)) throw ioEx;
+                    sendJson(exchange, 200, Map.of("ok", true, "offlineSaved", true, "enabled", enabled));
+                }
+                return;
+            }
             if (path.startsWith("/api/admin/proxies/") && "DELETE".equals(method)) {
                 String proxyId = path.substring("/api/admin/proxies/".length());
                 runtimeService.recordProxyDeleted(proxyId);
@@ -975,6 +990,7 @@ public final class MuseApiProxy {
                     String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();
                     if (pid.isEmpty()) continue;
                     proxyById.put(pid, p);
+                    if (!isProxyEnabled(p)) continue;
                     if ("alive".equals(LocalJson.getString(p, "status", ""))
                             && isSupportedProxyScheme(scheme)
                             && (excludeProxyIds == null || !excludeProxyIds.contains(pid))) {
@@ -1087,6 +1103,12 @@ public final class MuseApiProxy {
                     String curProxyId = LocalJson.getString(targetAcc, "proxy_id", "").trim();
                     Map<String, Object> pinned = !curProxyId.isEmpty() ? proxyById.get(curProxyId) : null;
 
+                    if (explicitProxy != null && !isProxyEnabled(explicitProxy)) {
+                        if (isVideo && (enforceGatekeeper || enforceKillSwitch)) {
+                            return buildShieldBlockedMap(accId, "Proxy đã chọn đang TẮT, không thể sử dụng");
+                        }
+                        explicitProxy = null;
+                    }
                     if (isVideo && explicitProxy != null) {
                         String expId = LocalJson.getString(explicitProxy, "id", "");
                         boolean expOk = verifyVideoProxyForShield(expId, explicitProxy, rawProxyUrls, excludeProxyIds,
@@ -1100,7 +1122,7 @@ public final class MuseApiProxy {
                         }
                     }
 
-                    boolean pinnedValid = pinned != null && (!isVideo || verifyVideoProxyForShield(
+                    boolean pinnedValid = pinned != null && isProxyEnabled(pinned) && (!isVideo || verifyVideoProxyForShield(
                             curProxyId, pinned, rawProxyUrls, excludeProxyIds, enforceGatekeeper, verifiedRecs, verifiedGates));
                     Map<String, Object> chosen = explicitProxy != null ? explicitProxy : (pinnedValid ? pinned : null);
                     if (chosen == null) {
@@ -1142,7 +1164,7 @@ public final class MuseApiProxy {
                     String aid = LocalJson.getString(acc, "id", "");
                     String curP = LocalJson.getString(acc, "proxy_id", "").trim();
                     Map<String, Object> keep = !curP.isEmpty() ? proxyById.get(curP) : null;
-                    boolean keepOk = keep != null && (!isVideo || verifyVideoProxyForShield(
+                    boolean keepOk = keep != null && isProxyEnabled(keep) && (!isVideo || verifyVideoProxyForShield(
                             curP, keep, rawProxyUrls, excludeProxyIds, enforceGatekeeper, verifiedRecs, verifiedGates));
                     if (keepOk) {
                         if (acc == targetAcc) targetProxy = keep;
@@ -1267,6 +1289,15 @@ public final class MuseApiProxy {
         return Map.of();
     }
 
+    static boolean isProxyEnabled(Map<String, Object> p) {
+        if (p == null) return false;
+        Object v = p.get("enabled");
+        if (v instanceof Boolean b) return b;
+        if (v instanceof Number n) return n.intValue() != 0;
+        if (v instanceof String s) return !"false".equalsIgnoreCase(s.trim()) && !"0".equals(s.trim());
+        return true;
+    }
+
     static Map<String, Object> findLowestLatencyAliveProxy(
             java.util.List<Map<String, Object>> proxies,
             boolean requireIdle,
@@ -1274,6 +1305,7 @@ public final class MuseApiProxy {
         Map<String, Object> best = null;
         int bestLat = Integer.MAX_VALUE;
         for (Map<String, Object> p : proxies) {
+            if (!isProxyEnabled(p)) continue;
             String pid = LocalJson.getString(p, "id", "");
             if (excludeProxyIds != null && excludeProxyIds.contains(pid)) continue;
             if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
@@ -3471,6 +3503,7 @@ public final class MuseApiProxy {
                 for (Object o : list) {
                     if (!(o instanceof Map<?, ?> m)) continue;
                     Map<String, Object> p = (Map<String, Object>) m;
+                    if (!isProxyEnabled(p)) continue;
                     if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
                     String pid = LocalJson.getString(p, "id", "");
                     String rawUrl = ProxyShieldService.normalizeProxyKey(rawById.getOrDefault(pid, ""));
@@ -3563,6 +3596,7 @@ public final class MuseApiProxy {
                 for (Object o : list) {
                     if (!(o instanceof Map<?, ?> raw)) continue;
                     Map<String, Object> p = (Map<String, Object>) raw;
+                    if (!isProxyEnabled(p)) continue;
                     String pid = LocalJson.getString(p, "id", "");
                     String status = LocalJson.getString(p, "status", "");
                     String scheme = LocalJson.getString(p, "scheme", "").toLowerCase();

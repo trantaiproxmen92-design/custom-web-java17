@@ -1049,7 +1049,10 @@
       cachedMuseVideoAccs = accs.filter((a) => !Array.isArray(a.supported_models) || !a.supported_models.length
         || a.supported_models.some((m) => String(m).toLowerCase() === "video"));
       refreshAnimAccountSelector();
-      const list = (prxData.proxies || []).slice().sort((a, b) => (a.latency_ms || 99999) - (b.latency_ms || 99999));
+      const list = (prxData.proxies || [])
+        .filter((p) => p.enabled !== false)
+        .slice()
+        .sort((a, b) => (a.latency_ms || 99999) - (b.latency_ms || 99999));
       const prxHtml = `<option value="">Tự động (rảnh + nhanh nhất)</option>` +
         list.map((p) => {
           const st = p.status === "alive" ? `✓ ${p.latency_ms || 0}ms` : (p.status || "chưa ktra");

@@ -30,7 +30,38 @@ public final class ProxyShieldProtectionTest {
         testProxyShieldPersistenceAndCache();
         testLocalProxyRelayKillSwitchAndFailover();
         testNativeProfileHardeningAndBootstrapScripts();
+        testDisabledProxyExcludedFromAutoSelection();
         System.out.println("ALL_PROXY_SHIELD_TESTS_PASSED");
+    }
+
+    private static void testDisabledProxyExcludedFromAutoSelection() {
+        Map<String, Object> fastDisabled = new LinkedHashMap<>();
+        fastDisabled.put("id", "prx_off");
+        fastDisabled.put("status", "alive");
+        fastDisabled.put("scheme", "http");
+        fastDisabled.put("latency_ms", 15);
+        fastDisabled.put("enabled", false);
+
+        Map<String, Object> slowerEnabled = new LinkedHashMap<>();
+        slowerEnabled.put("id", "prx_on");
+        slowerEnabled.put("status", "alive");
+        slowerEnabled.put("scheme", "http");
+        slowerEnabled.put("latency_ms", 140);
+        slowerEnabled.put("enabled", true);
+
+        if (MuseApiProxy.isProxyEnabled(fastDisabled) || !MuseApiProxy.isProxyEnabled(slowerEnabled)) {
+            throw new AssertionError("isProxyEnabled check failed");
+        }
+        Map<String, Object> picked = MuseApiProxy.findLowestLatencyAliveProxy(
+                List.of(fastDisabled, slowerEnabled), false, java.util.Set.of());
+        if (picked == null || !"prx_on".equals(picked.get("id"))) {
+            throw new AssertionError("Expected enabled proxy prx_on to be chosen over disabled fast proxy, got: " + picked);
+        }
+        Map<String, Object> none = MuseApiProxy.findLowestLatencyAliveProxy(
+                List.of(fastDisabled), false, java.util.Set.of());
+        if (none != null) {
+            throw new AssertionError("Disabled proxy must NEVER be selected: " + none);
+        }
     }
 
     private static ProxyGeoProfile makeGeo(

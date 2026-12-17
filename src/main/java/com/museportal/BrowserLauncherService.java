@@ -1058,6 +1058,7 @@ public final class BrowserLauncherService {
                         for (Object o : list) {
                             if (!(o instanceof Map<?, ?> raw)) continue;
                             Map<String, Object> p = (Map<String, Object>) raw;
+                            if (!MuseApiProxy.isProxyEnabled(p)) continue;
                             if (!"alive".equals(LocalJson.getString(p, "status", ""))) continue;
                             String scheme = LocalJson.getString(p, "scheme", "").toLowerCase(Locale.ROOT);
                             if (!"http".equals(scheme) && !"https".equals(scheme)
@@ -1087,6 +1088,9 @@ public final class BrowserLauncherService {
                             if (o instanceof Map<?, ?> raw) {
                                 Map<String, Object> p = (Map<String, Object>) raw;
                                 if (proxyId.equals(LocalJson.getString(p, "id", ""))) {
+                                    if (!MuseApiProxy.isProxyEnabled(p)) {
+                                        throw new IllegalStateException("Proxy đã chọn đang TẮT, không thể mở trình duyệt.");
+                                    }
                                     country = LocalJson.getString(p, "country", "");
                                     break;
                                 }
