@@ -236,64 +236,228 @@
           </div>
         </section>
 
-        <!-- TAB 3: TẠO ẢNH AI -->
+        <!-- TAB 3: TẠO ẢNH AI (STUDIO 2 CỘT + IMAGE-TO-IMAGE + SHIELD 6/6 + GALLERY LỊCH SỬ) -->
         <section class="tab-panel" id="tab-image">
-          <div class="stack-layout">
-            <div class="card">
-              <h3>Thông số tạo ảnh</h3>
-              <form id="imageForm" class="param-bar-image">
-                <div class="form-group">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-                    <label for="imgPrompt" style="margin:0;">Mô tả hình ảnh (Prompt)</label>
-                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                      <select id="imgStylePreset" style="width:auto;max-width:255px;padding:4px 8px;font-size:12px;">
-                        <option value="">Thể loại: Tự do (theo prompt)</option>
-                        <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
-                          <option value="Chinese 3D donghua xianxia animation art, semi-realistic stylized 3D rendering, smooth porcelain skin with subtle sheen, intricate fantasy ancient costumes, dramatic cinematic lighting, glowing magical energy, rich atmospheric colors, Unreal Engine 5 aesthetic, not 2D, not ink lines.">Cân bằng giữa 3D và chất Tiên hiệp</option>
-                          <option value="Chinese 3D xuanhuan animation style, stylized 3D character render, sharp facial features, glowing mystical runes and purple energy effects, ornate metallic armor and dark flowing robes, high-contrast dramatic rim lighting, moody twilight sky, cinematic 3D CGI quality.">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
-                          <option value="Chinese 3D xianxia fantasy art, high-end 3D CGI animation style, delicate ethereal features, flowing hair strands, intricate crystal and silk ancient attire, soft glowing highlights, misty mountain and cloudy night background, smooth 3D shading, cinematic depth of field.">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
-                          <option value="Chinese 3D donghua xianxia animation style, stylized 3D CGI character render, a young cultivator in ornate ancient robes looking at a floating translucent glowing blue holographic system interface in mid-air, futuristic digital runes and status bars mixed with ancient fantasy world, dramatic neon blue and gold rim lighting, smooth porcelain skin, intricate details, Unreal Engine 5 aesthetic, cinematic depth of field.">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
-                          <option value="Chinese 3D modern urban fantasy donghua style, stylized semi-realistic 3D character render, sleek modern outfit, subtle glowing cyan holographic AR interface floating near the eyes, sleek cyberpunk-lite neon reflections, moody night city skyline with bokeh lights in background, smooth skin texture with realistic specular highlights, Unreal Engine 5 render quality, cinematic lighting.">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
-                          <option value="Chinese 3D sci-fi post-apocalyptic donghua animation style, stylized 3D CGI render, character wearing futuristic tactical dark armor with glowing energy lines, surrounded by floating red and cyan holographic system warning screens and DNA data streams, ruined futuristic city under stormy dark clouds, dramatic high-contrast lighting, sharp details, Unreal Engine 5 quality.">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
-                        </optgroup>
-                      </select>
-                      <button class="btn btn-secondary btn-sm" id="btnImgSuggestPrompt" type="button">✨ AI gợi ý ý tưởng</button>
+          <div class="img-studio-grid">
+            <!-- CỘT TRÁI: COMPOSER TẠO ẢNH -->
+            <div class="card img-composer-card">
+              <div class="vid-composer-head">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">🎨 Tạo Ảnh AI</h3>
+                  <span class="badge badge-ok" id="imgShieldTopBadge" title="Bảo vệ Proxy Shield 6 lớp cho Tạo Ảnh Cookie">🛡️ 6/6 Shield</span>
+                </div>
+                <span class="muted" style="font-size:11.5px;">Ctrl+Enter gửi nhanh</span>
+              </div>
+
+              <div class="comic-alerts-box hidden" id="imgRoleWarningBanner" style="margin-bottom:10px;">
+                <div>⚠️ <strong>Chưa có TK Muse bật quyền <code>image</code>:</strong> hãy bật quyền Tạo Ảnh trong tab <strong>Tài khoản &amp; Proxy</strong>.</div>
+              </div>
+
+              <form id="imageForm" class="vid-composer-form">
+                <div class="vid-composer-body">
+                  <!-- KHỐI PROMPT + STYLE PRESET + CHIPS -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <label for="imgPrompt" style="margin:0;">Mô tả hình ảnh (Prompt)</label>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="muted mono" id="imgCharCount" style="font-size:11px;">0 ký tự</span>
+                        <button class="btn btn-secondary btn-sm" id="btnImgSuggestPrompt" type="button">✨ AI gợi ý</button>
+                      </div>
+                    </div>
+                    <textarea id="imgPrompt" rows="4" required placeholder="Mô tả chủ thể, bối cảnh, ánh sáng, góc máy... (Ctrl+Enter để tạo ngay)"></textarea>
+                    <div class="vid-quick-chips" id="imgQuickChips">
+                      <button type="button" class="vid-quick-chip" data-img-chip="ánh sáng điện ảnh 8K, chi tiết siêu thực, ống kính 35mm, chiều sâu trường ảnh">+ 8K Cinematic</button>
+                      <button type="button" class="vid-quick-chip" data-img-chip="tiên hiệp 3D donghua huyền ảo, linh khí lung linh, Unreal Engine 5">+ Tiên hiệp 3D</button>
+                      <button type="button" class="vid-quick-chip" data-img-chip="chân dung sắc nét, làn da tự nhiên, ánh sáng studio mềm mịn">+ Chân dung</button>
+                      <button type="button" class="vid-quick-chip" data-img-chip="bố cục sạch sẽ, không chữ, không watermark, không khung viền">+ Không chữ</button>
                     </div>
                   </div>
-                  <textarea id="imgPrompt" rows="2" required placeholder="Ví dụ: Một quán cà phê nhỏ ấm cúng ở Hà Nội vào buổi sáng mùa thu, ánh nắng vàng dịu, phong cách điện ảnh..."></textarea>
+
+                  <!-- CHỌN PHONG CÁCH / THỂ LOẠI -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-ctrl-label">Phong cách / Thể loại</div>
+                    <select id="imgStylePreset">
+                      <option value="">Tự do (theo đúng mô tả prompt)</option>
+                      <optgroup label="Điện ảnh · Chân dung · Minh họa">
+                        <option value="ultra-detailed cinematic photography, 35mm anamorphic lens, natural skin texture, volumetric golden lighting, shallow depth of field, film color grading">Điện ảnh chân thực (Cinematic 35mm)</option>
+                        <option value="high-end editorial studio portrait photography, soft key light, crisp catchlights, realistic hair and fabric texture, clean bokeh background">Chân dung Studio sắc nét</option>
+                        <option value="high-budget Japanese anime key visual art, crisp linework, vibrant luminous lighting, painterly sky and atmosphere, expressive characters">Anime điện ảnh (Key Visual)</option>
+                        <option value="photorealistic commercial product photography, luxury minimalist set, crisp studio rim light, subtle reflections, 8K sharpness">Chụp sản phẩm / Thương mại</option>
+                      </optgroup>
+                      <optgroup label="3D Donghua · Tiên hiệp / Huyền huyễn / Hệ thống">
+                        <option value="Chinese 3D donghua xianxia animation art, semi-realistic stylized 3D rendering, smooth porcelain skin with subtle sheen, intricate fantasy ancient costumes, dramatic cinematic lighting, glowing magical energy, rich atmospheric colors, Unreal Engine 5 aesthetic, not 2D, not ink lines.">Cân bằng giữa 3D và chất Tiên hiệp</option>
+                        <option value="Chinese 3D xuanhuan animation style, stylized 3D character render, sharp facial features, glowing mystical runes and purple energy effects, ornate metallic armor and dark flowing robes, high-contrast dramatic rim lighting, moody twilight sky, cinematic 3D CGI quality.">Thiên hướng Huyền huyễn / Chiến đấu kịch tính</option>
+                        <option value="Chinese 3D xianxia fantasy art, high-end 3D CGI animation style, delicate ethereal features, flowing hair strands, intricate crystal and silk ancient attire, soft glowing highlights, misty mountain and cloudy night background, smooth 3D shading, cinematic depth of field.">Thiên hướng Tiên hiệp / Thanh thoát, lung linh</option>
+                        <option value="Chinese 3D donghua xianxia animation style, stylized 3D CGI character render, a young cultivator in ornate ancient robes looking at a floating translucent glowing blue holographic system interface in mid-air, futuristic digital runes and status bars mixed with ancient fantasy world, dramatic neon blue and gold rim lighting, smooth porcelain skin, intricate details, Unreal Engine 5 aesthetic, cinematic depth of field.">Hệ thống Cổ trang / Tu tiên / Huyền huyễn</option>
+                        <option value="Chinese 3D modern urban fantasy donghua style, stylized semi-realistic 3D character render, sleek modern outfit, subtle glowing cyan holographic AR interface floating near the eyes, sleek cyberpunk-lite neon reflections, moody night city skyline with bokeh lights in background, smooth skin texture with realistic specular highlights, Unreal Engine 5 render quality, cinematic lighting.">Hệ thống Đô thị / Thần hào / Siêu năng lực</option>
+                        <option value="Chinese 3D sci-fi post-apocalyptic donghua animation style, stylized 3D CGI render, character wearing futuristic tactical dark armor with glowing energy lines, surrounded by floating red and cyan holographic system warning screens and DNA data streams, ruined futuristic city under stormy dark clouds, dramatic high-contrast lighting, sharp details, Unreal Engine 5 quality.">Hệ thống Mạt thế / Khoa huyễn / Tiến hóa</option>
+                      </optgroup>
+                    </select>
+                  </div>
+
+                  <!-- ẢNH THAM CHIẾU (IMAGE-TO-IMAGE, KÉO/THẢ/CTRL+V, TỐI ĐA 4 ẢNH) -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <span class="vid-ctrl-label" style="margin:0;">Ảnh tham chiếu (Image-to-Image)</span>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="badge badge-ghost" id="imgRefCountBadge" style="font-size:10.5px;">0/4 ảnh</span>
+                        <button class="btn btn-ghost btn-sm hidden" id="btnImgClearImages" type="button" style="padding:2px 6px;font-size:11px;">Xóa ảnh</button>
+                      </div>
+                    </div>
+                    <input type="file" id="imgRefImagesInput" accept="image/*" multiple class="hidden" />
+                    <div class="vid-ref-dropzone-compact" id="imgRefDropzone">
+                      <button type="button" class="vid-ref-pick-btn" id="btnImgPickImages">
+                        <span>🖼️ Kéo thả, chọn ảnh hoặc nhấn <kbd>Ctrl+V</kbd> để dán ảnh mẫu</span>
+                      </button>
+                      <div class="vid-ref-thumbs-compact" id="imgRefThumbs"></div>
+                    </div>
+                  </div>
+
+                  <!-- CHỌN NHANH @TAG TỪ KHO NHÂN VẬT -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <span class="vid-ctrl-label" style="margin:0;">Gắn nhanh nhân vật từ Kho (<code>@tag</code>)</span>
+                      <button class="btn btn-ghost btn-sm" id="btnImgReloadTags" type="button" style="padding:2px 6px;font-size:11px;" title="Tải lại Kho Nhân Vật">↻</button>
+                    </div>
+                    <div class="img-vault-tags" id="imgVaultTagPicker">
+                      <span class="muted" style="font-size:11.5px;">Chưa có nhân vật trong Kho.</span>
+                    </div>
+                  </div>
+
+                  <!-- PILLS 1 CHẠM: TỈ LỆ & SỐ LƯỢNG SONG SONG -->
+                  <div class="vid-ctrl-block">
+                    <div class="vid-ctrl-label">Tỉ lệ khung hình</div>
+                    <div class="vid-seg-group img-seg-5" id="imgAspectPills" role="group" aria-label="Tỉ lệ khung hình">
+                      <button type="button" class="vid-seg-btn active" data-img-ar="1:1">1:1</button>
+                      <button type="button" class="vid-seg-btn" data-img-ar="16:9">16:9</button>
+                      <button type="button" class="vid-seg-btn" data-img-ar="9:16">9:16</button>
+                      <button type="button" class="vid-seg-btn" data-img-ar="4:3">4:3</button>
+                      <button type="button" class="vid-seg-btn" data-img-ar="3:4">3:4</button>
+                    </div>
+                    <select id="imgSize" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="1:1" selected>1:1</option>
+                      <option value="16:9">16:9</option>
+                      <option value="9:16">9:16</option>
+                      <option value="4:3">4:3</option>
+                      <option value="3:4">3:4</option>
+                    </select>
+                  </div>
+
+                  <div class="vid-ctrl-block">
+                    <div class="vid-prompt-head">
+                      <span class="vid-ctrl-label" style="margin:0;">Số lượng ảnh (fan-out song song nhiều TK)</span>
+                      <span class="muted" id="imgParallelHint" style="font-size:11px;">1 luồng</span>
+                    </div>
+                    <div class="vid-seg-group img-seg-5" id="imgCountPills" role="group" aria-label="Số lượng ảnh">
+                      <button type="button" class="vid-seg-btn active" data-img-n="1">1 ảnh</button>
+                      <button type="button" class="vid-seg-btn" data-img-n="2">2 ảnh</button>
+                      <button type="button" class="vid-seg-btn" data-img-n="4">4 ảnh</button>
+                      <button type="button" class="vid-seg-btn" data-img-n="6">6 ảnh</button>
+                      <button type="button" class="vid-seg-btn" data-img-n="8">8 ảnh</button>
+                    </div>
+                    <select id="imgCount" class="sr-only-select" aria-hidden="true" tabindex="-1">
+                      <option value="1" selected>1 ảnh</option>
+                      <option value="2">2 ảnh</option>
+                      <option value="4">4 ảnh</option>
+                      <option value="6">6 ảnh</option>
+                      <option value="8">8 ảnh</option>
+                    </select>
+                  </div>
+
+                  <!-- ACCORDION CÀI ĐẶT NÂNG CAO -->
+                  <details class="vid-adv-accordion" id="imgAdvancedDetails">
+                    <summary class="vid-adv-summary">
+                      <span class="vid-adv-title">⚙️ Cài đặt nâng cao</span>
+                      <span class="vid-adv-digest" id="imgAdvancedSummary">Auto · 🛡️ Shield 6/6 · 🚫 Không chữ · 🧹 Xóa chat</span>
+                    </summary>
+                    <div class="vid-adv-body">
+                      <div class="form-group" style="margin:0;">
+                        <label for="imgNegativePrompt">Yếu tố cần tránh (Negative Prompt)</label>
+                        <input type="text" id="imgNegativePrompt" placeholder="Ví dụ: mờ nhòe, sai ngón tay, mặt méo, màu nhựa giả..." />
+                      </div>
+
+                      <div class="vid-adv-grid">
+                        <div class="form-group" style="margin:0;">
+                          <label for="imgAccountSelect">Tài khoản Muse</label>
+                          <select id="imgAccountSelect">
+                            <option value="">Tự động (All TK Tạo Ảnh song song)</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                          <label for="imgProxySelect">Proxy sử dụng</label>
+                          <select id="imgProxySelect">
+                            <option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div class="vid-adv-checks">
+                        <label class="checkbox-inline" style="margin:0;">
+                          <input type="checkbox" id="imgCleanNoText" checked />
+                          <span>🚫 Khóa ảnh sạch (không chữ rác / watermark)</span>
+                        </label>
+                        <label class="checkbox-inline" style="margin:0;">
+                          <input type="checkbox" id="imgAutoDeleteChat" checked />
+                          <span>🧹 Tự xóa chat sau khi nhận ảnh</span>
+                        </label>
+                        <label class="checkbox-inline" style="margin:0;" title="Áp dụng Gatekeeper + Kill-Switch 6 lớp như Tạo Video Cookie để không rò IP VN">
+                          <input type="checkbox" id="imgShieldStrict" checked />
+                          <span>🛡️ Bật bảo vệ Proxy Shield 6 lớp</span>
+                        </label>
+                      </div>
+                    </div>
+                  </details>
                 </div>
-                <div class="form-group">
-                  <label for="imgSize">Tỉ lệ / Kích thước</label>
-                  <select id="imgSize">
-                    <option value="1:1">Vuông (1:1)</option>
-                    <option value="16:9">Ngang rộng (16:9)</option>
-                    <option value="9:16">Dọc (9:16)</option>
-                    <option value="4:3">Cổ điển (4:3)</option>
-                    <option value="3:4">Chân dung (3:4)</option>
-                  </select>
+
+                <!-- CTA GỬI TẠO ẢNH (KHÔNG KHÓA KHI GỬI NHIỀU ĐỢT SONG SONG) -->
+                <div class="vid-composer-footer">
+                  <button class="btn btn-primary vid-submit-cta" id="imgSubmitBtn" type="submit">
+                    🎨 Tạo 1 ảnh (1:1)
+                  </button>
                 </div>
-                <div class="form-group">
-                  <label for="imgCount">Số lượng ảnh</label>
-                  <select id="imgCount">
-                    <option value="1">1 ảnh</option>
-                    <option value="2">2 ảnh</option>
-                    <option value="4">4 ảnh</option>
-                  </select>
-                </div>
-                <button class="btn btn-primary" id="imgSubmitBtn" type="submit" style="height:42px;white-space:nowrap;">🎨 Tạo ảnh ngay</button>
               </form>
-              <div class="progress-box hidden" id="imgProgressBox" style="margin-top:12px;">
-                <div class="progress-label"><span id="imgProgressText">Đang tạo ảnh...</span><span id="imgProgressPct">0%</span></div>
-                <div class="progress-track"><div class="progress-fill" id="imgProgressFill" style="width:0%"></div></div>
-              </div>
             </div>
-            <div class="card">
-              <div class="card-header">
-                <h3>Kết quả hình ảnh</h3>
-                <span class="muted" id="imgStatusText">Sẵn sàng</span>
+
+            <!-- CỘT PHẢI: HÀNG ĐỢI SONG SONG + THƯ VIỆN ẢNH LỊCH SỬ BỀN VỮNG -->
+            <div class="img-gallery-column">
+              <!-- DẢI ĐỢT ĐANG CHẠY SONG SONG -->
+              <div class="card img-queue-card hidden" id="imgActiveJobsCard">
+                <div class="vid-player-head" style="margin-bottom:8px;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <h3 style="margin:0;font-size:14px;">⏳ Đang chạy song song</h3>
+                    <span class="badge badge-java" id="imgActiveJobsBadge">0 đợt</span>
+                  </div>
+                </div>
+                <div class="img-active-jobs-list" id="imgActiveJobsList"></div>
               </div>
-              <div class="media-gallery" id="imgGallery">
-                <div class="empty-state">Hình ảnh tạo ra sẽ hiển thị tại đây.</div>
+
+              <!-- THƯ VIỆN KẾT QUẢ & LỊCH SỬ -->
+              <div class="card img-gallery-card">
+                <div class="img-gallery-head">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+                    <h3 style="margin:0;">Thư viện hình ảnh</h3>
+                    <span class="badge badge-ghost" id="imgGalleryCountBadge">0 ảnh</span>
+                    <span class="muted" id="imgStatusText" style="font-size:12px;">Sẵn sàng</span>
+                  </div>
+                  <div class="img-gallery-tools">
+                    <input type="text" id="imgSearchInput" class="img-search-input" placeholder="🔍 Lọc theo prompt..." />
+                    <button class="btn btn-secondary btn-sm" id="btnImgDownloadZip" type="button" disabled title="Nén toàn bộ ảnh đang hiển thị thành 1 file .zip">📦 Tải ZIP</button>
+                    <button class="btn btn-ghost btn-sm" id="btnImgClearHistory" type="button" title="Xóa sạch lịch sử ảnh">🗑️ Xóa hết</button>
+                  </div>
+                </div>
+
+                <div class="progress-box hidden" id="imgProgressBox" style="margin-bottom:10px;">
+                  <div class="progress-label"><span id="imgProgressText">Đang tạo ảnh...</span><span id="imgProgressPct">0%</span></div>
+                  <div class="progress-track"><div class="progress-fill" id="imgProgressFill" style="width:0%"></div></div>
+                </div>
+
+                <div class="img-masonry-grid" id="imgGallery">
+                  <div class="empty-state" style="grid-column:1/-1;padding:38px 16px;">
+                    <div style="font-size:30px;margin-bottom:6px;opacity:0.75;">🎨</div>
+                    <div>Nhập mô tả bên cột trái (hoặc thả ảnh tham chiếu / chọn <code>@tag</code>) rồi bấm <strong>Tạo ảnh</strong>.</div>
+                    <div class="muted" style="font-size:12px;margin-top:4px;">Ảnh tự lưu lịch sử (F5 không mất) · 1 chạm chuyển thẳng sang Tạo Video AI hoặc Kho Nhân Vật.</div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -3965,6 +4129,36 @@
     <button class="chatbot-bubble" id="chatbotBubble" type="button" title="Kéo để di chuyển · Bấm để mở Trò chuyện AI">
       <span id="chatbotMascotWrap" class="chatbot-mascot-wrap"></span>
     </button>
+  </div>
+
+  <!-- Lightbox phóng to ảnh & cầu nối 1 chạm (Tạo Ảnh AI) -->
+  <div class="img-lightbox hidden" id="imgLightboxModal" role="dialog" aria-modal="true" aria-label="Xem ảnh phóng to">
+    <div class="img-lightbox-backdrop" id="imgLightboxBackdrop"></div>
+    <div class="img-lightbox-dialog">
+      <div class="img-lightbox-head">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+          <strong id="imgLbTitle">Ảnh AI</strong>
+          <span class="badge badge-ghost mono" id="imgLbRatio">1:1</span>
+          <span class="badge badge-ok hidden" id="imgLbShield"></span>
+          <span class="badge badge-ghost hidden" id="imgLbMeta"></span>
+        </div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-ghost btn-sm" id="btnImgLbPrev" title="Ảnh trước (←)">←</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnImgLbNext" title="Ảnh sau (→)">→</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btnImgLbClose" title="Đóng (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="img-lightbox-stage">
+        <img id="imgLbImage" alt="Ảnh phóng to" />
+      </div>
+      <div class="img-lightbox-prompt" id="imgLbPrompt"></div>
+      <div class="img-lightbox-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btnImgLbToVideo">🎬 Chuyển sang Tạo Video AI</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnImgLbAsRef">🖼️ Dùng làm ảnh tham chiếu</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnImgLbToChar">👤 Lưu vào Kho Nhân Vật</button>
+        <a class="btn btn-ghost btn-sm" id="btnImgLbDownload" href="#" download="muse-image.png">⬇️ Tải PNG</a>
+      </div>
+    </div>
   </div>
 
   <!-- Thông báo nổi (Toast) -->

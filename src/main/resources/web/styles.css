@@ -4382,3 +4382,307 @@ input[type="checkbox"] {
     grid-template-columns: 1fr;
   }
 }
+
+/* ===== TẠO ẢNH AI — STUDIO 2 CỘT + LIGHTBOX ===== */
+.img-studio-grid {
+  display: grid;
+  grid-template-columns: minmax(350px, 430px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.img-composer-card {
+  position: sticky;
+  top: 12px;
+}
+
+.img-gallery-column {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.img-seg-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
+.img-vault-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 92px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.img-vault-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.img-vault-chip:hover {
+  border-color: var(--accent);
+}
+
+.img-vault-chip.active {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.img-vault-chip img {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.img-active-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.img-active-job-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.08);
+  font-size: 12px;
+}
+
+.img-gallery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.img-gallery-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.img-search-input {
+  width: 175px;
+  padding: 5px 10px !important;
+  font-size: 12px !important;
+}
+
+.img-masonry-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.img-card-v2 {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  transition: border-color 0.16s, transform 0.16s;
+}
+
+.img-card-v2:hover {
+  border-color: var(--accent);
+}
+
+.img-card-thumb {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  background: #0b101b;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.img-card-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.22s ease;
+}
+
+.img-card-v2:hover .img-card-thumb img {
+  transform: scale(1.03);
+}
+
+.img-card-ratio-pill {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(10, 15, 28, 0.78);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.img-card-zoom-hint {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: rgba(10, 15, 28, 0.78);
+  color: #e2e8f0;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.img-card-v2:hover .img-card-zoom-hint {
+  opacity: 1;
+}
+
+.img-card-body {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+
+.img-card-prompt {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--text);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.img-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.img-card-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+
+.img-card-actions .btn {
+  padding: 4px 5px;
+  font-size: 11px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+/* Lightbox Modal */
+.img-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.img-lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 9, 18, 0.84);
+  backdrop-filter: blur(6px);
+}
+
+.img-lightbox-dialog {
+  position: relative;
+  z-index: 1;
+  width: min(960px, 100%);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+
+.img-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.img-lightbox-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #070b14;
+  border-radius: 10px;
+  overflow: hidden;
+  max-height: 62vh;
+  min-height: 220px;
+}
+
+.img-lightbox-stage img {
+  max-width: 100%;
+  max-height: 62vh;
+  object-fit: contain;
+  display: block;
+}
+
+.img-lightbox-prompt {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  max-height: 68px;
+  overflow-y: auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.img-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+@media (max-width: 1080px) {
+  .img-studio-grid {
+    grid-template-columns: 1fr;
+  }
+  .img-composer-card {
+    position: static;
+  }
+}

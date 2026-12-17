@@ -1226,9 +1226,15 @@ class WSSPool:
             cancel_first: bool,
             max_attempts: int = 3,
         ) -> tuple[bool | None, str]:
-            if expect_kind != "video" or not sid_val:
+            if not sid_val:
                 return None, ""
-            if not self._is_auto_delete_video_chat_enabled(auto_delete_chat):
+            if expect_kind == "video":
+                should_clean = self._is_auto_delete_video_chat_enabled(auto_delete_chat)
+            elif expect_kind == "image":
+                should_clean = auto_delete_chat is True
+            else:
+                return None, ""
+            if not should_clean:
                 if callable(on_chat_cleanup):
                     try:
                         on_chat_cleanup(None, "disabled")
@@ -1243,9 +1249,9 @@ class WSSPool:
                 max_attempts=max_attempts,
             )
             if deleted:
-                logger.info("Deleted Muse video chat session (acc=%s, sid=%s, note=%s)", aid_val, sid_val, note)
+                logger.info("Deleted Muse %s chat session (acc=%s, sid=%s, note=%s)", expect_kind, aid_val, sid_val, note)
             else:
-                logger.warning("Failed to delete Muse video chat session (acc=%s, sid=%s, note=%s)", aid_val, sid_val, note)
+                logger.warning("Failed to delete Muse %s chat session (acc=%s, sid=%s, note=%s)", expect_kind, aid_val, sid_val, note)
             if callable(on_chat_cleanup):
                 try:
                     on_chat_cleanup(deleted, note)
@@ -1287,7 +1293,7 @@ class WSSPool:
             sid_val: str,
             cli_val: MuseWSSClient | None,
         ) -> dict[str, Any]:
-            if expect_kind == "video":
+            if expect_kind == "video" or (expect_kind == "image" and auto_delete_chat is True):
                 c_del, c_note = _cleanup_video_session(
                     aid_val, sid_val, cli_val, cancel_first=False, max_attempts=3
                 )

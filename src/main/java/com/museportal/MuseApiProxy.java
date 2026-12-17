@@ -39,6 +39,7 @@ public final class MuseApiProxy {
     private final AffiliateStudioService affiliateStudio;
     private final ComicStudioService comicStudio;
     private final CgVideoStudioService cgVideoStudio;
+    private final ImageStudioService imageStudio;
     private final GoogleFlowAccountService googleAccounts;
     private final GoogleVeoApiClient googleVeoClient;
     private final GoogleFlowCdpService googleFlowCdp;
@@ -122,6 +123,7 @@ public final class MuseApiProxy {
         });
         this.comicStudio.setOnChangeCallback(() -> this.runtimeService.broadcast("comic_changed", Map.of("ts", System.currentTimeMillis())));
         this.cgVideoStudio = new CgVideoStudioService(config, httpClient, scriptStudio, this::resolveApiKey);
+        this.imageStudio = new ImageStudioService(config, httpClient);
         this.googleAccounts = new GoogleFlowAccountService();
         this.googleAccounts.setOnChangeCallback(() -> this.runtimeService.broadcast("google_accounts_changed", Map.of("ts", System.currentTimeMillis())));
         this.googleVeoClient = new GoogleVeoApiClient(httpClient);
@@ -398,11 +400,7 @@ public final class MuseApiProxy {
                 return;
             }
             if (path.startsWith("/api/images/")) {
-                String suffix = path.substring("/api/images".length());
-                if ("POST".equals(method)) {
-                    assignProxyForCapability("image", "", "", java.util.Set.of());
-                }
-                forwardRequest(exchange, method, "/v1/images" + suffix + qs, true, false);
+                handleImagesApi(exchange, method, path, qs);
                 return;
             }
             if ("/api/video/chat-cleanup-setting".equals(path)) {
@@ -548,6 +546,147 @@ public final class MuseApiProxy {
             return;
         }
         forwardVideoGenerationWithFailover(exchange, targetPathAndQuery, body, preferredAccountId, preferredProxyId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleImagesApi(HttpExchange exchange, String method, String path, String qs)
+            throws IOException, InterruptedException {
+        if ("/api/images/history".equals(path)) {
+            if ("GET".equals(method)) {
+                sendJson(exchange, 200, imageStudio.listHistory());
+                return;
+            }
+            if ("POST".equals(method)) {
+                byte[] raw = exchange.getRequestBody().readAllBytes();
+                Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+                try {
+                    sendJson(exchange, 200, imageStudio.appendHistory(body));
+                } catch (IllegalArgumentException ex) {
+                    sendError(exchange, 400, ex.getMessage());
+                }
+                return;
+            }
+            if ("DELETE".equals(method)) {
+                sendJson(exchange, 200, imageStudio.clearHistory());
+                return;
+            }
+        }
+        if (path.startsWith("/api/images/history/") && "DELETE".equals(method)) {
+            String id = path.substring("/api/images/history/".length()).trim();
+            try {
+                sendJson(exchange, 200, imageStudio.deleteHistoryItem(id));
+            } catch (IllegalArgumentException ex) {
+                sendError(exchange, 404, ex.getMessage());
+            }
+            return;
+        }
+        if ("/api/images/download-zip".equals(path) && "POST".equals(method)) {
+            byte[] raw = exchange.getRequestBody().readAllBytes();
+            Map<String, Object> body = LocalJson.parseObject(new String(raw, StandardCharsets.UTF_8));
+            java.util.List<String> urls = new java.util.ArrayList<>();
+            if (body.get("urls") instanceof java.util.List<?> list) {
+                for (Object o : list) {
+                    String s = o == null ? "" : String.valueOf(o).trim();
+                    if (!s.isEmpty()) urls.add(s);
+                }
+            }
+            String title = LocalJson.getString(body, "title", "muse-images").trim();
+            try {
+                byte[] zipBytes = imageStudio.buildImagesZip(urls, title);
+                String safeName = (title.isEmpty() ? "muse-images" : title.replaceAll("[^a-zA-Z0-9_-]", "_")) + ".zip";
+                Headers h = exchange.getResponseHeaders();
+                addCorsHeaders(h);
+                h.set("Content-Type", "application/zip");
+                h.set("Content-Disposition", "attachment; filename=\"" + safeName + "\"");
+                exchange.sendResponseHeaders(200, zipBytes.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(zipBytes);
+                }
+            } catch (IllegalArgumentException ex) {
+                sendError(exchange, 400, ex.getMessage());
+            } catch (IllegalStateException ex) {
+                sendError(exchange, 502, ex.getMessage());
+            }
+            return;
+        }
+
+        String suffix = path.substring("/api/images".length());
+        if ("POST".equals(method) && "/generations".equals(suffix)) {
+            handleCreateImageWithShield(exchange, "/v1/images/generations" + qs);
+            return;
+        }
+        if ("POST".equals(method)) {
+            Map<String, String> pick = assignProxyForCapability("image", "", "", java.util.Set.of(), true);
+            if ("true".equals(pick.get("shieldBlocked"))) {
+                sendShieldBlocked(exchange, pick.getOrDefault("shieldError",
+                        "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo/sửa ảnh bằng Cookie để chống rò IP gốc VN."));
+                return;
+            }
+            if (!pick.getOrDefault("info", "").isEmpty()) {
+                exchange.getResponseHeaders().set("X-Auto-Proxy", pick.get("info"));
+            }
+            if (!pick.getOrDefault("shieldSummary", "").isEmpty()) {
+                exchange.getResponseHeaders().set("X-Proxy-Shield", pick.get("shieldSummary"));
+            }
+        }
+        forwardRequest(exchange, method, "/v1/images" + suffix + qs, true, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void handleCreateImageWithShield(HttpExchange exchange, String targetPathAndQuery)
+            throws IOException, InterruptedException {
+        byte[] raw = exchange.getRequestBody().readAllBytes();
+        String rawStr = new String(raw, StandardCharsets.UTF_8);
+        Map<String, Object> body = new LinkedHashMap<>(LocalJson.parseObject(rawStr));
+        String preferredAccountId = LocalJson.getString(body, "account_id", "").trim();
+        String preferredProxyId = LocalJson.getString(body, "proxy_id", "").trim();
+        boolean shieldEnabled = !(body.get("shield_enabled") instanceof Boolean b) || b;
+
+        if (preferredAccountId.isEmpty()) {
+            body.remove("account_id");
+        } else {
+            body.put("account_id", preferredAccountId);
+        }
+        body.remove("proxy_id");
+        body.remove("shield_enabled");
+
+        Map<String, String> pick = assignProxyForCapability(
+                "image", preferredAccountId, preferredProxyId, java.util.Set.of(), shieldEnabled);
+        if ("true".equals(pick.get("shieldBlocked"))) {
+            sendShieldBlocked(exchange, pick.getOrDefault("shieldError",
+                    "[Bảo vệ 6 lớp / Kill-Switch] Đã chặn tạo ảnh bằng Cookie để chống rò IP gốc VN."));
+            return;
+        }
+        String assignedInfo = pick.getOrDefault("info", "");
+        String shieldSummary = pick.getOrDefault("shieldSummary", "");
+
+        byte[] forwardBytes = LocalJson.stringify(body).getBytes(StandardCharsets.UTF_8);
+        HttpRequest.Builder reqB = HttpRequest.newBuilder()
+                .uri(URI.create(config.getPythonBaseUrl() + targetPathAndQuery))
+                .timeout(Duration.ofSeconds(330))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(forwardBytes));
+        String apiKey = resolveApiKey();
+        if (!apiKey.isEmpty()) reqB.header("Authorization", "Bearer " + apiKey);
+
+        HttpResponse<byte[]> resp = httpClient.send(reqB.build(), HttpResponse.BodyHandlers.ofByteArray());
+        Headers respHeaders = exchange.getResponseHeaders();
+        addCorsHeaders(respHeaders);
+        if (!assignedInfo.isEmpty()) {
+            respHeaders.set("X-Auto-Proxy", assignedInfo);
+        }
+        if (!shieldSummary.isEmpty()) {
+            respHeaders.set("X-Proxy-Shield", shieldSummary);
+        }
+        String ct = resp.headers().firstValue("Content-Type").orElse("application/json; charset=utf-8");
+        respHeaders.set("Content-Type", ct);
+        byte[] outBytes = resp.body() != null ? resp.body() : new byte[0];
+        exchange.sendResponseHeaders(resp.statusCode(), outBytes.length == 0 ? -1 : outBytes.length);
+        if (outBytes.length > 0) {
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(outBytes);
+            }
+        }
     }
 
     private void forwardVideoGenerationWithFailover(
@@ -789,16 +928,26 @@ public final class MuseApiProxy {
         return out;
     }
 
-    @SuppressWarnings("unchecked")
     private Map<String, String> assignProxyForCapability(
             String capability,
             String preferredAccountId,
             String preferredProxyId,
             java.util.Set<String> excludeProxyIds) {
-        if ("image".equalsIgnoreCase(capability)) {
+        return assignProxyForCapability(capability, preferredAccountId, preferredProxyId, excludeProxyIds, false);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, String> assignProxyForCapability(
+            String capability,
+            String preferredAccountId,
+            String preferredProxyId,
+            java.util.Set<String> excludeProxyIds,
+            boolean enforceImageShield) {
+        if ("image".equalsIgnoreCase(capability) && !enforceImageShield) {
             return resolveDirectAccountWithoutProxy(capability, preferredAccountId);
         }
-        final boolean isVideo = "video".equalsIgnoreCase(capability);
+        final boolean isVideo = "video".equalsIgnoreCase(capability)
+                || ("image".equalsIgnoreCase(capability) && enforceImageShield);
         synchronized (proxyAssignLock) {
             try {
                 Map<String, Object> proxiesRoot = fetchAdminJson("/admin/proxies");

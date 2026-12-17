@@ -152,6 +152,7 @@
     }
 
     if (tabId === "dashboard") refreshSystemAndDashboard();
+    if (tabId === "image") { loadImageSelectors(); loadCharacters(); loadImageHistory(); loadProxyShield(false); }
     if (tabId === "video") { loadVideoSelectors(); loadProxyShield(false); }
     if (tabId === "characters") loadCharacters();
     if (tabId === "knowledge") { loadKnowledgeSkills(); loadKnowledgeHistory(); }
@@ -720,7 +721,656 @@
     }
   });
 
-  // --- 3. Tạo Ảnh AI ---
+  // --- 3. Tạo Ảnh AI (Studio 2 cột + Image-to-Image + Shield 6/6 + Gallery bền vững + ZIP + 1-click Bridges) ---
+  let lastCookieVideoShield = null;
+  let imgRefImages = []; // array of { src, label, tag? }
+  const imgSelectedVaultTags = new Set();
+  let imgHistoryItems = [];
+  let imgActiveJobs = [];
+  let imgLightboxFiltered = [];
+  let imgLightboxPos = -1;
+  let imgJobSeq = 0;
+
+  function updateImgCharCount() {
+    const el = $("imgCharCount");
+    const ta = $("imgPrompt");
+    if (el && ta) el.textContent = `${ta.value.length} ký tự`;
+  }
+
+  function updateImgAdvancedSummary() {
+    const ar = $("imgSize")?.value || "1:1";
+    const cnt = parseInt($("imgCount")?.value || "1", 10) || 1;
+    const strict = $("imgShieldStrict") ? !!$("imgShieldStrict").checked : true;
+    const cleanNoText = $("imgCleanNoText") ? !!$("imgCleanNoText").checked : true;
+    const autoDel = $("imgAutoDeleteChat") ? !!$("imgAutoDeleteChat").checked : true;
+    const accEl = $("imgAccountSelect");
+    const accTxt = accEl && accEl.value ? (accEl.selectedOptions[0]?.textContent?.split("·")[0]?.trim() || "TK chọn") : "Auto";
+
+    const btn = $("imgSubmitBtn");
+    if (btn) {
+      const refTag = imgRefImages.length ? ` · ${imgRefImages.length} ảnh mẫu` : "";
+      btn.textContent = `🎨 Tạo ${cnt} ảnh (${ar}${refTag})`;
+    }
+    const hint = $("imgParallelHint");
+    if (hint) {
+      hint.textContent = cnt > 1 && !(accEl && accEl.value)
+        ? `${cnt} luồng song song (đa TK)`
+        : `${cnt} ảnh`;
+    }
+
+    const cv = typeof lastCookieVideoShield !== "undefined" ? lastCookieVideoShield : null;
+    let shieldLabel = strict ? "🛡️ 6/6 Shield" : "🛡️ Shield: Tắt";
+    let shieldCls = strict ? "badge badge-ok" : "badge badge-ghost";
+    if (strict && cv) {
+      if (!cv.readyForVideo) {
+        shieldLabel = "⛔ Shield chặn (0 proxy sạch)";
+        shieldCls = "badge badge-err";
+      } else if (cv.gatekeeperMode === "off") {
+        shieldLabel = "🛡️ 5/6 (GK Tắt)";
+        shieldCls = "badge badge-warn";
+      }
+    }
+    const topBadge = $("imgShieldTopBadge");
+    if (topBadge) {
+      topBadge.textContent = shieldLabel;
+      topBadge.className = shieldCls;
+    }
+    const sum = $("imgAdvancedSummary");
+    if (sum) {
+      const parts = [accTxt, shieldLabel];
+      if (cleanNoText) parts.push("🚫 Không chữ");
+      if (autoDel) parts.push("🧹 Xóa chat");
+      sum.textContent = parts.join(" · ");
+    }
+  }
+
+  function syncImgPillsFromSelects() {
+    const ar = $("imgSize")?.value || "1:1";
+    const cnt = String($("imgCount")?.value || "1");
+    document.querySelectorAll("#imgAspectPills [data-img-ar]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.imgAr === ar);
+    });
+    document.querySelectorAll("#imgCountPills [data-img-n]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.imgN === cnt);
+    });
+    updateImgCharCount();
+    updateImgAdvancedSummary();
+  }
+
+  document.querySelectorAll("#imgAspectPills [data-img-ar]").forEach((b) => {
+    b.addEventListener("click", () => {
+      if ($("imgSize")) $("imgSize").value = b.dataset.imgAr || "1:1";
+      syncImgPillsFromSelects();
+      persistImageComposer();
+    });
+  });
+
+  document.querySelectorAll("#imgCountPills [data-img-n]").forEach((b) => {
+    b.addEventListener("click", () => {
+      if ($("imgCount")) $("imgCount").value = b.dataset.imgN || "1";
+      syncImgPillsFromSelects();
+      persistImageComposer();
+    });
+  });
+
+  document.querySelectorAll("#imgQuickChips [data-img-chip]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const ta = $("imgPrompt");
+      if (!ta) return;
+      const add = chip.dataset.imgChip || "";
+      if (!add) return;
+      const cur = ta.value.trim();
+      if (!cur.toLowerCase().includes(add.toLowerCase())) {
+        ta.value = cur ? `${cur}, ${add}` : add;
+      }
+      updateImgCharCount();
+      ta.focus();
+      persistImageComposer();
+    });
+  });
+
+  if ($("imgPrompt")) {
+    $("imgPrompt").addEventListener("input", () => {
+      updateImgCharCount();
+    });
+    $("imgPrompt").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        $("imageForm")?.requestSubmit();
+      }
+    });
+  }
+
+  ["imgStylePreset", "imgNegativePrompt", "imgAccountSelect", "imgProxySelect", "imgCleanNoText", "imgAutoDeleteChat", "imgShieldStrict"].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.addEventListener("change", () => {
+        updateImgAdvancedSummary();
+        persistImageComposer();
+      });
+    }
+  });
+
+  function persistImageComposer() {
+    saveWorkspaceState({
+      image: {
+        prompt: $("imgPrompt")?.value || "",
+        size: $("imgSize")?.value || "1:1",
+        count: $("imgCount")?.value || "1",
+        style: $("imgStylePreset")?.value || "",
+        negative: $("imgNegativePrompt")?.value || ""
+      }
+    });
+  }
+
+  function renderImgRefThumbs() {
+    const box = $("imgRefThumbs");
+    const badge = $("imgRefCountBadge");
+    const clearBtn = $("btnImgClearImages");
+    if (badge) badge.textContent = `${imgRefImages.length}/4 ảnh`;
+    if (clearBtn) clearBtn.classList.toggle("hidden", imgRefImages.length === 0);
+    if (!box) return;
+    if (!imgRefImages.length) {
+      box.innerHTML = "";
+      updateImgAdvancedSummary();
+      return;
+    }
+    box.innerHTML = imgRefImages.map((item, idx) => `
+      <div class="vid-ref-thumb" title="${escapeHtml(item.label || `Ảnh mẫu #${idx + 1}`)}">
+        <img src="${escAccHtml(item.src)}" alt="Ảnh tham chiếu ${idx + 1}" />
+        <span class="vid-ref-slot-tag">${item.tag ? escapeHtml(item.tag) : `#${idx + 1}`}</span>
+        <button class="vid-ref-rm" type="button" data-img-rm-ref="${idx}" title="Bỏ ảnh này">×</button>
+      </div>
+    `).join("");
+    box.querySelectorAll("[data-img-rm-ref]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.dataset.imgRmRef, 10);
+        if (!Number.isNaN(idx) && imgRefImages[idx]) {
+          const rm = imgRefImages.splice(idx, 1)[0];
+          if (rm?.tag) {
+            imgSelectedVaultTags.delete(rm.tag);
+            renderImgVaultTagPicker();
+          }
+          renderImgRefThumbs();
+        }
+      });
+    });
+    updateImgAdvancedSummary();
+  }
+
+  async function addImgRefFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith("image/"));
+    if (!files.length) return;
+    for (const f of files) {
+      if (imgRefImages.length >= 4) {
+        toast("Tối đa 4 ảnh tham chiếu mỗi lần tạo.", "warn");
+        break;
+      }
+      try {
+        const dataUrl = await compressImageFileToDataUrl(f, 1280);
+        if (!imgRefImages.some((x) => x.src === dataUrl)) {
+          imgRefImages.push({ src: dataUrl, label: f.name || "Ảnh tải lên" });
+        }
+      } catch (err) {
+        toast("Không đọc được ảnh: " + err.message, "err");
+      }
+    }
+    renderImgRefThumbs();
+  }
+
+  if ($("btnImgPickImages") && $("imgRefImagesInput")) {
+    $("btnImgPickImages").addEventListener("click", () => $("imgRefImagesInput").click());
+    $("imgRefImagesInput").addEventListener("change", (e) => {
+      addImgRefFiles(e.target.files);
+      e.target.value = "";
+    });
+  }
+
+  if ($("btnImgClearImages")) {
+    $("btnImgClearImages").addEventListener("click", () => {
+      imgRefImages = [];
+      imgSelectedVaultTags.clear();
+      renderImgVaultTagPicker();
+      renderImgRefThumbs();
+    });
+  }
+
+  if ($("imgRefDropzone")) {
+    const dz = $("imgRefDropzone");
+    dz.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dz.classList.add("drag-over");
+    });
+    dz.addEventListener("dragleave", () => dz.classList.remove("drag-over"));
+    dz.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("drag-over");
+      if (e.dataTransfer?.files?.length) addImgRefFiles(e.dataTransfer.files);
+    });
+  }
+
+  document.addEventListener("paste", (e) => {
+    if (!$("tab-image")?.classList.contains("active")) return;
+    const items = e.clipboardData?.items || [];
+    const files = [];
+    for (const it of items) {
+      if (it.type && it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      addImgRefFiles(files);
+      toast(`Đã dán ${files.length} ảnh tham chiếu vào Tạo Ảnh AI.`, "ok");
+    }
+  });
+
+  function renderImgVaultTagPicker() {
+    const box = $("imgVaultTagPicker");
+    if (!box) return;
+    const chars = typeof vaultCharacters !== "undefined" ? vaultCharacters : [];
+    if (!chars.length) {
+      box.innerHTML = `<span class="muted" style="font-size:11.5px;">Chưa có nhân vật trong Kho.</span>`;
+      return;
+    }
+    box.innerHTML = chars.map((ch) => {
+      const active = imgSelectedVaultTags.has(ch.tag);
+      return `
+        <button type="button" class="img-vault-chip ${active ? "active" : ""}" data-img-vtag="${escapeHtml(ch.tag)}" title="${escapeHtml(ch.description || ch.name)}">
+          ${ch.imageUrl ? `<img src="${escAccHtml(ch.imageUrl)}" alt="${escapeHtml(ch.name)}" />` : `<span>👤</span>`}
+          <span><strong>${escapeHtml(ch.tag)}</strong> ${escapeHtml(ch.name)}</span>
+        </button>`;
+    }).join("");
+    box.querySelectorAll("[data-img-vtag]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tag = btn.dataset.imgVtag;
+        const ch = chars.find((c) => c.tag === tag);
+        if (!ch) return;
+        if (imgSelectedVaultTags.has(tag)) {
+          imgSelectedVaultTags.delete(tag);
+          imgRefImages = imgRefImages.filter((r) => r.tag !== tag);
+        } else {
+          imgSelectedVaultTags.add(tag);
+          if (ch.imageUrl && !imgRefImages.some((r) => r.src === ch.imageUrl)) {
+            if (imgRefImages.length < 4) {
+              imgRefImages.push({ src: ch.imageUrl, label: ch.name, tag: ch.tag });
+            } else {
+              toast("Đã đủ 4 ảnh tham chiếu; vẫn gắn mô tả ngoại hình của " + tag, "info");
+            }
+          }
+        }
+        renderImgVaultTagPicker();
+        renderImgRefThumbs();
+      });
+    });
+  }
+
+  if ($("btnImgReloadTags")) {
+    $("btnImgReloadTags").addEventListener("click", () => loadCharacters());
+  }
+
+  async function loadImageSelectors() {
+    try {
+      const [accRes, prxRes] = await Promise.all([
+        apiJson("/api/admin/accounts").catch(() => ({ accounts: [] })),
+        apiJson("/api/admin/proxies").catch(() => ({ proxies: [] }))
+      ]);
+      const accounts = (accRes.accounts || []).filter((a) => a.enabled);
+      const imageAccounts = accounts.filter((a) => {
+        const caps = Array.isArray(a.capabilities) ? a.capabilities : null;
+        if (caps) return caps.includes("image");
+        return a.image_enabled !== false;
+      });
+      if ($("imgRoleWarningBanner")) {
+        $("imgRoleWarningBanner").classList.toggle("hidden", accounts.length === 0 || imageAccounts.length > 0);
+      }
+      if ($("imgAccountSelect")) {
+        const cur = $("imgAccountSelect").value;
+        $("imgAccountSelect").innerHTML =
+          `<option value="">Tự động (${imageAccounts.length} TK Tạo Ảnh song song)</option>` +
+          imageAccounts.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label || a.id)} · ${escapeHtml(a.status || "healthy")}</option>`).join("");
+        $("imgAccountSelect").value = cur;
+      }
+      if ($("imgProxySelect")) {
+        const curP = $("imgProxySelect").value;
+        const proxies = prxRes.proxies || [];
+        $("imgProxySelect").innerHTML =
+          `<option value="">Tự động (Gatekeeper sạch + nhanh nhất)</option>` +
+          proxies.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.proxy_masked || p.id)} (${escapeHtml(p.status || "?")}${p.latency_ms ? ` · ${p.latency_ms}ms` : ""})</option>`).join("");
+        $("imgProxySelect").value = curP;
+      }
+      updateImgAdvancedSummary();
+    } catch {}
+  }
+
+  function renderImgActiveJobs() {
+    const card = $("imgActiveJobsCard");
+    const list = $("imgActiveJobsList");
+    const badge = $("imgActiveJobsBadge");
+    if (!card || !list) return;
+    if (!imgActiveJobs.length) {
+      card.classList.add("hidden");
+      list.innerHTML = "";
+      return;
+    }
+    card.classList.remove("hidden");
+    if (badge) badge.textContent = `${imgActiveJobs.length} đợt đang chạy`;
+    list.innerHTML = imgActiveJobs.map((j) => {
+      const sec = Math.max(0, Math.floor((Date.now() - j.startedAt) / 1000));
+      return `
+        <div class="img-active-job-row">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+            <span class="vid-pulse-dot"></span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${j.count} ảnh (${escapeHtml(j.aspectRatio)})</strong> · ${escapeHtml(j.prompt.slice(0, 80))}</span>
+          </div>
+          <span class="badge badge-java mono">⏱ ${sec}s</span>
+        </div>`;
+    }).join("");
+  }
+
+  setInterval(() => {
+    if (imgActiveJobs.length > 0 && $("tab-image")?.classList.contains("active")) {
+      renderImgActiveJobs();
+    }
+  }, 1000);
+
+  function getFilteredImgHistory() {
+    const q = ($("imgSearchInput")?.value || "").trim().toLowerCase();
+    if (!q) return imgHistoryItems;
+    return imgHistoryItems.filter((it) =>
+      String(it.prompt || "").toLowerCase().includes(q)
+      || String(it.accountLabel || "").toLowerCase().includes(q)
+      || String(it.aspectRatio || "").toLowerCase().includes(q)
+    );
+  }
+
+  function renderImgGallery() {
+    const box = $("imgGallery");
+    const cntBadge = $("imgGalleryCountBadge");
+    const zipBtn = $("btnImgDownloadZip");
+    if (!box) return;
+    const filtered = getFilteredImgHistory();
+    if (cntBadge) cntBadge.textContent = `${filtered.length} ảnh`;
+    if (zipBtn) zipBtn.disabled = filtered.length === 0;
+    if (!filtered.length) {
+      box.innerHTML = imgHistoryItems.length
+        ? `<div class="empty-state" style="grid-column:1/-1;padding:28px;">Không tìm thấy ảnh nào khớp từ khóa lọc.</div>`
+        : `<div class="empty-state" style="grid-column:1/-1;padding:38px 16px;">
+            <div style="font-size:30px;margin-bottom:6px;opacity:0.75;">🎨</div>
+            <div>Nhập mô tả bên cột trái (hoặc thả ảnh tham chiếu / chọn <code>@tag</code>) rồi bấm <strong>Tạo ảnh</strong>.</div>
+            <div class="muted" style="font-size:12px;margin-top:4px;">Ảnh tự lưu lịch sử (F5 không mất) · 1 chạm chuyển thẳng sang Tạo Video AI hoặc Kho Nhân Vật.</div>
+          </div>`;
+      return;
+    }
+
+    box.innerHTML = filtered.map((it) => {
+      const idEsc = escapeHtml(it.id || "");
+      const urlEsc = escAccHtml(it.url || "");
+      const ratioEsc = escapeHtml(it.aspectRatio || "1:1");
+      const promptShort = escapeHtml(it.prompt || "(Không có mô tả)");
+      const shieldPill = it.shieldSummary
+        ? `<span class="ps-pill ps-pill-pass" title="${escapeHtml(it.shieldSummary)}">🛡️ ${escapeHtml(it.shieldSummary.slice(0, 18))}</span>`
+        : "";
+      const accPill = it.accountLabel ? `<span class="ps-pill">👤 ${escapeHtml(it.accountLabel)}</span>` : "";
+      const chatPill = it.chatDeleted === true
+        ? `<span class="ps-pill ps-pill-pass">🧹 Đã xóa chat</span>`
+        : (it.chatDeleted === false ? `<span class="ps-pill ps-pill-warn">⚠ Chưa xóa chat</span>` : "");
+      const timePill = it.elapsedSec ? `<span class="ps-pill mono">⏱ ${it.elapsedSec}s</span>` : "";
+      const refPill = it.hasRefs ? `<span class="ps-pill">🖼️ I2I</span>` : "";
+      return `
+        <div class="img-card-v2" data-img-card="${idEsc}">
+          <div class="img-card-thumb" onclick="window.__imgOpenLightbox('${idEsc}')">
+            <img src="${urlEsc}" alt="${promptShort}" loading="lazy" />
+            <span class="img-card-ratio-pill mono">${ratioEsc}</span>
+            <span class="img-card-zoom-hint">🔍 Phóng to</span>
+          </div>
+          <div class="img-card-body">
+            <div class="img-card-prompt" title="${promptShort}">${promptShort}</div>
+            <div class="img-card-meta">${accPill}${shieldPill}${chatPill}${refPill}${timePill}</div>
+            <div class="img-card-actions">
+              <button type="button" class="btn btn-primary btn-sm" title="Chuyển sang Tạo Video AI làm ảnh gốc I2V" onclick="window.__imgSendToVideo('${idEsc}')">🎬 Video</button>
+              <button type="button" class="btn btn-secondary btn-sm" title="Dùng ảnh này làm ảnh tham chiếu vẽ tiếp" onclick="window.__imgUseAsRef('${idEsc}')">🖼️ Ref</button>
+              <button type="button" class="btn btn-secondary btn-sm" title="Lưu ảnh này vào Kho Nhân Vật" onclick="window.__imgSendToCharVault('${idEsc}')">👤 Kho</button>
+              <button type="button" class="btn btn-ghost btn-sm" title="Phóng to xem chi tiết" onclick="window.__imgOpenLightbox('${idEsc}')">🔍 Zoom</button>
+              <a class="btn btn-ghost btn-sm" href="${urlEsc}" download="muse-image-${idEsc || "1"}.png" title="Tải ảnh PNG">⬇️ Tải</a>
+              <button type="button" class="btn btn-ghost btn-sm" title="Xóa khỏi lịch sử" onclick="window.__imgDeleteItem('${idEsc}')">🗑️</button>
+            </div>
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  async function loadImageHistory() {
+    try {
+      const res = await apiJson("/api/images/history");
+      imgHistoryItems = Array.isArray(res.items) ? res.items : [];
+      renderImgGallery();
+    } catch {}
+  }
+
+  if ($("imgSearchInput")) {
+    $("imgSearchInput").addEventListener("input", () => renderImgGallery());
+  }
+
+  // Lightbox controller
+  function renderImgLightboxCurrent() {
+    const modal = $("imgLightboxModal");
+    if (!modal || imgLightboxPos < 0 || imgLightboxPos >= imgLightboxFiltered.length) return;
+    const it = imgLightboxFiltered[imgLightboxPos];
+    $("imgLbImage").src = it.url || "";
+    $("imgLbTitle").textContent = `Ảnh ${imgLightboxPos + 1}/${imgLightboxFiltered.length}`;
+    $("imgLbRatio").textContent = it.aspectRatio || "1:1";
+    $("imgLbPrompt").textContent = it.prompt || "(Không có mô tả)";
+    $("btnImgLbDownload").href = it.url || "#";
+    $("btnImgLbDownload").download = `muse-image-${it.id || (imgLightboxPos + 1)}.png`;
+    if (it.shieldSummary) {
+      $("imgLbShield").textContent = `🛡️ ${it.shieldSummary}`;
+      $("imgLbShield").classList.remove("hidden");
+    } else {
+      $("imgLbShield").classList.add("hidden");
+    }
+    const metaParts = [];
+    if (it.accountLabel) metaParts.push(`👤 ${it.accountLabel}`);
+    if (it.elapsedSec) metaParts.push(`⏱ ${it.elapsedSec}s`);
+    if (it.chatDeleted === true) metaParts.push("🧹 Đã xóa chat");
+    if (metaParts.length) {
+      $("imgLbMeta").textContent = metaParts.join(" · ");
+      $("imgLbMeta").classList.remove("hidden");
+    } else {
+      $("imgLbMeta").classList.add("hidden");
+    }
+    $("btnImgLbPrev").disabled = imgLightboxPos <= 0;
+    $("btnImgLbNext").disabled = imgLightboxPos >= imgLightboxFiltered.length - 1;
+  }
+
+  function closeImgLightbox() {
+    $("imgLightboxModal")?.classList.add("hidden");
+    imgLightboxPos = -1;
+  }
+
+  window.__imgOpenLightbox = (id) => {
+    imgLightboxFiltered = getFilteredImgHistory();
+    const idx = imgLightboxFiltered.findIndex((x) => x.id === id);
+    if (idx < 0) return;
+    imgLightboxPos = idx;
+    renderImgLightboxCurrent();
+    $("imgLightboxModal")?.classList.remove("hidden");
+  };
+
+  if ($("btnImgLbClose")) $("btnImgLbClose").addEventListener("click", closeImgLightbox);
+  if ($("imgLightboxBackdrop")) $("imgLightboxBackdrop").addEventListener("click", closeImgLightbox);
+  if ($("btnImgLbPrev")) {
+    $("btnImgLbPrev").addEventListener("click", () => {
+      if (imgLightboxPos > 0) { imgLightboxPos--; renderImgLightboxCurrent(); }
+    });
+  }
+  if ($("btnImgLbNext")) {
+    $("btnImgLbNext").addEventListener("click", () => {
+      if (imgLightboxPos < imgLightboxFiltered.length - 1) { imgLightboxPos++; renderImgLightboxCurrent(); }
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if ($("imgLightboxModal")?.classList.contains("hidden")) return;
+    if (e.key === "Escape") closeImgLightbox();
+    if (e.key === "ArrowLeft" && imgLightboxPos > 0) { imgLightboxPos--; renderImgLightboxCurrent(); }
+    if (e.key === "ArrowRight" && imgLightboxPos < imgLightboxFiltered.length - 1) { imgLightboxPos++; renderImgLightboxCurrent(); }
+  });
+
+  if ($("btnImgLbToVideo")) {
+    $("btnImgLbToVideo").addEventListener("click", () => {
+      const it = imgLightboxFiltered[imgLightboxPos];
+      if (it) { closeImgLightbox(); window.__imgSendToVideo(it.id); }
+    });
+  }
+  if ($("btnImgLbAsRef")) {
+    $("btnImgLbAsRef").addEventListener("click", () => {
+      const it = imgLightboxFiltered[imgLightboxPos];
+      if (it) { closeImgLightbox(); window.__imgUseAsRef(it.id); }
+    });
+  }
+  if ($("btnImgLbToChar")) {
+    $("btnImgLbToChar").addEventListener("click", () => {
+      const it = imgLightboxFiltered[imgLightboxPos];
+      if (it) { closeImgLightbox(); window.__imgSendToCharVault(it.id); }
+    });
+  }
+
+  // 1-Click Bridges
+  async function imageUrlToDataUrlSafe(url) {
+    if (!url) return "";
+    if (url.startsWith("data:")) return url;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return url;
+      const blob = await r.blob();
+      return await new Promise((resolve) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result || url));
+        fr.onerror = () => resolve(url);
+        fr.readAsDataURL(blob);
+      });
+    } catch {
+      return url;
+    }
+  }
+
+  window.__imgUseAsRef = (id) => {
+    const it = imgHistoryItems.find((x) => x.id === id);
+    if (!it?.url) return;
+    if (imgRefImages.some((r) => r.src === it.url)) {
+      toast("Ảnh này đã có sẵn trong danh sách Ảnh tham chiếu.", "info");
+      return;
+    }
+    if (imgRefImages.length >= 4) {
+      imgRefImages.shift();
+    }
+    imgRefImages.push({ src: it.url, label: (it.prompt || "Ảnh từ thư viện").slice(0, 32) });
+    renderImgRefThumbs();
+    $("imgRefDropzone")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    toast("Đã đưa ảnh vào vùng Ảnh tham chiếu (Image-to-Image)!", "ok");
+  };
+
+  window.__imgSendToVideo = (id) => {
+    const it = imgHistoryItems.find((x) => x.id === id);
+    if (!it?.url) return;
+    if (Array.isArray(vidRefImages)) {
+      if (!vidRefImages.includes(it.url)) {
+        if (vidRefImages.length >= 4) vidRefImages.pop();
+        vidRefImages.unshift(it.url);
+      }
+      renderVidRefThumbs();
+    }
+    if ($("vidPrompt") && !$("vidPrompt").value.trim() && it.prompt) {
+      $("vidPrompt").value = it.prompt;
+      if (typeof updateVideoCharCount === "function") updateVideoCharCount();
+    }
+    if ($("vidAspect") && ["16:9", "9:16", "1:1"].includes(it.aspectRatio)) {
+      $("vidAspect").value = it.aspectRatio;
+      if (typeof syncVideoPillsFromSelects === "function") syncVideoPillsFromSelects();
+    }
+    persistVideoWorkspace();
+    switchTab("video");
+    toast("Đã chuyển ảnh sang Tạo Video AI làm ảnh tham chiếu #1!", "ok");
+  };
+
+  window.__imgSendToCharVault = async (id) => {
+    const it = imgHistoryItems.find((x) => x.id === id);
+    if (!it?.url) return;
+    switchTab("characters");
+    resetCharacterForm();
+    if ($("chrDescription") && it.prompt) $("chrDescription").value = it.prompt;
+    const dataUrl = await imageUrlToDataUrlSafe(it.url);
+    pendingCharImageData = dataUrl;
+    if ($("chrImagePreview")) {
+      $("chrImagePreview").src = dataUrl;
+      $("chrImagePreview").classList.remove("hidden");
+    }
+    $("chrName")?.focus();
+    toast("Đã nạp ảnh vào form Kho Nhân Vật — nhập Tên & @tag rồi bấm Lưu!", "ok");
+  };
+
+  window.__imgDeleteItem = async (id) => {
+    try {
+      await apiJson(`/api/images/history/${encodeURIComponent(id)}`, { method: "DELETE" });
+      imgHistoryItems = imgHistoryItems.filter((x) => x.id !== id);
+      renderImgGallery();
+      toast("Đã xóa ảnh khỏi lịch sử.", "info");
+    } catch (err) {
+      toast("Không xóa được ảnh: " + err.message, "err");
+    }
+  };
+
+  if ($("btnImgClearHistory")) {
+    $("btnImgClearHistory").addEventListener("click", async () => {
+      if (!imgHistoryItems.length) return;
+      try {
+        await apiJson("/api/images/history", { method: "DELETE" });
+        imgHistoryItems = [];
+        renderImgGallery();
+        toast("Đã xóa toàn bộ lịch sử ảnh.", "ok");
+      } catch (err) {
+        toast("Lỗi xóa lịch sử: " + err.message, "err");
+      }
+    });
+  }
+
+  if ($("btnImgDownloadZip")) {
+    $("btnImgDownloadZip").addEventListener("click", async () => {
+      const filtered = getFilteredImgHistory();
+      if (!filtered.length) return;
+      const btn = $("btnImgDownloadZip");
+      btn.disabled = true;
+      btn.textContent = "⏳ Đang nén...";
+      try {
+        const resp = await fetch("/api/images/download-zip", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: "muse-ai-images",
+            urls: filtered.map((x) => x.url).filter(Boolean)
+          })
+        });
+        if (!resp.ok) {
+          const errTxt = await resp.text();
+          throw new Error(errTxt || `HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = `muse-ai-images-${filtered.length}.zip`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast(`Đã tải ZIP gồm ${filtered.length} ảnh!`, "ok");
+      } catch (err) {
+        toast("Lỗi tải ZIP: " + err.message, "err");
+      } finally {
+        btn.disabled = getFilteredImgHistory().length === 0;
+        btn.textContent = "📦 Tải ZIP";
+      }
+    });
+  }
+
   $("btnImgSuggestPrompt").addEventListener("click", async () => {
     const btn = $("btnImgSuggestPrompt");
     btn.disabled = true;
@@ -740,73 +1390,156 @@
           aspectRatio: $("imgSize").value
         })
       });
-      if (res.prompt) $("imgPrompt").value = res.prompt;
+      if (res.prompt) {
+        $("imgPrompt").value = res.prompt;
+        updateImgCharCount();
+        persistImageComposer();
+      }
       toast("Đã gợi ý ý tưởng tạo ảnh!", "ok");
     } catch (err) { toast(err.message, "err"); } finally {
       btn.disabled = false;
-      btn.textContent = "✨ AI gợi ý ý tưởng";
+      btn.textContent = "✨ AI gợi ý";
     }
   });
 
   $("imageForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const btn = $("imgSubmitBtn");
-    btn.disabled = true;
-    $("imgStatusText").textContent = "Đang tạo ảnh...";
-    startProgress("img", "Đang gửi yêu cầu tạo ảnh tới Muse AI...", 12);
+    const rawPrompt = $("imgPrompt").value.trim();
+    if (!rawPrompt) {
+      toast("Vui lòng nhập mô tả hình ảnh.", "warn");
+      return;
+    }
 
-    try {
-      const basePrompt = $("imgPrompt").value.trim();
-      const styleAddon = $("imgStylePreset")?.value?.trim() || "";
-      const finalPrompt = styleAddon && !basePrompt.includes(styleAddon)
-        ? `${basePrompt}. Style: ${styleAddon}`
-        : basePrompt;
-      const res = await apiJson("/api/images/generations", {
-        method: "POST",
-        body: JSON.stringify({
+    const styleAddon = $("imgStylePreset")?.value?.trim() || "";
+    const negativePrompt = $("imgNegativePrompt")?.value?.trim() || "";
+    const cleanNoText = $("imgCleanNoText") ? !!$("imgCleanNoText").checked : true;
+    const autoDeleteChat = $("imgAutoDeleteChat") ? !!$("imgAutoDeleteChat").checked : true;
+    const shieldEnabled = $("imgShieldStrict") ? !!$("imgShieldStrict").checked : true;
+    const aspectRatio = $("imgSize")?.value || "1:1";
+    const count = parseInt($("imgCount")?.value || "1", 10) || 1;
+    const accountId = $("imgAccountSelect")?.value || "";
+    const proxyId = $("imgProxySelect")?.value || "";
+
+    // Inject descriptions of selected @tag characters into prompt for high consistency
+    const chars = typeof vaultCharacters !== "undefined" ? vaultCharacters : [];
+    const tagDescLines = [];
+    for (const tag of imgSelectedVaultTags) {
+      const ch = chars.find((c) => c.tag === tag);
+      if (ch && (ch.description || ch.name)) {
+        tagDescLines.push(`${ch.tag} (${ch.name}): ${ch.description || ""}`.trim());
+      }
+    }
+
+    let finalPrompt = rawPrompt;
+    if (tagDescLines.length) {
+      finalPrompt += `\n[LOCKED CHARACTERS]: ${tagDescLines.join(" | ")}`;
+    }
+    if (styleAddon && !finalPrompt.toLowerCase().includes(styleAddon.toLowerCase())) {
+      finalPrompt += `\nStyle: ${styleAddon}`;
+    }
+    if (cleanNoText) {
+      finalPrompt += `\n[STRICT CLEAN IMAGE]: No on-screen text, no watermark, no logo, no signature, no caption, no border.`;
+    }
+    if (negativePrompt) {
+      finalPrompt += `\n[AVOID / NEGATIVE]: ${negativePrompt}`;
+    }
+
+    const refUrls = imgRefImages.map((r) => r.src).filter(Boolean).slice(0, 4);
+    const jobId = `imgjob_${++imgJobSeq}_${Date.now()}`;
+    const job = {
+      id: jobId,
+      prompt: rawPrompt,
+      aspectRatio,
+      count,
+      startedAt: Date.now()
+    };
+    imgActiveJobs.unshift(job);
+    renderImgActiveJobs();
+    $("imgStatusText").textContent = `Đang chạy ${imgActiveJobs.length} đợt...`;
+    persistImageComposer();
+
+    // Non-blocking parallel submission — user can immediately submit another batch!
+    (async () => {
+      try {
+        const reqBody = {
           model: "muse-image",
           prompt: finalPrompt,
-          aspect_ratio: $("imgSize").value,
-          n: parseInt($("imgCount").value, 10),
-          response_format: "url"
-        })
-      });
+          aspect_ratio: aspectRatio,
+          n: count,
+          response_format: "url",
+          auto_delete_chat: autoDeleteChat,
+          shield_enabled: shieldEnabled
+        };
+        if (refUrls.length) reqBody.images = refUrls;
+        if (accountId) reqBody.account_id = accountId;
+        if (proxyId) reqBody.proxy_id = proxyId;
 
-      const items = res.data || [];
-      if (!items.length) {
-        $("imgGallery").innerHTML = `<div class="empty-state">Không có ảnh trả về.</div>`;
-      } else {
-        $("imgGallery").innerHTML = items.map((item, idx) => {
-          const url = item.url || (item.b64_json ? `data:image/png;base64,${item.b64_json}` : "");
-          return `
-            <div class="media-item">
-              <img src="${url}" alt="Ảnh AI ${idx + 1}" />
-              <div class="media-item-foot">
-                <span>Ảnh #${idx + 1}</span>
-                <a class="btn btn-secondary btn-sm" href="${url}" download="muse-image-${idx + 1}.png">Tải về</a>
-              </div>
-            </div>`;
-        }).join("");
-      }
-      $("imgStatusText").textContent = `Hoàn tất (${items.length} ảnh)`;
-      finishProgress("img", true, `Hoàn tất (${items.length} ảnh)`);
-      const urls = items.map((item) => item.url || (item.b64_json ? `data:image/png;base64,${item.b64_json}` : ""));
-      saveWorkspaceState({
-        image: {
-          prompt: $("imgPrompt").value.trim(),
-          urls
+        const resp = await fetch("/api/images/generations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(reqBody)
+        });
+        const shieldHdr = resp.headers.get("X-Proxy-Shield") || "";
+        const autoProxyHdr = resp.headers.get("X-Auto-Proxy") || "";
+        const rawTxt = await resp.text();
+        let data = {};
+        try { data = rawTxt ? JSON.parse(rawTxt) : {}; } catch {}
+        if (!resp.ok) {
+          throw new Error(data?.detail?.error?.message || data?.error?.message || data?.error || `HTTP ${resp.status}`);
         }
-      });
-      if (urls[0]) recordPortalTask("Tạo Ảnh AI", "image", $("imgPrompt").value.trim(), urls[0]);
-      toast("Tạo ảnh thành công!", "ok");
-    } catch (err) {
-      $("imgStatusText").textContent = "Thất bại";
-      finishProgress("img", false, "Lỗi tạo ảnh: " + err.message);
-      toast("Lỗi tạo ảnh: " + err.message, "err");
-    } finally {
-      btn.disabled = false;
-    }
+
+        const items = Array.isArray(data.data) ? data.data : [];
+        const elapsedSec = Math.max(1, Math.round((Date.now() - job.startedAt) / 1000));
+        if (!items.length) {
+          throw new Error("Muse AI không trả về ảnh nào.");
+        }
+
+        const newEntries = items.map((item) => {
+          const url = item.url || (item.b64_json ? `data:image/png;base64,${item.b64_json}` : "");
+          return {
+            url,
+            prompt: rawPrompt,
+            aspectRatio,
+            accountLabel: item.account_label || (autoProxyHdr ? autoProxyHdr.split("·").pop().trim() : ""),
+            shieldSummary: shieldHdr,
+            chatDeleted: item.chat_deleted,
+            elapsedSec,
+            batchId: jobId,
+            hasRefs: refUrls.length > 0
+          };
+        }).filter((x) => !!x.url);
+
+        if (newEntries.length) {
+          try {
+            const saved = await apiJson("/api/images/history", {
+              method: "POST",
+              body: JSON.stringify({ items: newEntries })
+            });
+            const added = Array.isArray(saved.added) ? saved.added : newEntries;
+            imgHistoryItems = [...added, ...imgHistoryItems];
+          } catch {
+            const fallback = newEntries.map((x, idx) => ({ ...x, id: `local_${Date.now()}_${idx}` }));
+            imgHistoryItems = [...fallback, ...imgHistoryItems];
+          }
+          renderImgGallery();
+          if (newEntries[0]?.url) {
+            recordPortalTask("Tạo Ảnh AI", "image", rawPrompt, newEntries[0].url);
+          }
+          toast(`Đã tạo xong ${newEntries.length} ảnh (${elapsedSec}s)!`, "ok");
+        }
+      } catch (err) {
+        toast("Lỗi tạo ảnh: " + err.message, "err");
+      } finally {
+        imgActiveJobs = imgActiveJobs.filter((j) => j.id !== jobId);
+        renderImgActiveJobs();
+        $("imgStatusText").textContent = imgActiveJobs.length
+          ? `Đang chạy ${imgActiveJobs.length} đợt...`
+          : `Sẵn sàng (${imgHistoryItems.length} ảnh)`;
+      }
+    })();
   });
+
+  syncImgPillsFromSelects();
 
   // --- 4. Tạo Video AI ---
   let vidMode = "idea";
@@ -2147,7 +2880,7 @@
   const VID_QUEUE_STORAGE_KEY = "museportal_video_queue_v1";
   let vidJobsQueue = [];
   const vidActivePollIds = new Set();
-  let lastCookieVideoShield = null;
+  // (lastCookieVideoShield hoisted to top of media studio block)
 
   function formatVidElapsed(startedAt, finishedAt) {
     const endMs = finishedAt > 0 ? finishedAt : Date.now();
@@ -2900,6 +3633,7 @@
           </div>`).join("");
       }
       renderScriptTagPicker();
+      if (typeof renderImgVaultTagPicker === "function") renderImgVaultTagPicker();
     } catch {
       // ignore
     }
@@ -6203,17 +6937,15 @@
         state.chatHistory = st.chat;
         st.chat.forEach((m) => appendChatBubble(m.role, m.content));
       }
-      if (st.image?.urls?.length) {
-        if (st.image.prompt) $("imgPrompt").value = st.image.prompt;
-        $("imgGallery").innerHTML = st.image.urls.map((url, idx) => `
-          <div class="media-item">
-            <img src="${url}" alt="Ảnh AI ${idx + 1}" />
-            <div class="media-item-foot">
-              <span>Ảnh #${idx + 1}</span>
-              <a class="btn btn-secondary btn-sm" href="${url}" download="muse-image-${idx + 1}.png">Tải về</a>
-            </div>
-          </div>`).join("");
+      if (st.image) {
+        if (st.image.prompt && $("imgPrompt")) $("imgPrompt").value = st.image.prompt;
+        if (st.image.size && $("imgSize")) $("imgSize").value = st.image.size;
+        if (st.image.count && $("imgCount")) $("imgCount").value = String(st.image.count);
+        if (st.image.style !== undefined && $("imgStylePreset")) $("imgStylePreset").value = st.image.style;
+        if (st.image.negative !== undefined && $("imgNegativePrompt")) $("imgNegativePrompt").value = st.image.negative;
+        if (typeof syncImgPillsFromSelects === "function") syncImgPillsFromSelects();
       }
+      if (typeof loadImageHistory === "function") loadImageHistory();
       if (st.video) {
         const v = st.video;
         if (v.prompt && $("vidPrompt")) $("vidPrompt").value = v.prompt;
@@ -7796,6 +8528,7 @@
     lastCookieVideoShield = cv || null;
     if (typeof updateVideoComposerSummary === "function") updateVideoComposerSummary();
     if (typeof updateSvEngineSummary === "function") updateSvEngineSummary();
+    if (typeof updateImgAdvancedSummary === "function") updateImgAdvancedSummary();
     const bar = $("psCookieVideoBanner");
     const badge = $("psCookieVideoLayersBadge");
     const summary = $("psCookieVideoSummary");

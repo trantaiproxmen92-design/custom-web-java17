@@ -117,6 +117,7 @@ class ImageGenReq(BaseModel):
     files: list[Any] | None = None
     reference_image: str | None = None
     account_id: str | None = None
+    auto_delete_chat: bool | None = None
     async_: bool = Field(False, alias="async")
 
 
@@ -551,13 +552,29 @@ def images_generations(body: ImageGenReq, request: Request):
     pref_acc = (body.account_id or "").strip() or None
     if body.async_:
         db.create_task(task_id, "image", status="queued", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
-        threading.Thread(target=_run_async_media, args=(db, pool, task_id, prompt, "image", refs, timeout, pref_acc), daemon=True).start()
+        threading.Thread(
+            target=_run_async_media,
+            args=(db, pool, task_id, prompt, "image", refs, timeout, pref_acc),
+            kwargs={"auto_delete_chat": body.auto_delete_chat},
+            daemon=True,
+        ).start()
         return {"id": task_id, "status": "queued", "progress": 10}
 
     db.create_task(task_id, "image", status="running", model=body.model, prompt_preview=body.prompt, input_request=input_payload)
     t0 = time.time()
     count = max(1, min(int(body.n or 1), 24))
     base = str(request.base_url).rstrip("/")
+
+    def _resolve_acc_label(aid: str | None) -> str:
+        if not aid:
+            return ""
+        try:
+            a = db.get_account(aid)
+            if a:
+                return str(a.get("label") or aid)
+        except Exception:
+            pass
+        return str(aid)
 
     def _run_one_image(_idx: int) -> tuple[dict[str, Any], dict[str, Any]]:
         gen_kwargs: dict[str, Any] = {
@@ -568,14 +585,22 @@ def images_generations(body: ImageGenReq, request: Request):
         }
         if pref_acc:
             gen_kwargs["preferred_account_id"] = pref_acc
+        if body.auto_delete_chat is not None:
+            gen_kwargs["auto_delete_chat"] = body.auto_delete_chat
         res = pool.generate_media(prompt, **gen_kwargs)
+        aid = res.get("account_id")
         item: dict[str, Any] = {
             "revised_prompt": body.prompt,
             "url": f"{base}/v1/media/{res['filename']}",
             "size": ratio,
             "kind": "image",
             "bytes": res["size_bytes"],
+            "account_id": aid,
+            "account_label": _resolve_acc_label(aid),
         }
+        if "chat_deleted" in res:
+            item["chat_deleted"] = res.get("chat_deleted")
+            item["chat_delete_note"] = res.get("chat_delete_note") or ""
         if body.response_format == "b64_json":
             with open(os.path.join(cfg.media_dir, res["filename"]), "rb") as f:
                 item["b64_json"] = base64.b64encode(f.read()).decode("ascii")

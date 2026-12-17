@@ -255,6 +255,12 @@ class VideoChatAutoDeleteTests(unittest.TestCase):
         self.assertEqual(vid_res["chat_delete_note"], "disabled")
         self.assertEqual(delete_calls["n"], 0)
 
+        # 3. Image request with EXPLICIT auto_delete_chat=True MUST delete chat session
+        img_del_res = self.pool.generate_media("An image to clean", expect_kind="image", auto_delete_chat=True)
+        self.assertTrue(img_del_res["chat_deleted"])
+        self.assertEqual(img_del_res["chat_delete_note"], "deleted")
+        self.assertEqual(delete_calls["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
