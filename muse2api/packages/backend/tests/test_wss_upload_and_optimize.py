@@ -432,6 +432,80 @@ class WSSPoolSubscribeResumeTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_vietnamese_pronoun_ack_waits_for_async_presentation(self):
+        import json
+        import shutil
+        from services.wss_pool import _classify_assistant_reply_from_events
+
+        # 1. Classifier unit checks across pronouns & specs + negative question/error checks
+        ack_txt = (
+            "Anh tạo ngay cảnh 5/9 này cho em — giữ nguyên khung tím sương làm điểm nối, "
+            "9:16 dọc 8 giây, Tô Tuyết Nhi dìu Lăng Dạ Hàn bị thương qua hành lang vách đá."
+        )
+        _, st_ack = _classify_assistant_reply_from_events([{
+            "role": "assistant", "event_name": "message.assistant",
+            "status": "completed", "display_text": ack_txt, "metadata": {"message_kind": "message"},
+        }])
+        self.assertEqual(st_ack, "in_progress")
+
+        _, st_spec = _classify_assistant_reply_from_events([{
+            "role": "assistant", "event_name": "message.assistant",
+            "status": "completed", "display_text": "Ok luôn, cảnh 3/6 khung 9:16 5 giây nối liền mạch nhé.",
+            "metadata": {"message_kind": "message"},
+        }])
+        self.assertEqual(st_spec, "in_progress")
+
+        _, st_q = _classify_assistant_reply_from_events([{
+            "role": "assistant", "event_name": "message.assistant",
+            "status": "completed", "display_text": "Bạn muốn tạo video 9:16 8 giây theo phong cách nào?",
+            "metadata": {"message_kind": "message"},
+        }])
+        self.assertEqual(st_q, "unknown")
+
+        # 2. Full generate_media flow: Turn 1 returns "Anh tạo ngay..." -> Turn 2 delivers delta.presentation mp4
+        tmp, db, pool, acc = self._setup_pool()
+        try:
+            history_calls = {"n": 0}
+            c = MagicMock()
+            c.proxy_url = "http://u:p@103.51.120.98:56249"
+
+            def _request(verb, path, body_dict=None, **_kwargs):
+                if verb == "POST" and path == "/chat/stream":
+                    return 200, b'{"ok":true}'
+                if verb == "GET" and path.startswith("/chat/history?session_id="):
+                    history_calls["n"] += 1
+                    events = [{
+                        "role": "assistant", "event_name": "message.assistant",
+                        "status": "completed", "display_text": ack_txt,
+                        "metadata": {"message_kind": "message"},
+                    }]
+                    if history_calls["n"] >= 2:
+                        events.append({
+                            "role": "assistant",
+                            "event_name": "delta.presentation",
+                            "payload": {"data": {"videos": [{"path": "workspace/out_scene5.mp4", "mime_type": "video/mp4"}]}},
+                        })
+                    return 200, json.dumps({"result": {"chat_events": events}}).encode("utf-8")
+                if verb == "GET" and path == "/media/raw/workspace/out_scene5.mp4":
+                    return 200, b"\x00\x00\x00\x18ftypmp42scene5"
+                if verb == "POST" and path == "/session/delete":
+                    return 200, b'{"deleted":true}'
+                raise AssertionError(f"Unexpected RPC {verb} {path}")
+
+            c.request.side_effect = _request
+            c.stream_rpc.side_effect = lambda *_a, **_kw: iter([
+                (200, (json.dumps({"event": "task.status", "payload": {"status": "completed"}}) + "\n").encode("utf-8")),
+                (200, (json.dumps({"event": "delta.presentation", "payload": {"data": {"videos": [{"path": "workspace/out_scene5.mp4", "mime_type": "video/mp4"}]}}}) + "\n").encode("utf-8")),
+            ])
+            pool._acquire_client_for_kind = MagicMock(return_value=c)
+
+            res = pool.generate_media("Scene 5", expect_kind="video", timeout=120.0)
+            self.assertGreater(res["size_bytes"], 10)
+            self.assertGreaterEqual(history_calls["n"], 1)
+            db._reset_conn()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

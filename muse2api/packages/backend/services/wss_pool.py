@@ -139,27 +139,87 @@ _HARD_NO_MEDIA_ERROR_TOKENS = (
     "insufficient credit",
     "khả dụng",
     "không thể tạo",
+    "không thể dựng",
+    "không tạo được",
+    "chưa tạo được",
+    "không hỗ trợ",
     "thất bại",
+    "bị lỗi",
     "từ chối",
     "lỗi khi tạo",
     "vi phạm",
+    "no file was created",
+    "no clip was produced",
+    "failed on the service side",
 )
 
 _IN_PROGRESS_ACK_TOKENS = (
     "đang tạo",
     "đang dựng",
+    "đang làm",
     "đang xử lý",
     "đang render",
-    "mình dựng ngay",
-    "mình tạo ngay",
-    "generating your",
-    "creating your",
-    "working on your",
-    "rendering your",
-    "kick off",
-    "please wait",
+    "đang xuất",
+    "đang chạy",
+    "đang thực hiện",
+    "đang tiến hành",
+    "tạo ngay",
+    "dựng ngay",
+    "làm ngay",
+    "render ngay",
+    "xuất ngay",
+    "sinh ngay",
+    "khởi chạy",
+    "bắt đầu tạo",
+    "bắt đầu dựng",
+    "bắt đầu render",
+    "tiến hành tạo",
+    "tiến hành dựng",
+    "sẽ tạo",
+    "sẽ dựng",
+    "bắt tay vào",
     "chờ một chút",
     "đợi một chút",
+    "chờ chút",
+    "đợi chút",
+    "một lát",
+    "ngay bây giờ",
+    "generating",
+    "creating your",
+    "working on",
+    "rendering",
+    "kick off",
+    "kicking off",
+    "right away",
+    "please wait",
+    "one moment",
+    "give me a moment",
+    "i'll generate",
+    "i'll create",
+    "i will generate",
+    "i will create",
+    "let me generate",
+    "let me create",
+    "making your",
+    "producing your",
+)
+
+_VIDEO_SPEC_RE = re.compile(
+    r"(?:\b(?:9:16|16:9|1:1|4:3|3:4)\b|\b\d{1,2}\s*(?:giây|s\b|sec(?:ond)?s?)\b)",
+    re.IGNORECASE,
+)
+_VIDEO_CREATE_CUE_TOKENS = (
+    "tạo",
+    "dựng",
+    "render",
+    "video",
+    "clip",
+    "cảnh",
+    "khung",
+    "điểm nối",
+    "scene",
+    "shot",
+    "frame",
 )
 
 _DELIVERY_ANNOUNCEMENT_TOKENS = (
@@ -232,7 +292,7 @@ def _extract_media_candidates_from_event(
     elif expect_kind == "image":
         keys_to_check = ("images", "image", "files", "media", "videos")
     else:
-        keys_to_check = ("videos", "video", "files", "media", "images")
+        keys_to_check = ("videos", "video", "video_url", "files", "media", "images")
 
     for box in containers:
         if not box:
@@ -299,6 +359,8 @@ def _classify_assistant_reply_from_events(events: list[dict[str, Any]]) -> tuple
             return txt, "in_progress"
         if any(tok in low for tok in _DELIVERY_ANNOUNCEMENT_TOKENS):
             return txt, "delivery"
+        if not txt.rstrip().endswith("?") and _VIDEO_SPEC_RE.search(low) and any(tok in low for tok in _VIDEO_CREATE_CUE_TOKENS):
+            return txt, "in_progress"
         ev_status = str(ev.get("status") or payload.get("status") or "").lower()
         if ev_status == "completed" and msg_kind == "message":
             return txt, "unknown"
